@@ -1,0 +1,86 @@
+<script setup lang="ts">
+import MachineCard from '../../components/machines/MachineCard.vue'
+import OverviewBar from '../../components/nodes/OverviewBar.vue'
+import type { MachineView, OverviewResponse } from '../../shared/api/models'
+
+defineProps<{
+    machines: MachineView[]
+    traffic: Record<string, { upBps: number; downBps: number }>
+    overview: OverviewResponse | null
+    selectedMachineId: string | null
+    busyMachineId: string | null
+}>()
+
+const emit = defineEmits<{
+    (e: 'create'): void
+    (e: 'select', machine: MachineView): void
+    (e: 'open', machine: MachineView): void
+    (e: 'edit', machine: MachineView): void
+    (e: 'connect', machine: MachineView): void
+    (e: 'sync', machine: MachineView): void
+    (e: 'forceReport', machine: MachineView): void
+    (e: 'delete', machine: MachineView): void
+}>()
+</script>
+
+<template>
+    <main class="mx-auto flex w-full max-w-[1560px] flex-1 flex-col gap-4 px-4 pt-3.5 pb-5 lg:px-5">
+        <OverviewBar class="rise" :overview="overview" :traffic="traffic" />
+
+        <div class="mt-1 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-baseline gap-2">
+                <span class="micro">机器</span>
+                <span class="num text-[11px] text-base-content/70">{{ machines.length }}</span>
+            </div>
+            <button class="btn btn-primary btn-sm h-7 min-h-7 px-2.5 text-[11.5px]" @click="emit('create')">
+                <svg
+                    viewBox="0 0 24 24"
+                    class="h-3.5 w-3.5"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    aria-hidden="true">
+                    <path d="M12 5v14M5 12h14" />
+                </svg>
+                添加机器
+            </button>
+        </div>
+
+        <div v-if="machines.length > 0" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+            <MachineCard
+                v-for="m in machines"
+                :key="m.machine_id"
+                :machine="m"
+                :rate="traffic[m.machine_id] ?? null"
+                :selected="selectedMachineId === m.machine_id"
+                :busy="busyMachineId === m.machine_id"
+                @select="emit('select', $event)"
+                @open="emit('open', $event)"
+                @edit="emit('edit', $event)"
+                @connect="emit('connect', $event)"
+                @sync="emit('sync', $event)"
+                @force-report="emit('forceReport', $event)"
+                @delete="emit('delete', $event)" />
+        </div>
+
+        <div v-else class="panel flex flex-col items-center px-6 py-16 text-center">
+            <svg
+                viewBox="0 0 48 48"
+                class="h-10 w-10 text-base-content/20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.3"
+                aria-hidden="true">
+                <rect x="7" y="10" width="34" height="12" rx="2" />
+                <rect x="7" y="26" width="34" height="12" rx="2" stroke-dasharray="3 3" />
+                <path d="M13 16h.01M13 32h.01" stroke-linecap="round" />
+            </svg>
+            <p class="mt-3 text-[13px] text-base-content/75">还没有注册任何机器</p>
+            <p class="sub mt-1 max-w-sm">注册后会拿到 agent.json，粘贴给 Rose 即可建立长连接。</p>
+            <button class="btn btn-primary btn-sm mt-4 h-7 min-h-7 px-3 text-[11.5px]" @click="emit('create')">
+                添加第一台机器
+            </button>
+        </div>
+    </main>
+</template>

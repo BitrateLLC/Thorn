@@ -1,0 +1,45 @@
+[package]
+name = "thorn-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Thorn HTTP/WebSocket control panel server for Rose Agent"
+
+[features]
+default = []
+embed-frontend = []
+
+[[bin]]
+name = "thorn-panel"
+path = "src/main.rs"
+
+[dependencies]
+# 内部 Workspace Crate
+thorn-data.workspace = true
+
+# 异步运行时与流处理
+tokio.workspace = true
+futures-util.workspace = true
+
+# Web 框架与中间件
+axum.workspace = true
+tower-http.workspace = true
+
+# 序列化与时间
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+# 安全工具
+rand.workspace = true
+
+# 结构化日志与观测
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tracing-appender.workspace = true
+
+[dev-dependencies]
+# 测试专用依赖
+http.workspace = true
+tower.workspace = true
+tokio-tungstenite.workspace = true

@@ -1,0 +1,192 @@
+# Thorn
+
+[English](./README.md) | **简体中文**
+
+专为 [Rose](https://github.com/BitrateLLC/Rose) **面板 Agent 模式** 打造的轻量级模块化控制面板 —— 基于 **TypeScript + Vue 3 + TailwindCSS v4 + daisyUI v5 + Rust + SQLite + 嵌入式 Migration 机制** 构建。
+
+Thorn 通过持久化 WebSocket（`ws://` / `wss://`）与 `rose` Agent 对接，支持节点配置实时下发（`sync_nodes`）、用户热更新、节点运行状态与错误实时上报、带 ACK 确认的流量统计，以及将前端 `dist` 直接嵌入 Rust 单二进制与 Docker 镜像的一体化部署。
+
+---
+
+## 核心特性
+
+- **原生对齐 Rose Agent 控制面协议（`GET /api/v1/agent/ws`）**：
+    - 严格校验 `Authorization: Bearer <token>` 与 `X-Rose-Machine-Id: <machine_id>` 认证头。
+    - 处理 Agent `hello` 握手并立即自动下发该机器最新的 `sync_nodes` 期望状态。
+    - 持久化 `report_metrics` 增量数据（节点状态/错误、活跃连接、节点与用户流量、宿主机运行时长/负载/内存）并回复 `ack`，断线重连不丢不重。
+    - 支持手动触发 `sync_nodes`、`force_report` 及实时预览完整下发 JSON 载荷。
+- **完整覆盖 Rose 协议与传输层**：
+    - 可视化配置表单 + 实时 `sync_nodes` JSON 预览，完整覆盖 Rose **16 种代理协议**（`vless`、`vmess`、`trojan`、`shadowsocks`、`snell`、`snell-v6`、`socks`、`http`、`mixed`、`dokodemo`、`anytls`、`naive`、`hysteria`、`hysteria2`、`tuic`、`masque`）与 **10 种传输层**（`tcp`、`ws`、`grpc`、`xhttp`、`httpupgrade`、`h2`、`quic`、`mkcp`、`obfs`、`shadowtls`），支持 TLS 1.3 与 REALITY 配置。
+    - 新增、编辑、启停或删除节点时自动递增 `desired_revision` 并实时推送给在线 Agent。
+- **SQLite + 事务化 Migration 机制**：
+    - `backend/migrations/` 下的版本化 SQL 迁移脚本编译期嵌入 `thorn-data`，启动时按版本原子事务执行，并在 `_schema_migrations` 中校验 SHA-256 指纹。
+    - 动态加载宿主机原生 SQLite 3 共享库（Linux `libsqlite3.so.0`、Windows 内置 `winsqlite3.dll`、macOS `libsqlite3.dylib`），编译 Rust 后端零 C 编译器依赖。
+- **灵活的交付与部署形态**：
+    - **内置前端一体化二进制 / Docker（`--features embed-frontend`）**：编译期将前端构建产物 `dist/` 直接嵌入 `thorn-panel` 二进制，单进程默认监听 `8080` 端口。
+    - **无前端托管纯后端二进制（默认）**：仅提供 API 与 WebSocket 控制面（也可通过 `THORN_STATIC_DIR` 挂载外部静态目录）。
+    - **独立前端 `dist/` 产物包**：可直接部署至 Nginx / Caddy / CDN。
+
+---
+
+## 架构与目录结构
+
+```text
+Thorn/
+├── index.html                        # Vue 3 前端入口（位于仓库根目录）
+├── package.json
+├── tsconfig.json
+├── vite.config.ts
+├── src/                              # Vue 3 + TypeScript + TailwindCSS v4 + daisyUI v5
+│   ├── App.vue
+│   ├── views/DashboardView.vue
+│   ├── composables/                  # usePanelStore, useTheme, useToast
+│   ├── components/
+│   │   ├── layout/                   # AppNavbar, ToastContainer
+│   │   ├── machines/                 # MachineList, MachineModal, AgentConnectModal
+│   │   └── nodes/                    # OverviewBar, WorkspacePanel, NodeTable,
+│   │                                 # NodeEditorModal, DesiredStateModal, SyncLogPanel
+│   └── shared/
+│       ├── http/client.ts
+│       ├── api/{models.ts, modules/{machines,nodes,system}.ts}
+│       ├── constants/protocols.ts
+│       └── utils/format.ts
+├── backend/                          # Rust Cargo Workspace（Data + Web 模块化单体）
+│   ├── Cargo.toml                    # members = ["src/data", "src/web"]
+│   ├── migrations/                   # SQLite 版本化 SQL 迁移脚本
+│   │   ├── 0001_create_machines.sql
+│   │   ├── 0002_create_nodes.sql
+│   │   └── 0003_create_sync_logs.sql
+│   └── src/
+│       ├── data/                     # thorn-data：SQLite 驱动、迁移引擎与实体
+│       │   └── src/{lib.rs, db.rs, migrations.rs, entities.rs, entities/*.rs}
+│       └── web/                      # thorn-web：单向依赖 thorn-data
+│           ├── build.rs              # 开启 `--features embed-frontend` 时嵌入根目录 dist/
+│           ├── src/
+│           │   ├── lib.rs            # 应用状态与路由装配
+│           │   ├── main.rs           # 组合根入口
+│           │   ├── shared/           # 跨模块共享基础设施（不引用 modules）
+│           │   │   └── {embedded_frontend, errors, rose_protocol, security, startup}.rs
+│           │   └── modules/          # 业务模块垂直切片
+│           │       ├── agent/{controller, features, services}.rs
+│           │       ├── machines/{contracts, controller, features, repositories}.rs
+│           │       ├── nodes/{contracts, controller, features, repositories}.rs
+│           │       └── system/{contracts, controller, features, repositories}.rs
+│           └── tests/integration_test.rs
+├── Dockerfile                        # 多阶段构建（内置前端 dist，监听 8080）
+├── .github/workflows/
+│   ├── ci.yml                        # 手动 workflow_dispatch 全量校验
+│   └── release.yml                   # v* 标签发布：多架构 Docker 镜像 + Release 全产物
+├── LICENSE                           # GNU GPL-3.0-or-later
+├── README.md
+└── README.zh-CN.md
+```
+
+---
+
+## 快速开始
+
+### 1. Docker 部署（推荐）
+
+官方镜像已将前端 `dist` 内置到 `thorn-panel` 单二进制中，默认监听 `8080` 端口：
+
+```bash
+docker run -d --name thorn \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v thorn-data:/data \
+  ghcr.io/<owner>/<repo>:latest
+```
+
+也可以本地直接从源码构建镜像：
+
+```bash
+docker build -t thorn:local .
+docker run -d --name thorn -p 8080:8080 -v thorn-data:/data thorn:local
+```
+
+### 2. 本地开发运行
+
+**启动 Rust 后端**（默认监听 `0.0.0.0:8080`，SQLite 数据库位于 `backend/data/thorn.db`）：
+
+```bash
+cd backend
+cargo run
+```
+
+**启动 Vue 3 前端热更新服务器**（自动代理 `/api` 与 WebSocket 至 `http://127.0.0.1:8080`）：
+
+```bash
+npm ci
+npm run dev
+```
+
+### 3. 从源码编译
+
+需要 **Node.js 22+** 与 **Rust stable（2024 Edition）**（Linux 运行需安装 `libsqlite3-0`）：
+
+```bash
+# 1. 构建前端静态资源至根目录 ./dist
+npm ci && npm run build
+
+# 2. 编译「内置前端单二进制」（将根目录 dist/ 直接嵌入二进制）
+cd backend
+cargo build --release -p thorn-web --features embed-frontend
+
+# 3. 编译「无前端托管纯后端二进制」
+cargo build --release -p thorn-web
+
+# 4. 运行测试（无托管模式 + 内置前端模式）
+cargo test --workspace
+cargo test -p thorn-web --features embed-frontend
+```
+
+### 4. 接入 Rose Agent
+
+1. 打开 Thorn 面板（`http://127.0.0.1:8080`），点击 **「+ 添加机器」** 注册一台机器（例如 `hk-01`）。
+2. 在弹窗的 **接入配置** 中复制生成的 `agent.json` 或直连命令行参数。
+3. 启动 Rose 的 Agent 模式：
+
+```bash
+rose run -m agent -c agent.json
+# 或直接使用命令行参数启动：
+rose run -m agent \
+  --panel "ws://127.0.0.1:8080/api/v1/agent/ws" \
+  --machine-id "hk-01" \
+  --token "<machine-token>"
+```
+
+Agent 上线后，在面板中新增、修改、启停或删除节点均会自动实时下发给 Rose Agent。
+
+---
+
+## 环境变量
+
+| 环境变量                | 默认值                                           | 说明                                                  |
+| :---------------------- | :----------------------------------------------- | :---------------------------------------------------- |
+| `THORN_BIND`            | `0.0.0.0:8080`                                   | HTTP 与 WebSocket 监听地址                            |
+| `THORN_DB_PATH`         | `data/thorn.db`                                  | SQLite 数据库文件路径                                 |
+| `THORN_STATIC_DIR`      | _(未设置)_                                       | 可选外部前端静态目录（设置后优先于内嵌前端）          |
+| `THORN_SQLITE_LIB`      | _(自动探测)_                                     | 可选自定义 SQLite 3 共享库路径                        |
+| `THORN_LOG_FORMAT`      | `compact`                                        | 结构化日志格式：`compact` 或 `json`                   |
+| `THORN_LOG_DIR`         | _(未设置)_                                       | 可选日志目录（开启后异步按天滚动落盘）                |
+| `THORN_LOG_FILE_PREFIX` | `thorn.log`                                      | 滚动日志文件名前缀（仅在设置 `THORN_LOG_DIR` 时生效） |
+| `RUST_LOG`              | `thorn_web=info,thorn_data=info,tower_http=warn` | 日志过滤级别                                          |
+
+---
+
+## CI 与发布
+
+与 Rose 保持一致，推送到 `main` 分支（不带 tag）**不会**自动触发 CI，避免重复运行：
+
+- [`.github/workflows/ci.yml`](./.github/workflows/ci.yml)：仅支持手动 `workflow_dispatch` 触发，用于在 `RUSTFLAGS="-D warnings"` 下运行前端构建、无托管/有托管双模式测试、Linux `amd64` / `arm64` 交叉编译与 Docker 构建校验。
+- [`.github/workflows/release.yml`](./.github/workflows/release.yml)：推送 `v*` 标签（或手动 `workflow_dispatch`）时触发，完成全量测试后自动推送多架构 Docker 镜像（`linux/amd64` + `linux/arm64`，内置前端、监听 `8080`）至 GHCR，并在 GitHub Release 发布以下产物：
+    - `thorn-<version>-linux-amd64.tar.gz` / `thorn-<version>-linux-arm64.tar.gz` — 内置前端 `dist` 的完整单二进制
+    - `thorn-backend-<version>-linux-amd64.tar.gz` / `thorn-backend-<version>-linux-arm64.tar.gz` — 无前端托管的纯后端二进制
+    - `thorn-frontend-<version>.tar.gz` — 前端构建产物 `dist/`
+    - `SHA256SUMS.txt` — 所有压缩包的 SHA-256 校验文件
+
+---
+
+## 开源协议
+
+本项目基于 **GNU General Public License v3.0 or later（`GPL-3.0-or-later`）** 协议开源，详见 [LICENSE](./LICENSE)。

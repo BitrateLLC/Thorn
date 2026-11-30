@@ -1,0 +1,16 @@
+.git
+.github
+backend/target
+backend/.cargo
+backend/data
+backend/logs
+logs
+node_modules
+dist
+.vite
+*.tsbuildinfo
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local

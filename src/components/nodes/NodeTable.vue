@@ -1,0 +1,248 @@
+﻿<script setup lang="ts">
+import type { NodeView } from '../../shared/api/models'
+import { formatBytes } from '../../shared/utils/format'
+
+defineProps<{
+    nodes: NodeView[]
+    showMachineColumn: boolean
+    togglingNodeId: number | null
+}>()
+
+const emit = defineEmits<{
+    (e: 'create'): void
+    (e: 'edit', node: NodeView): void
+    (e: 'toggle', node: NodeView): void
+    (e: 'delete', node: NodeView): void
+}>()
+
+function transportLabel(node: NodeView): string {
+    if (['hysteria', 'hysteria2', 'tuic', 'masque'].includes(node.protocol)) {
+        return 'QUIC'
+    }
+    const t = node.config?.transport as { type?: string } | undefined
+    return (t?.type ?? 'tcp').toUpperCase()
+}
+
+function securityLabel(node: NodeView): string | null {
+    if (node.config?.reality) return 'REALITY'
+    if (node.config?.tls) return 'TLS'
+    return null
+}
+
+function statusMeta(status: string): { label: string; dot: string; text: string } {
+    switch (status) {
+        case 'running':
+            return { label: '运行中', dot: 'dot-live', text: 'text-base-content/80' }
+        case 'error':
+            return { label: '异常', dot: 'dot-error', text: 'text-error' }
+        case 'pending':
+            return { label: '等待下发', dot: 'dot-warn', text: 'text-warning' }
+        case 'disabled':
+            return { label: '已禁用', dot: '', text: 'text-base-content/60' }
+        case 'offline':
+            return { label: '机器离线', dot: '', text: 'text-base-content/60' }
+        default:
+            return { label: status, dot: '', text: 'text-base-content/60' }
+    }
+}
+</script>
+
+<template>
+    <div v-if="nodes.length === 0" class="flex flex-col items-center px-6 py-16 text-center">
+        <svg
+            viewBox="0 0 48 48"
+            class="h-10 w-10 text-base-content/20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.3"
+            aria-hidden="true">
+            <rect x="6" y="8" width="36" height="10" rx="2" />
+            <rect x="6" y="24" width="36" height="10" rx="2" stroke-dasharray="3 3" />
+            <path d="M14 33v6M24 33v6M34 33v6" stroke-linecap="round" />
+        </svg>
+        <p class="mt-3 text-[13px] text-base-content/75">当前范围内还没有节点</p>
+        <p class="sub mt-1 max-w-sm">创建节点后，Thorn 会通过 WebSocket 把配置实时推给在线的 Rose Agent。</p>
+        <button class="btn btn-primary btn-sm mt-4 h-8 min-h-8 px-3 text-[12px]" @click="emit('create')">
+            新增第一个节点
+        </button>
+    </div>
+
+    <template v-else>
+        <!-- 窄屏：卡片列表 -->
+        <div class="flex flex-col sm:hidden">
+            <div v-for="n in nodes" :key="`m-${n.id}`" class="border-b border-base-300/50 px-3 py-3 last:border-0">
+                <div class="flex items-center gap-2">
+                    <span class="dot" :class="statusMeta(n.runtime_status).dot" />
+                    <span class="truncate text-[13px] font-medium" :class="!n.enabled && 'text-base-content/60'">
+                        {{ n.name }}
+                    </span>
+                    <input
+                        type="checkbox"
+                        class="toggle toggle-primary toggle-xs ml-auto"
+                        :checked="n.enabled"
+                        :disabled="togglingNodeId === n.id"
+                        :aria-label="`启用节点 ${n.name}`"
+                        @change="emit('toggle', n)" />
+                </div>
+
+                <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span class="chip">{{ n.protocol }}</span>
+                    <span class="num text-[11px] text-base-content/70">{{ n.listen }}:{{ n.port }}</span>
+                    <span class="num text-[11px] text-base-content/70">{{ n.users.length }} 用户</span>
+                    <span v-if="showMachineColumn" class="num text-[11px] text-base-content/70">
+                        {{ n.machine_id }}
+                    </span>
+                </div>
+
+                <div class="mt-2 flex items-end justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="text-[11.5px]" :class="statusMeta(n.runtime_status).text">
+                            {{ statusMeta(n.runtime_status).label }}
+                        </div>
+                        <div class="num mt-0.5 truncate text-[11px] text-base-content/70">
+                            ↑{{ formatBytes(n.total_up) }} / ↓{{ formatBytes(n.total_down) }} ·
+                            {{ n.active_conns }} 活跃
+                        </div>
+                        <div
+                            v-if="n.runtime_error"
+                            class="mt-0.5 truncate text-[11px] text-error"
+                            :title="n.runtime_error">
+                            {{ n.runtime_error }}
+                        </div>
+                    </div>
+                    <div class="flex shrink-0 items-center gap-1">
+                        <button class="act border border-base-300/70" @click="emit('edit', n)">编辑</button>
+                        <button
+                            class="act border border-base-300/70 text-error hover:!bg-error/10 hover:!text-error"
+                            @click="emit('delete', n)">
+                            删除
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 桌面：表格 -->
+        <div class="hidden overflow-x-auto sm:block">
+            <table class="w-full border-collapse text-[12px]">
+                <thead class="bg-base-content/[0.035]">
+                    <tr>
+                        <th class="th pl-4">节点</th>
+                        <th class="th">协议 / 监听</th>
+                        <th class="th">状态</th>
+                        <th class="th hidden lg:table-cell">流量</th>
+                        <th class="th text-center">启用</th>
+                        <th class="th pr-4 text-right">操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr
+                        v-for="n in nodes"
+                        :key="n.id"
+                        class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-content/[0.05]">
+                        <td class="td pl-4">
+                            <div
+                                class="text-[12px] font-medium leading-tight"
+                                :class="!n.enabled && 'text-base-content/60'">
+                                {{ n.name }}
+                            </div>
+                            <div class="num mt-0.5 whitespace-nowrap text-[11px] text-base-content/70">
+                                #{{ n.id }} · {{ n.tag }}
+                                <span v-if="showMachineColumn">· {{ n.machine_id }}</span>
+                            </div>
+                        </td>
+
+                        <td class="td whitespace-nowrap">
+                            <div class="flex items-center gap-1.5">
+                                <span class="chip">{{ n.protocol }}</span>
+                                <span class="num text-[11px] text-base-content/70">{{ transportLabel(n) }}</span>
+                                <span
+                                    v-if="securityLabel(n)"
+                                    class="num text-[11px]"
+                                    :class="n.config?.reality ? 'text-secondary' : 'text-info'">
+                                    {{ securityLabel(n) }}
+                                </span>
+                            </div>
+                            <div class="num mt-0.5 text-[11px] text-base-content/70">
+                                {{ n.listen }}:{{ n.port }} · {{ n.users.length }} 用户
+                            </div>
+                        </td>
+
+                        <td class="td">
+                            <div class="flex items-center gap-1.5">
+                                <span class="dot" :class="statusMeta(n.runtime_status).dot" />
+                                <span class="text-[11.5px]" :class="statusMeta(n.runtime_status).text">
+                                    {{ statusMeta(n.runtime_status).label }}
+                                </span>
+                            </div>
+                            <div
+                                v-if="n.runtime_error"
+                                class="mt-0.5 max-w-[170px] truncate text-[11px] text-error"
+                                :title="n.runtime_error">
+                                {{ n.runtime_error }}
+                            </div>
+                        </td>
+
+                        <td class="td hidden whitespace-nowrap lg:table-cell">
+                            <div class="num text-[11px] leading-tight">
+                                <span class="text-accent">↑ {{ formatBytes(n.total_up) }}</span>
+                                <span class="ml-2.5 text-secondary">↓ {{ formatBytes(n.total_down) }}</span>
+                            </div>
+                            <div class="num mt-0.5 text-[11px] text-base-content/70">{{ n.active_conns }} 活跃</div>
+                        </td>
+
+                        <td class="td text-center">
+                            <input
+                                type="checkbox"
+                                class="toggle toggle-primary toggle-xs align-middle"
+                                :checked="n.enabled"
+                                :disabled="togglingNodeId === n.id"
+                                :aria-label="`启用节点 ${n.name}`"
+                                @change="emit('toggle', n)" />
+                        </td>
+
+                        <td class="td pr-4 text-right">
+                            <div class="flex items-center justify-end gap-0.5">
+                                <button
+                                    class="act !px-1.5"
+                                    title="编辑节点"
+                                    aria-label="编辑节点"
+                                    @click="emit('edit', n)">
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        class="h-4 w-4"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="1.6"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        aria-hidden="true">
+                                        <path d="M4 20h4l10-10-4-4L4 16v4Z" />
+                                        <path d="m14 6 4 4" />
+                                    </svg>
+                                </button>
+                                <button
+                                    class="act !px-1.5 text-error hover:!bg-error/10 hover:!text-error"
+                                    title="删除节点"
+                                    aria-label="删除节点"
+                                    @click="emit('delete', n)">
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        class="h-4 w-4"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="1.6"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        aria-hidden="true">
+                                        <path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+                                    </svg>
+                                </button>
+                            </div>
+                        </td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </template>
+</template>

@@ -1,0 +1,30 @@
+ALTER TABLE machines ADD COLUMN region TEXT;
+ALTER TABLE machines ADD COLUMN traffic_limit_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN expires_at INTEGER;
+
+ALTER TABLE machines ADD COLUMN os_name TEXT;
+ALTER TABLE machines ADD COLUMN kernel_version TEXT;
+ALTER TABLE machines ADD COLUMN cpu_model TEXT;
+ALTER TABLE machines ADD COLUMN cpu_cores INTEGER;
+ALTER TABLE machines ADD COLUMN virtualization TEXT;
+ALTER TABLE machines ADD COLUMN tcp_cc TEXT;
+ALTER TABLE machines ADD COLUMN ipv4 TEXT;
+ALTER TABLE machines ADD COLUMN ipv6 TEXT;
+
+ALTER TABLE machines ADD COLUMN host_uptime_secs INTEGER;
+ALTER TABLE machines ADD COLUMN cpu_percent REAL;
+ALTER TABLE machines ADD COLUMN load_5m REAL;
+ALTER TABLE machines ADD COLUMN load_15m REAL;
+ALTER TABLE machines ADD COLUMN processes INTEGER;
+ALTER TABLE machines ADD COLUMN mem_total_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN mem_used_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN swap_total_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN swap_used_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN disk_total_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN disk_used_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN net_rx_bps INTEGER;
+ALTER TABLE machines ADD COLUMN net_tx_bps INTEGER;
+ALTER TABLE machines ADD COLUMN net_total_rx_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN net_total_tx_bytes INTEGER;
+ALTER TABLE machines ADD COLUMN tcp_conns INTEGER;
+ALTER TABLE machines ADD COLUMN udp_conns INTEGER;

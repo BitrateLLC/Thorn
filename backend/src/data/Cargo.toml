@@ -1,0 +1,18 @@
+[package]
+name = "thorn-data"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "SQLite persistence, transactional migrations, and entities for Thorn panel"
+
+[dependencies]
+# 序列化与时间
+chrono.workspace = true
+serde.workspace = true
+
+# 数据库与安全工具
+libloading.workspace = true
+sha2.workspace = true
+
+# 结构化日志
+tracing.workspace = true

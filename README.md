@@ -1,0 +1,192 @@
+# Thorn
+
+**English** | [简体中文](./README.zh-CN.md)
+
+A lightweight, modular control panel for [Rose](https://github.com/BitrateLLC/Rose) in **Agent Mode** — built with **TypeScript + Vue 3 + TailwindCSS v4 + daisyUI v5 + Rust + SQLite + Embedded Migrations**.
+
+Thorn communicates with `rose` agents over persistent WebSocket connections (`ws://` / `wss://`), providing real-time node configuration dispatch (`sync_nodes`), zero-downtime user updates, live node status & error reporting, traffic telemetry with ACK verification, and single-binary or Docker deployment with the frontend embedded directly inside the Rust executable.
+
+---
+
+## Key Features
+
+- **Native Rose Agent Control Plane (`GET /api/v1/agent/ws`)**:
+    - Strict compatibility with `rose-agent` headers (`Authorization: Bearer <token>` and `X-Rose-Machine-Id: <machine_id>`).
+    - Handles agent `hello` handshakes and immediately pushes the machine's desired `sync_nodes` revision.
+    - Persists `report_metrics` deltas (node status/errors, active connections, per-node & per-user traffic, host uptime/load/memory) and replies with `ack` so no traffic is lost or double-counted across reconnects.
+    - Supports manual `sync_nodes` and `force_report` commands plus live desired-state JSON inspection.
+- **Full Rose Protocol & Transport Coverage**:
+    - Visual editor + live `sync_nodes` JSON preview for all **16 Rose proxy protocols** (`vless`, `vmess`, `trojan`, `shadowsocks`, `snell`, `snell-v6`, `socks`, `http`, `mixed`, `dokodemo`, `anytls`, `naive`, `hysteria`, `hysteria2`, `tuic`, `masque`) and **10 transports** (`tcp`, `ws`, `grpc`, `xhttp`, `httpupgrade`, `h2`, `quic`, `mkcp`, `obfs`, `shadowtls`), plus TLS 1.3 and REALITY settings.
+    - Automatic `desired_revision` increment and real-time WebSocket dispatch whenever nodes are created, edited, toggled, or deleted.
+- **SQLite + Transactional Migration Engine**:
+    - Versioned SQL migrations under `backend/migrations/` are embedded into `thorn-data`, executed transactionally on startup, and verified via SHA-256 checksums in `_schema_migrations`.
+    - Dynamically loads the host SQLite 3 shared library (`libsqlite3.so.0` on Linux, `winsqlite3.dll` on Windows, `libsqlite3.dylib` on macOS) — zero C compiler required to build the Rust backend.
+- **Flexible Deployment Modes**:
+    - **All-in-One Binary / Docker (`--features embed-frontend`)**: Embeds the compiled Vue 3 `dist/` directly into `thorn-panel` at build time and serves the panel + API + WebSocket on port `8080`.
+    - **Standalone Backend Binary (default)**: Pure API + WebSocket backend (optionally serves external static files via `THORN_STATIC_DIR`).
+    - **Standalone Frontend Bundle (`dist/`)**: Ready for Nginx / Caddy / CDN hosting.
+
+---
+
+## Architecture & Directory Layout
+
+```text
+Thorn/
+├── index.html                        # Vue 3 frontend entry (at repo root)
+├── package.json
+├── tsconfig.json
+├── vite.config.ts
+├── src/                              # Vue 3 + TypeScript + TailwindCSS v4 + daisyUI v5
+│   ├── App.vue
+│   ├── views/DashboardView.vue
+│   ├── composables/                  # usePanelStore, useTheme, useToast
+│   ├── components/
+│   │   ├── layout/                   # AppNavbar, ToastContainer
+│   │   ├── machines/                 # MachineList, MachineModal, AgentConnectModal
+│   │   └── nodes/                    # OverviewBar, WorkspacePanel, NodeTable,
+│   │                                 # NodeEditorModal, DesiredStateModal, SyncLogPanel
+│   └── shared/
+│       ├── http/client.ts
+│       ├── api/{models.ts, modules/{machines,nodes,system}.ts}
+│       ├── constants/protocols.ts
+│       └── utils/format.ts
+├── backend/                          # Rust Cargo Workspace (Data + Web modular monolith)
+│   ├── Cargo.toml                    # members = ["src/data", "src/web"]
+│   ├── migrations/                   # Versioned SQLite SQL migrations
+│   │   ├── 0001_create_machines.sql
+│   │   ├── 0002_create_nodes.sql
+│   │   └── 0003_create_sync_logs.sql
+│   └── src/
+│       ├── data/                     # thorn-data: SQLite driver, migration runner, entities
+│       │   └── src/{lib.rs, db.rs, migrations.rs, entities.rs, entities/*.rs}
+│       └── web/                      # thorn-web: depends strictly on thorn-data
+│           ├── build.rs              # Embeds root dist/ when `--features embed-frontend` is set
+│           ├── src/
+│           │   ├── lib.rs            # AppState & router composition
+│           │   ├── main.rs           # Composition root
+│           │   ├── shared/           # Cross-cutting infrastructure (never imports modules)
+│           │   │   └── {embedded_frontend, errors, rose_protocol, security, startup}.rs
+│           │   └── modules/          # Vertical feature slices
+│           │       ├── agent/{controller, features, services}.rs
+│           │       ├── machines/{contracts, controller, features, repositories}.rs
+│           │       ├── nodes/{contracts, controller, features, repositories}.rs
+│           │       └── system/{contracts, controller, features, repositories}.rs
+│           └── tests/integration_test.rs
+├── Dockerfile                        # Multi-stage build (embedded frontend, exposes 8080)
+├── .github/workflows/
+│   ├── ci.yml                        # Manual workflow_dispatch full verification
+│   └── release.yml                   # Tag v* release: multi-arch Docker + Release assets
+├── LICENSE                           # GNU GPL-3.0-or-later
+├── README.md
+└── README.zh-CN.md
+```
+
+---
+
+## Quick Start
+
+### 1. Docker (Recommended)
+
+The official image embeds the built frontend directly into the `thorn-panel` binary and listens on port `8080`:
+
+```bash
+docker run -d --name thorn \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v thorn-data:/data \
+  ghcr.io/<owner>/<repo>:latest
+```
+
+Or build locally from source:
+
+```bash
+docker build -t thorn:local .
+docker run -d --name thorn -p 8080:8080 -v thorn-data:/data thorn:local
+```
+
+### 2. Local Development
+
+**Start the Rust backend** (listens on `0.0.0.0:8080`, SQLite DB at `backend/data/thorn.db`):
+
+```bash
+cd backend
+cargo run
+```
+
+**Start the Vue 3 dev server** (proxies `/api` and WebSocket to `http://127.0.0.1:8080`):
+
+```bash
+npm ci
+npm run dev
+```
+
+### 3. Build from Source
+
+Requires **Node.js 22+** and **Rust stable (2024 Edition)** (plus runtime `libsqlite3-0` on Linux):
+
+```bash
+# 1. Build frontend assets to ./dist
+npm ci && npm run build
+
+# 2. Build all-in-one binary with embedded frontend
+cd backend
+cargo build --release -p thorn-web --features embed-frontend
+
+# 3. Build standalone backend binary (no embedded frontend)
+cargo build --release -p thorn-web
+
+# 4. Run tests (both standalone and embedded-frontend modes)
+cargo test --workspace
+cargo test -p thorn-web --features embed-frontend
+```
+
+### 4. Connect a Rose Agent
+
+1. Open the Thorn panel (`http://127.0.0.1:8080`) and click **Add Machine** (`hk-01`, etc.).
+2. Open **Connect Config** to copy the generated `agent.json` or CLI command.
+3. Start Rose in Agent mode:
+
+```bash
+rose run -m agent -c agent.json
+# or directly via flags:
+rose run -m agent \
+  --panel "ws://127.0.0.1:8080/api/v1/agent/ws" \
+  --machine-id "hk-01" \
+  --token "<machine-token>"
+```
+
+Once connected, any node created, edited, toggled, or deleted in Thorn is automatically dispatched to the live Rose agent.
+
+---
+
+## Environment Variables
+
+| Variable                | Default                                          | Description                                                                    |
+| :---------------------- | :----------------------------------------------- | :----------------------------------------------------------------------------- |
+| `THORN_BIND`            | `0.0.0.0:8080`                                   | HTTP & WebSocket listen address                                                |
+| `THORN_DB_PATH`         | `data/thorn.db`                                  | Path to the SQLite database file                                               |
+| `THORN_STATIC_DIR`      | _(unset)_                                        | Optional external frontend `dist` directory (overrides embedded assets if set) |
+| `THORN_SQLITE_LIB`      | _(auto)_                                         | Optional custom path to SQLite 3 shared library                                |
+| `THORN_LOG_FORMAT`      | `compact`                                        | Structured log format: `compact` or `json`                                     |
+| `THORN_LOG_DIR`         | _(unset)_                                        | Optional directory for non-blocking daily rolling log files                    |
+| `THORN_LOG_FILE_PREFIX` | `thorn.log`                                      | Rolling log filename prefix when `THORN_LOG_DIR` is set                        |
+| `RUST_LOG`              | `thorn_web=info,thorn_data=info,tower_http=warn` | Tracing log level filter                                                       |
+
+---
+
+## CI & Release
+
+Consistent with Rose, pushing directly to `main` without a tag does **not** trigger CI automatically:
+
+- [`.github/workflows/ci.yml`](./.github/workflows/ci.yml): Manual `workflow_dispatch` only — runs frontend build, workspace tests (standalone + embedded), Linux `amd64`/`arm64` cross-compilation, and Docker build verification under `RUSTFLAGS="-D warnings"`.
+- [`.github/workflows/release.yml`](./.github/workflows/release.yml): Triggered on pushing a `v*` tag (or manual `workflow_dispatch`). Runs the full test suite, publishes a multi-arch (`linux/amd64`, `linux/arm64`) Docker image to GHCR (port `8080`, embedded frontend), and creates a GitHub Release containing:
+    - `thorn-<version>-linux-amd64.tar.gz` / `thorn-<version>-linux-arm64.tar.gz` — All-in-one binary with embedded frontend
+    - `thorn-backend-<version>-linux-amd64.tar.gz` / `thorn-backend-<version>-linux-arm64.tar.gz` — Standalone backend binary without embedded frontend
+    - `thorn-frontend-<version>.tar.gz` — Built frontend `dist/` bundle
+    - `SHA256SUMS.txt` — Combined SHA-256 checksums for all archives
+
+---
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](./LICENSE) for details.

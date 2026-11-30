@@ -1,0 +1,26 @@
+# Rust
+target/
+**/*.rs.bk
+backend/.cargo/
+
+# Node / Frontend
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# SQLite data & runtime logs
+*.db
+*.db-wal
+*.db-shm
+/data/
+/backend/data/
+/logs/
+/backend/logs/
+
+# Env / Editor
+.env
+.env.local
+.DS_Store
+Thumbs.db
+.workbuddy/

@@ -1,0 +1,23 @@
+#[derive(Debug, Clone)]
+pub struct NodeEntity {
+    pub id: i64,
+    pub machine_id: String,
+    pub name: String,
+    pub tag: String,
+    pub protocol: String,
+    pub listen: String,
+    pub port: u16,
+    pub enabled: bool,
+    pub config_json: String,
+    pub users_json: String,
+    pub runtime_status: String,
+    pub runtime_error: Option<String>,
+    pub active_conns: u64,
+    pub total_conns: u64,
+    pub total_up: u64,
+    pub total_down: u64,
+    pub online_users_json: String,
+    pub last_report_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}

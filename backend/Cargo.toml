@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "src/data",
+    "src/web",
+]
+default-members = ["src/web"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+# ---- 内部 Workspace Crate ----
+thorn-data = { path = "src/data" }                                                   # SQLite 数据层、迁移与实体
+
+# ---- 异步运行时与流处理 ----
+tokio = { version = "1", features = ["full"] }                                       # 异步运行时（网络 / 定时器 / 并发任务）
+futures-util = "0.3"                                                                 # Stream / Sink 组合工具（用于 WebSocket 读写拆分）
+
+# ---- Web 框架与中间件 ----
+axum = { version = "0.8", features = ["ws", "macros"] }                              # HTTP 路由与 WebSocket 服务端框架
+tower-http = { version = "0.6", features = ["cors", "fs"] }                          # CORS 跨域与外部静态目录托管
+
+# ---- 序列化与时间 ----
+serde = { version = "1", features = ["derive"] }                                     # 结构体序列化 / 反序列化
+serde_json = "1"                                                                     # JSON 编解码（REST API 与 Rose 控制面协议）
+chrono = { version = "0.4", features = ["serde"] }                                   # UTC 时间戳处理
+
+# ---- 数据库与安全工具 ----
+libloading = "0.8"                                                                   # 动态加载系统原生 SQLite 3 共享库（零 C 编译依赖）
+sha2 = "0.10"                                                                        # SQL 迁移脚本 SHA-256 校验和
+rand = "0.9"                                                                         # 生成安全随机 Machine Token
+
+# ---- 结构化日志与观测 ----
+tracing = "0.1"                                                                      # 结构化事件与异步 Span 埋点
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }   # 日志过滤与 compact / JSON 格式化输出
+tracing-appender = "0.2"                                                             # 非阻塞按天滚动日志文件写入
+
+# ---- 测试专用依赖 ----
+http = "1"                                                                           # 集成测试 HTTP Request / StatusCode 类型
+tower = { version = "0.5", features = ["util"] }                                     # 集成测试 Router oneshot 调用
+tokio-tungstenite = "0.26"                                                           # 集成测试模拟 Rose Agent WebSocket 客户端
