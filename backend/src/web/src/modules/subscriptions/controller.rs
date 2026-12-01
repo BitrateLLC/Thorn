@@ -1,0 +1,483 @@
+use crate::AppState;
+use crate::modules::iam::extractor::AuthPrincipal;
+use crate::modules::subscriptions::contracts::{
+    ConfirmOrderReq, CreateOrderReq, GrantSubscriptionReq, UpdateSubscriptionReq,
+    UpdateTemplateReq, UpsertEndpointReq, UpsertPlanReq,
+};
+use crate::modules::subscriptions::features;
+use crate::shared::errors::AppResult;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Json, Response};
+use axum::routing::{get, post, put};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::HashMap;
+
+pub fn routes() -> Router<AppState> {
+    Router::new()
+        // Public subscription pull URLs (token-authenticated for proxy clients)
+        .route("/sub/{token}", get(pull_subscription))
+        .route("/api/v1/sub/{token}", get(pull_subscription))
+        // Payment gateway webhook hook (pluggable)
+        .route("/api/v1/payments/webhook/{provider}", post(payment_webhook))
+        // Portal user subscription & store APIs
+        .route("/api/v1/portal/subscription", get(portal_subscription))
+        .route(
+            "/api/v1/portal/subscription/reset-token",
+            post(portal_reset_token),
+        )
+        .route("/api/v1/portal/plans", get(portal_plans))
+        .route(
+            "/api/v1/portal/payment-providers",
+            get(portal_payment_providers),
+        )
+        .route(
+            "/api/v1/portal/orders",
+            get(portal_list_orders).post(portal_create_order),
+        )
+        .route(
+            "/api/v1/portal/orders/{order_no}/cancel",
+            post(portal_cancel_order),
+        )
+        // Admin subscription management APIs
+        .route(
+            "/api/v1/subscriptions/endpoints",
+            get(admin_list_endpoints).post(admin_create_endpoint),
+        )
+        .route(
+            "/api/v1/subscriptions/endpoints/{id}",
+            put(admin_update_endpoint).delete(admin_delete_endpoint),
+        )
+        .route(
+            "/api/v1/subscriptions/plans",
+            get(admin_list_plans).post(admin_create_plan),
+        )
+        .route(
+            "/api/v1/subscriptions/plans/{id}",
+            put(admin_update_plan).delete(admin_delete_plan),
+        )
+        .route("/api/v1/subscriptions/users", get(admin_list_subscriptions))
+        .route(
+            "/api/v1/subscriptions/users/grant",
+            post(admin_grant_subscription),
+        )
+        .route(
+            "/api/v1/subscriptions/users/{user_id}",
+            put(admin_update_subscription).delete(admin_delete_subscription),
+        )
+        .route(
+            "/api/v1/subscriptions/users/{user_id}/reset-token",
+            post(admin_reset_token),
+        )
+        .route(
+            "/api/v1/subscriptions/users/{user_id}/preview",
+            get(admin_preview_subscription),
+        )
+        .route("/api/v1/subscriptions/orders", get(admin_list_orders))
+        .route(
+            "/api/v1/subscriptions/orders/{order_no}/confirm",
+            post(admin_confirm_order),
+        )
+        .route(
+            "/api/v1/subscriptions/orders/{order_no}/cancel",
+            post(admin_cancel_order),
+        )
+        .route("/api/v1/subscriptions/templates", get(admin_list_templates))
+        .route(
+            "/api/v1/subscriptions/templates/{client_type}",
+            put(admin_update_template),
+        )
+        .route(
+            "/api/v1/subscriptions/templates/{client_type}/reset",
+            post(admin_reset_template),
+        )
+}
+
+#[derive(Debug, Deserialize)]
+struct PullQuery {
+    target: Option<String>,
+    mode: Option<String>,
+    raw: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ResetTokenQuery {
+    #[serde(default)]
+    rotate_credentials: bool,
+}
+
+async fn pull_subscription(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+    Query(q): Query<PullQuery>,
+    headers: HeaderMap,
+) -> AppResult<Response> {
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    let raw_host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|h| {
+            !h.is_empty()
+                && h.len() <= 255
+                && h.bytes().all(|b| {
+                    b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+                })
+        })
+        .unwrap_or("localhost");
+    let scheme = if state.trust_proxy {
+        headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .filter(|s| *s == "http" || *s == "https")
+            .unwrap_or("http")
+    } else {
+        "http"
+    };
+    let resolved_target =
+        crate::modules::subscriptions::renderer::ClientTarget::parse(q.target.as_deref(), ua);
+    let safe_token = crate::shared::security::url_encode(token.trim());
+    let sub_url = format!(
+        "{scheme}://{raw_host}/sub/{safe_token}?target={}",
+        resolved_target.as_str()
+    );
+    let raw_uri = matches!(q.raw.as_deref().map(str::trim), Some("1" | "true" | "yes"));
+
+    let (target, content_type, userinfo, body) = features::render_for_token(
+        &state,
+        &token,
+        q.target.as_deref(),
+        q.mode.as_deref(),
+        ua,
+        &sub_url,
+        raw_uri,
+    )?;
+
+    let mut resp = Response::new(axum::body::Body::from(body));
+    *resp.status_mut() = StatusCode::OK;
+    let h = resp.headers_mut();
+    if let Ok(ct) = HeaderValue::from_str(&content_type) {
+        h.insert(header::CONTENT_TYPE, ct);
+    }
+    if let Ok(ui) = HeaderValue::from_str(&userinfo) {
+        h.insert("subscription-userinfo", ui);
+    }
+    h.insert("profile-update-interval", HeaderValue::from_static("12"));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let is_provider = matches!(
+        crate::modules::subscriptions::renderer::RenderMode::parse(q.mode.as_deref()),
+        crate::modules::subscriptions::renderer::RenderMode::Provider
+    ) && matches!(
+        target,
+        crate::modules::subscriptions::renderer::ClientTarget::Mihomo
+            | crate::modules::subscriptions::renderer::ClientTarget::SingBox
+            | crate::modules::subscriptions::renderer::ClientTarget::Surge
+    );
+    let suffix = if is_provider { "-provider" } else { "" };
+    if let Ok(cd) = HeaderValue::from_str(&format!(
+        "attachment; filename=\"thorn-{}{}.{}\"",
+        target.as_str(),
+        suffix,
+        target.file_ext()
+    )) {
+        h.insert(header::CONTENT_DISPOSITION, cd);
+    }
+    Ok(resp)
+}
+
+async fn payment_webhook(
+    State(state): State<AppState>,
+    Path(provider): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> AppResult<impl IntoResponse> {
+    let header_map: HashMap<String, String> = headers
+        .iter()
+        .filter_map(|(k, v)| {
+            v.to_str()
+                .ok()
+                .map(|val| (k.as_str().to_ascii_lowercase(), val.to_string()))
+        })
+        .collect();
+    let order = features::handle_payment_webhook(&state, &provider, &header_map, &body).await?;
+    Ok(Json(order))
+}
+
+// ---- Portal ----
+
+async fn portal_subscription(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_portal("portal:access", "portal")?;
+    let view = features::get_portal_subscription(&state, principal.user.id).await?;
+    Ok(Json(view))
+}
+
+async fn portal_reset_token(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Query(q): Query<ResetTokenQuery>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_portal("portal:access", "portal")?;
+    let view =
+        features::reset_subscription_token(&state, principal.user.id, q.rotate_credentials).await?;
+    Ok(Json(view))
+}
+
+async fn portal_plans(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_portal("portal:access", "portal")?;
+    let plans = features::list_plans(&state, true)?;
+    Ok(Json(plans))
+}
+
+async fn portal_payment_providers(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_portal("portal:access", "portal")?;
+    Ok(Json(features::list_payment_providers(&state)))
+}
+
+async fn portal_list_orders(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_portal("portal:access", "portal")?;
+    let orders = features::list_orders(&state, Some(principal.user.id))?;
+    Ok(Json(orders))
+}
+
+async fn portal_create_order(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<CreateOrderReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_portal("portal:access", "portal")?;
+    let order = features::create_order(&state, principal.user.id, req).await?;
+    Ok((StatusCode::CREATED, Json(order)))
+}
+
+async fn portal_cancel_order(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(order_no): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_portal("portal:access", "portal")?;
+    let order = features::cancel_order(&state, &order_no, Some(principal.user.id))?;
+    Ok(Json(order))
+}
+
+// ---- Admin ----
+
+async fn admin_list_endpoints(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:read", "subscriptions")?;
+    Ok(Json(features::list_endpoints(&state).await?))
+}
+
+async fn admin_create_endpoint(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<UpsertEndpointReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    let ep = features::create_endpoint(&state, req).await?;
+    Ok((StatusCode::CREATED, Json(ep)))
+}
+
+async fn admin_update_endpoint(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+    Json(req): Json<UpsertEndpointReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    Ok(Json(features::update_endpoint(&state, id, req).await?))
+}
+
+async fn admin_delete_endpoint(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    features::delete_endpoint(&state, id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn admin_list_plans(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:read", "subscriptions")?;
+    Ok(Json(features::list_plans(&state, false)?))
+}
+
+async fn admin_create_plan(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<UpsertPlanReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    let plan = features::create_plan(&state, req).await?;
+    Ok((StatusCode::CREATED, Json(plan)))
+}
+
+async fn admin_update_plan(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+    Json(req): Json<UpsertPlanReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    Ok(Json(features::update_plan(&state, id, req).await?))
+}
+
+async fn admin_delete_plan(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    features::delete_plan(&state, id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn admin_list_subscriptions(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:read", "subscriptions")?;
+    Ok(Json(features::list_subscriptions(&state).await?))
+}
+
+async fn admin_grant_subscription(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<GrantSubscriptionReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    let sub = features::grant_subscription(&state, req).await?;
+    Ok((StatusCode::CREATED, Json(sub)))
+}
+
+async fn admin_update_subscription(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(user_id): Path<i64>,
+    Json(req): Json<UpdateSubscriptionReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    Ok(Json(
+        features::update_subscription(&state, user_id, req).await?,
+    ))
+}
+
+async fn admin_reset_token(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(user_id): Path<i64>,
+    Query(q): Query<ResetTokenQuery>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    Ok(Json(
+        features::reset_subscription_token(&state, user_id, q.rotate_credentials).await?,
+    ))
+}
+
+async fn admin_delete_subscription(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(user_id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    features::delete_subscription(&state, user_id).await?;
+    Ok(Json(json!({ "deleted": true })))
+}
+
+async fn admin_preview_subscription(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(user_id): Path<i64>,
+    Query(q): Query<PullQuery>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:read", "subscriptions")?;
+    let raw = matches!(q.raw.as_deref().map(str::trim), Some("1" | "true" | "yes"));
+    Ok(Json(features::preview_for_user(
+        &state,
+        user_id,
+        q.target.as_deref(),
+        q.mode.as_deref(),
+        raw,
+    )?))
+}
+
+async fn admin_list_orders(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:read", "subscriptions")?;
+    Ok(Json(features::list_orders(&state, None)?))
+}
+
+async fn admin_confirm_order(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(order_no): Path<String>,
+    req: Option<Json<ConfirmOrderReq>>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    let body = req.map(|Json(v)| v).unwrap_or(ConfirmOrderReq {
+        provider_trade_no: None,
+    });
+    Ok(Json(
+        features::confirm_order_paid(&state, &order_no, body).await?,
+    ))
+}
+
+async fn admin_cancel_order(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(order_no): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    Ok(Json(features::cancel_order(&state, &order_no, None)?))
+}
+
+async fn admin_list_templates(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:read", "subscriptions")?;
+    Ok(Json(features::list_templates(&state)?))
+}
+
+async fn admin_update_template(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(client_type): Path<String>,
+    Json(req): Json<UpdateTemplateReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    Ok(Json(features::update_template(&state, &client_type, req)?))
+}
+
+async fn admin_reset_template(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(client_type): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("subscriptions:write", "subscriptions")?;
+    Ok(Json(features::reset_template(&state, &client_type)?))
+}

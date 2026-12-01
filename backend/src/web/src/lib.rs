@@ -3,11 +3,13 @@ pub mod shared;
 
 use axum::Router;
 use axum::http::HeaderValue;
-use modules::agent::services::AgentHub;
 use modules::iam::repositories::IamRepository;
 use modules::machines::repositories::MachineRepository;
 use modules::nodes::repositories::NodeRepository;
+use modules::subscriptions::payment::PaymentRegistry;
+use modules::subscriptions::repositories::SubscriptionRepository;
 use modules::system::repositories::SyncLogRepository;
+use shared::agent_hub::AgentHub;
 use shared::security::LoginRateLimiter;
 use shared::startup::env_bool;
 use std::path::PathBuf;
@@ -22,6 +24,8 @@ pub struct AppState {
     pub nodes: NodeRepository,
     pub logs: SyncLogRepository,
     pub iam: IamRepository,
+    pub subscriptions: SubscriptionRepository,
+    pub payments: PaymentRegistry,
     pub hub: AgentHub,
     pub trust_proxy: bool,
     pub allow_register: bool,
@@ -37,16 +41,14 @@ impl AppState {
         )
     }
 
-    pub fn with_options(
-        conn: SqliteConnection,
-        trust_proxy: bool,
-        allow_register: bool,
-    ) -> Self {
+    pub fn with_options(conn: SqliteConnection, trust_proxy: bool, allow_register: bool) -> Self {
         Self {
             machines: MachineRepository::new(conn.clone()),
             nodes: NodeRepository::new(conn.clone()),
             logs: SyncLogRepository::new(conn.clone()),
-            iam: IamRepository::new(conn),
+            iam: IamRepository::new(conn.clone()),
+            subscriptions: SubscriptionRepository::new(conn),
+            payments: PaymentRegistry::default(),
             hub: AgentHub::new(),
             trust_proxy,
             allow_register,
@@ -62,6 +64,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::system::controller::routes())
         .merge(modules::machines::controller::routes())
         .merge(modules::nodes::controller::routes())
+        .merge(modules::subscriptions::controller::routes())
         .with_state(state);
 
     let router = if let Some(dir) = static_dir {

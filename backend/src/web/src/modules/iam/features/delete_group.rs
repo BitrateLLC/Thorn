@@ -1,0 +1,16 @@
+use crate::AppState;
+use crate::shared::errors::{AppError, AppResult};
+
+pub fn delete_group(state: &AppState, group_id: i64) -> AppResult<()> {
+    let existing = state.iam.require_group(group_id)?;
+    if existing.is_system {
+        return Err(AppError::bad_request("系统内置权限组不可删除"));
+    }
+    let counts = state.iam.count_users_by_group()?;
+    if counts.get(&group_id).copied().unwrap_or(0) > 0 {
+        return Err(AppError::conflict(
+            "该权限组下仍有用户，请先将用户转移到其他权限组后再删除",
+        ));
+    }
+    state.iam.delete_group(group_id)
+}

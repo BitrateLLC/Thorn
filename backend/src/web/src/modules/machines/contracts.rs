@@ -9,6 +9,7 @@ pub struct MachineView {
     pub token: String,
     pub remark: String,
     pub region: Option<String>,
+    pub public_host: Option<String>,
     pub traffic_limit_bytes: Option<u64>,
     pub expires_at: Option<i64>,
     pub online: bool,
@@ -87,6 +88,8 @@ pub struct CreateMachineReq {
     #[serde(default)]
     pub region: Option<String>,
     #[serde(default)]
+    pub public_host: Option<String>,
+    #[serde(default)]
     pub traffic_limit_bytes: Option<u64>,
     #[serde(default)]
     pub expires_at: Option<i64>,
@@ -101,6 +104,8 @@ pub struct UpdateMachineReq {
     pub token: Option<String>,
     #[serde(default)]
     pub region: Option<String>,
+    #[serde(default)]
+    pub public_host: Option<String>,
     #[serde(default)]
     pub traffic_limit_bytes: Option<u64>,
     #[serde(default)]

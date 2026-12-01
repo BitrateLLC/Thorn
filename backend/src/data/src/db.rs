@@ -506,7 +506,11 @@ fn exec_batch_locked(guard: &ConnGuard, sql: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn execute_locked(guard: &ConnGuard, sql: &str, params: &[SqlValue]) -> Result<(usize, i64), String> {
+fn execute_locked(
+    guard: &ConnGuard,
+    sql: &str,
+    params: &[SqlValue],
+) -> Result<(usize, i64), String> {
     let stmt = prepare_and_bind(guard.api, guard.raw, sql, params)?;
     let rc = unsafe { (guard.api.step)(stmt.raw) };
     if rc != SQLITE_DONE && rc != SQLITE_ROW {
@@ -542,8 +546,7 @@ fn query_locked(guard: &ConnGuard, sql: &str, params: &[SqlValue]) -> Result<Vec
                         }
                         SQLITE_TEXT | SQLITE_BLOB => {
                             let ptr = unsafe { (guard.api.column_text)(stmt.raw, ci) };
-                            let len =
-                                unsafe { (guard.api.column_bytes)(stmt.raw, ci) } as usize;
+                            let len = unsafe { (guard.api.column_bytes)(stmt.raw, ci) } as usize;
                             if ptr.is_null() || len == 0 {
                                 SqlValue::Text(String::new())
                             } else {

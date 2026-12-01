@@ -185,7 +185,10 @@ impl IamRepository {
     pub fn count_users_by_group(&self) -> AppResult<HashMap<i64, usize>> {
         let rows = self
             .conn
-            .query("SELECT group_id, COUNT(*) FROM users GROUP BY group_id", &[])
+            .query(
+                "SELECT group_id, COUNT(*) FROM users GROUP BY group_id",
+                &[],
+            )
             .map_err(AppError::internal)?;
         let mut map = HashMap::new();
         for r in rows {
@@ -301,7 +304,9 @@ impl IamRepository {
             )
             .map_err(AppError::internal)?;
         if changes == 0 {
-            return Err(AppError::not_found(format!("permission group #{id} not found")));
+            return Err(AppError::not_found(format!(
+                "permission group #{id} not found"
+            )));
         }
         Ok(())
     }
@@ -360,9 +365,7 @@ impl IamRepository {
             .conn
             .query_one("SELECT COUNT(*) FROM users", &[])
             .map_err(AppError::internal)?;
-        Ok(row
-            .map(|r| r.get_i64(0).unwrap_or(0) as usize)
-            .unwrap_or(0))
+        Ok(row.map(|r| r.get_i64(0).unwrap_or(0) as usize).unwrap_or(0))
     }
 
     pub fn count_enabled_admin_users(&self) -> AppResult<usize> {
@@ -376,12 +379,13 @@ impl IamRepository {
                 &[],
             )
             .map_err(AppError::internal)?;
-        Ok(row
-            .map(|r| r.get_i64(0).unwrap_or(0) as usize)
-            .unwrap_or(0))
+        Ok(row.map(|r| r.get_i64(0).unwrap_or(0) as usize).unwrap_or(0))
     }
 
-    pub fn count_enabled_admin_users_excluding_group(&self, excluded_group_id: i64) -> AppResult<usize> {
+    pub fn count_enabled_admin_users_excluding_group(
+        &self,
+        excluded_group_id: i64,
+    ) -> AppResult<usize> {
         let row = self
             .conn
             .query_one(
@@ -392,9 +396,7 @@ impl IamRepository {
                 &[SqlValue::from(excluded_group_id)],
             )
             .map_err(AppError::internal)?;
-        Ok(row
-            .map(|r| r.get_i64(0).unwrap_or(0) as usize)
-            .unwrap_or(0))
+        Ok(row.map(|r| r.get_i64(0).unwrap_or(0) as usize).unwrap_or(0))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -525,11 +527,7 @@ impl IamRepository {
         self.conn
             .execute(
                 "UPDATE users SET last_login_at = ?1, last_login_ip = ?2 WHERE id = ?3",
-                &[
-                    SqlValue::from(now),
-                    SqlValue::from(ip),
-                    SqlValue::from(id),
-                ],
+                &[SqlValue::from(now), SqlValue::from(ip), SqlValue::from(id)],
             )
             .map_err(AppError::internal)?;
         Ok(())
@@ -587,7 +585,10 @@ impl IamRepository {
         })
     }
 
-    pub fn get_session_by_token_hash(&self, token_hash: &str) -> AppResult<Option<UserSessionEntity>> {
+    pub fn get_session_by_token_hash(
+        &self,
+        token_hash: &str,
+    ) -> AppResult<Option<UserSessionEntity>> {
         let row = self
             .conn
             .query_one(

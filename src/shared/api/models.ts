@@ -14,6 +14,8 @@ export interface MachineView {
     remark: string
     /** 地区码（HK / JP / SG ...），用于卡片右上角旗帜 */
     region: string | null
+    /** 客户端订阅默认连接域名或公网 IP（留空时自动回退到探针上报的 ipv4 / ipv6） */
+    public_host: string | null
     /** 流量上限（字节），用于算使用百分比；null 表示不限 */
     traffic_limit_bytes: number | null
     /** 到期时间（unix 秒），用于算剩余天数 */
@@ -137,6 +139,7 @@ export interface CreateMachineReq {
     token?: string
     remark: string
     region?: string | null
+    public_host?: string | null
     traffic_limit_bytes?: number | null
     expires_at?: number | null
 }
@@ -146,6 +149,7 @@ export interface UpdateMachineReq {
     remark: string
     token?: string
     region?: string | null
+    public_host?: string | null
     traffic_limit_bytes?: number | null
     expires_at?: number | null
 }
@@ -349,4 +353,201 @@ export interface EvalDecisionView {
     allowed: boolean
     matched_effect: PolicyEffect | null
     reason: string
+}
+
+// ---- Subscriptions, Relay Endpoints, Plans, Orders & Templates ----
+
+export interface EndpointHopView {
+    node_id: number
+    machine_id: string
+    machine_name: string
+    machine_region: string | null
+    node_name: string
+    protocol: string
+    port: number
+    enabled: boolean
+    online: boolean
+}
+
+export interface SubEndpointView {
+    id: number
+    name: string
+    mode: 'direct' | 'chain' | string
+    node_id: number | null
+    chain_node_ids: number[]
+    hops: EndpointHopView[]
+    host_override: string | null
+    port_override: number | null
+    sni_override: string | null
+    fingerprint: string | null
+    skip_cert_verify: boolean
+    rate_multiplier: number
+    sort_order: number
+    enabled: boolean
+    client_overrides: Record<string, unknown>
+    remark: string
+    created_at: number
+    updated_at: number
+}
+
+export interface UpsertEndpointReq {
+    name: string
+    mode: 'direct' | 'chain'
+    node_id?: number | null
+    chain_node_ids: number[]
+    host_override?: string | null
+    port_override?: number | null
+    sni_override?: string | null
+    fingerprint?: string | null
+    skip_cert_verify: boolean
+    rate_multiplier: number
+    sort_order: number
+    enabled: boolean
+    client_overrides: Record<string, unknown>
+    remark: string
+}
+
+export interface SubPlanView {
+    id: number
+    slug: string
+    name: string
+    description: string
+    price_cents: number
+    currency: string
+    duration_days: number
+    traffic_limit_bytes: number | null
+    speed_limit_bps: number | null
+    device_limit: number | null
+    endpoint_ids: number[]
+    endpoint_count: number
+    visible: boolean
+    enabled: boolean
+    sort_order: number
+    created_at: number
+    updated_at: number
+}
+
+export interface UpsertPlanReq {
+    slug: string
+    name: string
+    description: string
+    price_cents: number
+    currency: string
+    duration_days: number
+    traffic_limit_bytes?: number | null
+    speed_limit_bps?: number | null
+    device_limit?: number | null
+    endpoint_ids: number[]
+    visible: boolean
+    enabled: boolean
+    sort_order: number
+}
+
+export interface UserSubscriptionView {
+    id: number
+    user_id: number
+    username: string
+    display_name: string
+    plan_id: number | null
+    plan_name: string | null
+    status: 'active' | 'expired' | 'quota_exceeded' | 'suspended' | string
+    effective_active: boolean
+    sub_token: string
+    proxy_uuid: string
+    traffic_limit_bytes: number | null
+    used_up: number
+    used_down: number
+    speed_limit_bps: number | null
+    device_limit: number | null
+    started_at: number
+    expires_at: number | null
+    endpoint_count: number
+    created_at: number
+    updated_at: number
+}
+
+export interface GrantSubscriptionReq {
+    user_id: number
+    plan_id: number
+    duration_days?: number | null
+    traffic_limit_bytes?: number | null
+    reset_usage: boolean
+}
+
+export interface UpdateSubscriptionReq {
+    plan_id?: number | null
+    status: string
+    traffic_limit_bytes?: number | null
+    speed_limit_bps?: number | null
+    device_limit?: number | null
+    expires_at?: number | null
+    reset_usage: boolean
+}
+
+export interface SubOrderView {
+    id: number
+    order_no: string
+    user_id: number
+    username: string
+    plan_id: number
+    plan_name: string
+    amount_cents: number
+    currency: string
+    payment_provider: string
+    provider_trade_no: string | null
+    status: 'pending' | 'paid' | 'cancelled' | 'refunded' | string
+    paid_at: number | null
+    payment_instructions: string | null
+    checkout_url: string | null
+    created_at: number
+    updated_at: number
+}
+
+export interface PaymentProviderInfo {
+    code: string
+    name: string
+    description: string
+    enabled: boolean
+    requires_redirect: boolean
+}
+
+export interface SubTemplateView {
+    client_type: 'mihomo' | 'singbox' | 'surge' | string
+    name: string
+    content: string
+    is_custom: boolean
+    updated_at: number | null
+}
+
+export interface PortalEndpointSummary {
+    id: number
+    name: string
+    mode: 'direct' | 'chain' | string
+    hop_count: number
+    exit_protocol: string | null
+    exit_region: string | null
+    rate_multiplier: number
+    online: boolean
+}
+
+export interface ClientTargetInfo {
+    target: string
+    label: string
+    supports_chain: boolean
+    path: string
+    provider_path: string | null
+}
+
+export interface PortalSubscriptionView {
+    subscription: UserSubscriptionView | null
+    endpoints: PortalEndpointSummary[]
+    sub_path: string | null
+    clients: ClientTargetInfo[]
+}
+
+export interface SubscriptionPreviewResponse {
+    target: string
+    content_type: string
+    userinfo_header: string
+    body: string
 }

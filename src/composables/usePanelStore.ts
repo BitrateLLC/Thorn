@@ -236,6 +236,7 @@ export function usePanelStore() {
             token?: string
             remark: string
             region?: string | null
+            public_host?: string | null
             traffic_limit_bytes?: number | null
             expires_at?: number | null
         },
@@ -248,6 +249,7 @@ export function usePanelStore() {
                     remark: payload.remark,
                     token: payload.token,
                     region: payload.region ?? null,
+                    public_host: payload.public_host ?? null,
                     traffic_limit_bytes: payload.traffic_limit_bytes ?? null,
                     expires_at: payload.expires_at ?? null,
                 })

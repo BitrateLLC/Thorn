@@ -1,0 +1,82 @@
+use super::common::{
+    DEFAULT_MEMBER_GROUP_SLUG, SESSION_TTL_SECS, build_auth_user_view, load_subject,
+    validate_password, validate_username,
+};
+use crate::AppState;
+use crate::modules::iam::contracts::{AuthSessionView, RegisterReq};
+use crate::shared::errors::{AppError, AppResult};
+use crate::shared::security::{generate_session_token, hash_password, sha256_hex};
+use chrono::Utc;
+
+pub fn register(
+    state: &AppState,
+    req: RegisterReq,
+    client_ip: Option<&str>,
+    user_agent: Option<&str>,
+) -> AppResult<AuthSessionView> {
+    if !state.allow_register {
+        return Err(AppError::forbidden(
+            "当前已关闭公开注册，请联系管理员创建账户",
+        ));
+    }
+    let username = validate_username(&req.username)?;
+    validate_password(&req.password)?;
+    let display_name = if req.display_name.trim().is_empty() {
+        username.clone()
+    } else {
+        req.display_name.trim().to_string()
+    };
+    let email = req.email.trim().to_string();
+
+    if state.iam.get_user_by_username(&username)?.is_some() {
+        return Err(AppError::conflict(format!("用户名 '{username}' 已被占用")));
+    }
+
+    let member_group = state
+        .iam
+        .get_group_by_slug(DEFAULT_MEMBER_GROUP_SLUG)?
+        .ok_or_else(|| AppError::internal("default members group missing"))?;
+
+    let pw_hash = hash_password(&req.password);
+    let user = state.iam.create_user(
+        &username,
+        &display_name,
+        &email,
+        &pw_hash,
+        member_group.id,
+        true,
+        "",
+    )?;
+
+    let subject = load_subject(state, &user, &member_group)?;
+    let now = Utc::now().timestamp();
+    let raw_token = generate_session_token();
+    let token_hash = sha256_hex(&raw_token);
+    let expires_at = now + SESSION_TTL_SECS;
+
+    state.iam.create_session(
+        user.id,
+        &token_hash,
+        "portal",
+        client_ip,
+        user_agent,
+        expires_at,
+    )?;
+    state.iam.record_login(user.id, client_ip)?;
+
+    let refreshed_user = state.iam.require_user(user.id)?;
+    let auth_user = build_auth_user_view(
+        state,
+        &refreshed_user,
+        &member_group,
+        &subject,
+        "portal",
+        client_ip,
+    )?;
+    Ok(AuthSessionView {
+        token: raw_token,
+        expires_at,
+        scope: "portal".to_string(),
+        user: auth_user,
+    })
+}

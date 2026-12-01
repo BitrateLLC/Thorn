@@ -88,10 +88,7 @@ async fn register(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-async fn logout(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-) -> AppResult<Json<Value>> {
+async fn logout(State(state): State<AppState>, principal: AuthPrincipal) -> AppResult<Json<Value>> {
     features::logout(&state, &principal)?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -108,11 +105,10 @@ async fn update_profile(
     principal: AuthPrincipal,
     Json(req): Json<UpdateProfileReq>,
 ) -> AppResult<Json<AuthUserView>> {
-    let updated = tokio::task::spawn_blocking(move || {
-        features::update_my_profile(&state, &principal, req)
-    })
-    .await
-    .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
+    let updated =
+        tokio::task::spawn_blocking(move || features::update_my_profile(&state, &principal, req))
+            .await
+            .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
     Ok(Json(updated))
 }
 
@@ -120,7 +116,9 @@ async fn portal_summary(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<Json<PortalSummaryView>> {
-    Ok(Json(features::get_portal_summary(&state, &principal).await?))
+    Ok(Json(
+        features::get_portal_summary(&state, &principal).await?,
+    ))
 }
 
 async fn list_users(
@@ -137,9 +135,10 @@ async fn create_user(
     Json(req): Json<CreateUserReq>,
 ) -> AppResult<(StatusCode, Json<UserView>)> {
     principal.require_admin("users:write", "users")?;
-    let created = tokio::task::spawn_blocking(move || features::create_user(&state, &principal, req))
-        .await
-        .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
+    let created =
+        tokio::task::spawn_blocking(move || features::create_user(&state, &principal, req))
+            .await
+            .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -150,10 +149,25 @@ async fn update_user(
     Json(req): Json<UpdateUserReq>,
 ) -> AppResult<Json<UserView>> {
     principal.require_admin("users:write", "users")?;
-    let updated =
-        tokio::task::spawn_blocking(move || features::update_user(&state, &principal, id, req))
-            .await
-            .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
+    let prev_enabled = state.iam.get_user(id)?.map(|u| u.enabled);
+    let state_for_blocking = state.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        features::update_user(&state_for_blocking, &principal, id, req)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
+    if prev_enabled != Some(updated.enabled) {
+        let _ = crate::modules::subscriptions::projection::sync_online_node_users(
+            &state,
+            None,
+            if updated.enabled {
+                "user re-enabled"
+            } else {
+                "user disabled"
+            },
+        )
+        .await;
+    }
     Ok(Json(updated))
 }
 
@@ -164,6 +178,12 @@ async fn delete_user(
 ) -> AppResult<Json<Value>> {
     principal.require_admin("users:write", "users")?;
     features::delete_user(&state, &principal, id)?;
+    let _ = crate::modules::subscriptions::projection::sync_online_node_users(
+        &state,
+        None,
+        "user deleted",
+    )
+    .await;
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
 

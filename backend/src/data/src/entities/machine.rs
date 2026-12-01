@@ -6,6 +6,7 @@ pub struct MachineEntity {
     pub token: String,
     pub remark: String,
     pub region: Option<String>,
+    pub public_host: Option<String>,
     pub traffic_limit_bytes: Option<u64>,
     pub expires_at: Option<i64>,
     pub desired_revision: u64,

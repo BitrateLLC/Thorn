@@ -23,6 +23,7 @@ const emit = defineEmits<{
             token?: string
             remark: string
             region?: string | null
+            public_host?: string | null
             traffic_limit_bytes?: number | null
             expires_at?: number | null
         },
@@ -33,6 +34,7 @@ const machineId = ref('')
 const name = ref('')
 const token = ref('')
 const region = ref('')
+const publicHost = ref('')
 const trafficLimitGb = ref<string | number>('')
 const expiresDate = ref('')
 const remark = ref('')
@@ -83,6 +85,7 @@ watch(
             name.value = item.name
             token.value = ''
             region.value = item.region ?? ''
+            publicHost.value = item.public_host ?? ''
             trafficLimitGb.value = item.traffic_limit_bytes ? formatGiBDisplay(item.traffic_limit_bytes) : ''
             expiresDate.value = unixToDateInput(item.expires_at)
             remark.value = item.remark
@@ -91,6 +94,7 @@ watch(
             name.value = ''
             token.value = `thorn_${randomSecret(32)}`
             region.value = ''
+            publicHost.value = ''
             trafficLimitGb.value = ''
             expiresDate.value = ''
             remark.value = ''
@@ -158,6 +162,7 @@ function submit() {
         token: props.editing ? undefined : token.value.trim() || undefined,
         remark: remark.value.trim(),
         region: regionVal,
+        public_host: publicHost.value.trim() || null,
         traffic_limit_bytes: limitBytes,
         expires_at: expiresUnix,
     })
@@ -266,6 +271,16 @@ function submit() {
                         @input="expiresDirty = true"
                         @change="expiresDirty = true" />
                 </div>
+            </div>
+
+            <div>
+                <label class="field-label" for="machine-public-host">客户端连接域名 / 公网 IP（用于订阅生成）</label>
+                <input
+                    id="machine-public-host"
+                    v-model="publicHost"
+                    type="text"
+                    class="input input-sm num w-full"
+                    placeholder="如 hk1.example.com（留空则自动使用探针上报的公网 IPv4 / IPv6）" />
             </div>
 
             <div>

@@ -283,7 +283,8 @@ pub fn has_scoped_access(
 
     // Unconditional policy deny (no region/resource_id narrowing) blocks everything
     for stmt in &subject.statements {
-        if stmt.effect == Effect::Deny && statement_matches_without_row_scope(stmt, &base_ctx, false)
+        if stmt.effect == Effect::Deny
+            && statement_matches_without_row_scope(stmt, &base_ctx, false)
         {
             return false;
         }
@@ -299,10 +300,9 @@ pub fn has_scoped_access(
     }
 
     // Policy Allow (either unconditional or scoped by region/resource_id)
-    subject
-        .statements
-        .iter()
-        .any(|stmt| stmt.effect == Effect::Allow && statement_matches_without_row_scope(stmt, &base_ctx, true))
+    subject.statements.iter().any(|stmt| {
+        stmt.effect == Effect::Allow && statement_matches_without_row_scope(stmt, &base_ctx, true)
+    })
 }
 
 fn statement_matches_without_row_scope(

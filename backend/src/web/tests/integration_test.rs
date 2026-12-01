@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 6);
+    assert_eq!(first.len(), 7);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[5].version, 6);
+    assert_eq!(first[6].version, 7);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 6);
+    assert_eq!(second.len(), 7);
 }
 
 #[tokio::test]
@@ -54,7 +54,10 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
     let initial_pw = thorn_web::modules::iam::features::bootstrap_default_admin(&state)
         .expect("bootstrap default admin")
         .expect("initial password generated");
-    assert_ne!(initial_pw, "admin123", "default admin password must be random when THORN_ADMIN_PASSWORD is unset");
+    assert_ne!(
+        initial_pw, "admin123",
+        "default admin password must be random when THORN_ADMIN_PASSWORD is unset"
+    );
     let app = build_router(state.clone(), None);
 
     // 1. Unauthenticated request to admin API is rejected with 401
@@ -446,6 +449,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
             token: None,
             remark: String::new(),
             region: Some("US".to_string()),
+            public_host: None,
             traffic_limit_bytes: None,
             expires_at: None,
         },
@@ -460,6 +464,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
             token: None,
             remark: String::new(),
             region: Some("HK".to_string()),
+            public_host: None,
             traffic_limit_bytes: None,
             expires_at: None,
         },
@@ -771,6 +776,7 @@ async fn agent_ws_handshake_sync_nodes_and_metrics_ack() {
             token: Some("secret-test-token".to_string()),
             remark: "unit test".to_string(),
             region: Some("hk".to_string()),
+            public_host: None,
             traffic_limit_bytes: Some(1_000_000_000_000),
             expires_at: Some(1_900_000_000),
         },
@@ -1096,7 +1102,10 @@ async fn agent_ws_handshake_sync_nodes_and_metrics_ack() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
-    assert!(went_offline, "rotating token must immediately disconnect active agent session");
+    assert!(
+        went_offline,
+        "rotating token must immediately disconnect active agent session"
+    );
     drop(ws);
 
     // 5c. Reconnect with rotated token (new session_id) + Hello boot_id: replaying batch 42 still deduplicates!
@@ -1215,6 +1224,7 @@ async fn agent_ws_handshake_sync_nodes_and_metrics_ack() {
                 token: None,
                 remark: String::new(),
                 region: Some("TOO_LONG_REGION".to_string()),
+                public_host: None,
                 traffic_limit_bytes: None,
                 expires_at: None,
             },
@@ -1231,6 +1241,7 @@ async fn agent_ws_handshake_sync_nodes_and_metrics_ack() {
                 token: None,
                 remark: String::new(),
                 region: None,
+                public_host: None,
                 traffic_limit_bytes: Some(u64::MAX),
                 expires_at: None,
             },
@@ -1281,4 +1292,751 @@ async fn embedded_frontend_serves_index_and_rejects_unknown_api() {
         .await
         .expect("missing api response");
     assert_eq!(missing_api.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
+    use http::{Request, StatusCode};
+    use thorn_web::modules::subscriptions::contracts::{
+        ConfirmOrderReq, CreateOrderReq, UpsertEndpointReq, UpsertPlanReq,
+    };
+    use thorn_web::modules::subscriptions::features as sub_features;
+    use tower::ServiceExt;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let _ = thorn_web::modules::iam::features::bootstrap_default_admin(&state).unwrap();
+    let app = build_router(state.clone(), None);
+
+    // Register a normal portal customer
+    let reg = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/auth/register")
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    json!({
+                        "username": "buyer1",
+                        "display_name": "Buyer One",
+                        "password": "password123"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .expect("register buyer");
+    assert_eq!(reg.status(), StatusCode::CREATED);
+    let buyer_id = serde_json::from_slice::<Value>(
+        &axum::body::to_bytes(reg.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap()["user"]["id"]
+        .as_i64()
+        .unwrap();
+
+    // 1. Seed good entry machine (HK) and exit landing machine (JP)
+    let _ = machine_features::create_machine(
+        &state,
+        CreateMachineReq {
+            machine_id: "hk-good".into(),
+            name: "HK Entry".into(),
+            token: None,
+            remark: String::new(),
+            region: Some("HK".into()),
+            public_host: Some("hk.example.com".into()),
+            traffic_limit_bytes: None,
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let _ = machine_features::create_machine(
+        &state,
+        CreateMachineReq {
+            machine_id: "jp-exit".into(),
+            name: "JP Landing".into(),
+            token: None,
+            remark: String::new(),
+            region: Some("JP".into()),
+            public_host: Some("jp.example.com".into()),
+            traffic_limit_bytes: None,
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    // Entry node: SS-2022 with a static manual user (tests Mode-A coexistence)
+    let entry_node = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "hk-good".into(),
+            name: "HK SS2022".into(),
+            tag: Some("hk-ss".into()),
+            protocol: "shadowsocks".into(),
+            listen: "0.0.0.0".into(),
+            port: 8388,
+            enabled: true,
+            config: json!({
+                "method": "2022-blake3-aes-128-gcm",
+                "password": "AAAAAAAAAAAAAAAAAAAAAA==",
+                "udp": true
+            }),
+            users: vec![json!({ "name": "static-tester", "password": "BBBBBBBBBBBBBBBBBBBBBA==" })],
+        },
+    )
+    .await
+    .unwrap();
+
+    // Exit node: Trojan (supported by all 5 clients incl. Surge) + VLESS Reality exit node
+    let trojan_exit = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "jp-exit".into(),
+            name: "JP Trojan".into(),
+            tag: Some("jp-trojan".into()),
+            protocol: "trojan".into(),
+            listen: "0.0.0.0".into(),
+            port: 443,
+            enabled: true,
+            config: json!({
+                "tls": { "cert_path": "/cert.pem", "key_path": "/key.pem", "server_names": ["jp.example.com"] }
+            }),
+            users: vec![json!({ "name": "static-trojan", "password": "static-password" })],
+        },
+    )
+    .await
+    .unwrap();
+
+    let vless_exit = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "jp-exit".into(),
+            name: "JP VLESS Reality".into(),
+            tag: Some("jp-vless".into()),
+            protocol: "vless".into(),
+            listen: "0.0.0.0".into(),
+            port: 8443,
+            enabled: true,
+            config: json!({
+                "reality": {
+                    "private_key": "server-priv-key",
+                    "public_key": "ClientPublicKeyBase64Url",
+                    "dest": "www.microsoft.com:443",
+                    "server_names": ["www.microsoft.com"],
+                    "short_ids": ["0123456789abcdef"]
+                }
+            }),
+            users: vec![],
+        },
+    )
+    .await
+    .unwrap();
+
+    // 2. Create Direct endpoint (VLESS Reality) and 2-hop Relay Chain endpoint (HK SS2022 -> JP Trojan)
+    let ep_direct = sub_features::create_endpoint(
+        &state,
+        UpsertEndpointReq {
+            name: "日本直连 VLESS".into(),
+            mode: "direct".into(),
+            node_id: Some(vless_exit.node.id as i64),
+            chain_node_ids: vec![],
+            host_override: None,
+            port_override: None,
+            sni_override: None,
+            fingerprint: Some("chrome".into()),
+            skip_cert_verify: false,
+            rate_multiplier: 1.0,
+            sort_order: 1,
+            enabled: true,
+            client_overrides: json!({}),
+            remark: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let ep_chain = sub_features::create_endpoint(
+        &state,
+        UpsertEndpointReq {
+            name: "香港中转日本".into(),
+            mode: "chain".into(),
+            node_id: None,
+            chain_node_ids: vec![entry_node.node.id as i64, trojan_exit.node.id as i64],
+            host_override: None,
+            port_override: None,
+            sni_override: Some("jp.example.com".into()),
+            fingerprint: Some("safari".into()),
+            skip_cert_verify: false,
+            rate_multiplier: 1.5,
+            sort_order: 2,
+            enabled: true,
+            client_overrides: json!({
+                "mihomo": { "tfo": true },
+                "singbox": { "tcp_fast_open": true },
+                "surge": { "tfo": true }
+            }),
+            remark: "good HK -> bad JP".into(),
+        },
+    )
+    .await
+    .unwrap();
+
+    // 3. Create Plan & purchase via Order + Payment Hook confirmation
+    let plan = sub_features::create_plan(
+        &state,
+        UpsertPlanReq {
+            slug: "pro-monthly".into(),
+            name: "Pro 月付".into(),
+            description: "含香港中转落地线路".into(),
+            price_cents: 2900,
+            currency: "CNY".into(),
+            duration_days: 30,
+            traffic_limit_bytes: Some(100_000),
+            speed_limit_bps: Some(12_500_000),
+            device_limit: Some(3),
+            endpoint_ids: vec![ep_direct.id, ep_chain.id],
+            visible: true,
+            enabled: true,
+            sort_order: 1,
+        },
+    )
+    .await
+    .unwrap();
+
+    let order = sub_features::create_order(
+        &state,
+        buyer_id,
+        CreateOrderReq {
+            plan_id: plan.id,
+            payment_provider: "manual".into(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(order.status, "pending");
+
+    let paid = sub_features::confirm_order_paid(
+        &state,
+        &order.order_no,
+        ConfirmOrderReq {
+            provider_trade_no: Some("MANUAL-001".into()),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(paid.status, "paid");
+
+    let sub = state
+        .subscriptions
+        .get_subscription_by_user(buyer_id)
+        .unwrap()
+        .expect("buyer subscription activated");
+
+    // 4. Verify Mode-A coexistence: BOTH static users and projected `sub:<buyer_id>` exist on BOTH hops
+    let (_, _, hk_specs) = machine_features::build_desired_state(&state, "hk-good").unwrap();
+    let hk_users = hk_specs[0]["users"].as_array().unwrap();
+    assert_eq!(hk_users.len(), 2);
+    assert!(hk_users.iter().any(|u| u["name"] == "static-tester"));
+    assert!(
+        hk_users
+            .iter()
+            .any(|u| u["name"] == format!("sub:{buyer_id}") && u["password"] == sub.ss2022_key_16)
+    );
+
+    let (_, _, jp_specs) = machine_features::build_desired_state(&state, "jp-exit").unwrap();
+    let jp_trojan_spec = jp_specs.iter().find(|s| s["tag"] == "jp-trojan").unwrap();
+    let jp_trojan_users = jp_trojan_spec["users"].as_array().unwrap();
+    assert_eq!(jp_trojan_users.len(), 2);
+    assert!(jp_trojan_users.iter().any(|u| u["name"] == "static-trojan"));
+    assert!(
+        jp_trojan_users
+            .iter()
+            .any(|u| u["name"] == format!("sub:{buyer_id}") && u["device_limit"] == 3)
+    );
+
+    // 5. Verify Multi-Client Subscription Rendering via public `/sub/:token`
+    // 5a. Mihomo YAML (`dialer-proxy` + custom `tfo: true` + `reality-opts`)
+    let mihomo_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{}?target=mihomo", sub.sub_token))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mihomo_resp.status(), StatusCode::OK);
+    let userinfo = mihomo_resp
+        .headers()
+        .get("subscription-userinfo")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(userinfo.contains("total=100000"));
+    let mihomo_body = String::from_utf8(
+        axum::body::to_bytes(mihomo_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(mihomo_body.contains("dialer-proxy: \"[中转] 香港中转日本 #1\""));
+    assert!(mihomo_body.contains("tfo: true"));
+    assert!(mihomo_body.contains("public-key: \"ClientPublicKeyBase64Url\""));
+    assert!(mihomo_body.contains(&format!("AAAAAAAAAAAAAAAAAAAAAA==:{}", sub.ss2022_key_16)));
+
+    // 5b. sing-box JSON (`detour` + custom `tcp_fast_open: true`)
+    let sb_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{}?target=singbox", sub.sub_token))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sb_resp.status(), StatusCode::OK);
+    let sb_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(sb_resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .expect("sing-box output must be valid JSON");
+    let outbounds = sb_json["outbounds"].as_array().unwrap();
+    let chained_ob = outbounds
+        .iter()
+        .find(|o| o["tag"] == "香港中转日本")
+        .expect("chained outbound");
+    assert_eq!(
+        chained_ob["detour"].as_str(),
+        Some(format!("relay-{}-hop-1", ep_chain.id).as_str())
+    );
+    assert_eq!(chained_ob["tcp_fast_open"], true);
+
+    // 5c. Surge INI (`underlying-proxy=`) + newline-injection protection on query `target`
+    let surge_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/sub/{}?target=surge%0A%5BRule%5D%0AFINAL,DIRECT",
+                    sub.sub_token
+                ))
+                .header("user-agent", "Surge/5.0")
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(surge_resp.status(), StatusCode::OK);
+    let surge_body = String::from_utf8(
+        axum::body::to_bytes(surge_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(surge_body.contains("underlying-proxy=[中转] 香港中转日本 #1"));
+    assert!(surge_body.contains("tfo=true"));
+    assert!(
+        surge_body
+            .lines()
+            .next()
+            .unwrap_or("")
+            .contains("?target=surge interval=43200"),
+        "Surge MANAGED-CONFIG header must use normalized target without raw query injection"
+    );
+    assert!(!surge_body.contains("FINAL,DIRECT"));
+
+    // 5d. Shadowrocket (`chain=`) & Generic URI
+    let sr_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{}?target=shadowrocket&raw=1", sub.sub_token))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sr_resp.status(), StatusCode::OK);
+    let sr_body = String::from_utf8(
+        axum::body::to_bytes(sr_resp.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(sr_body.contains("chain="));
+    assert!(sr_body.contains("vless://"));
+    assert!(sr_body.contains("pbk=ClientPublicKeyBase64Url"));
+
+    // 5d-provider. Provider (pure-nodes) mode for Mihomo, sing-box, and Surge
+    let mihomo_prov = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/sub/{}?target=mihomo&mode=provider",
+                    sub.sub_token
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mihomo_prov.status(), StatusCode::OK);
+    assert!(
+        mihomo_prov
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("thorn-mihomo-provider.yaml")
+    );
+    let mihomo_prov_body = String::from_utf8(
+        axum::body::to_bytes(mihomo_prov.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(mihomo_prov_body.starts_with("proxies:\n"));
+    assert!(mihomo_prov_body.contains("dialer-proxy: \"[中转] 香港中转日本 #1\""));
+    assert!(!mihomo_prov_body.contains("proxy-groups:"));
+    assert!(!mihomo_prov_body.contains("rules:"));
+
+    let sb_prov = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/sub/{}?target=singbox&mode=provider",
+                    sub.sub_token
+                ))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sb_prov.status(), StatusCode::OK);
+    let sb_prov_json: Value = serde_json::from_slice(
+        &axum::body::to_bytes(sb_prov.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .expect("sing-box provider must be valid JSON");
+    assert!(sb_prov_json.get("inbounds").is_none());
+    assert!(sb_prov_json.get("route").is_none());
+    let sb_prov_obs = sb_prov_json["outbounds"].as_array().unwrap();
+    assert!(
+        sb_prov_obs
+            .iter()
+            .any(|o| o["tag"] == "香港中转日本" && o["detour"].is_string())
+    );
+
+    let surge_prov = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{}?target=surge&mode=provider", sub.sub_token))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(surge_prov.status(), StatusCode::OK);
+    let surge_prov_body = String::from_utf8(
+        axum::body::to_bytes(surge_prov.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(surge_prov_body.contains("underlying-proxy=[中转] 香港中转日本 #1"));
+    assert!(!surge_prov_body.contains("[General]"));
+    assert!(!surge_prov_body.contains("[Proxy Group]"));
+    assert!(!surge_prov_body.contains("[Rule]"));
+
+    // Non-provider targets (uri / shadowrocket) must NOT get `-provider` filename suffix
+    let uri_prov = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{}?target=uri&mode=provider", sub.sub_token))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(uri_prov.status(), StatusCode::OK);
+    assert!(
+        uri_prov
+            .headers()
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("thorn-uri.txt")
+    );
+
+    // 5e. Multi-hop Relay BillingWeightMap: evenly splits 1.5x across 2 hops -> 0.75x each
+    //     (full chain sums to 1.5x, AND direct entry-node bypass is never 0.0x free!)
+    let weights =
+        thorn_web::modules::subscriptions::projection::BillingWeightMap::build(&state).unwrap();
+    assert_eq!(
+        weights.multiplier(buyer_id, entry_node.node.id as i64),
+        0.75
+    );
+    assert_eq!(
+        weights.multiplier(buyer_id, trojan_exit.node.id as i64),
+        0.75
+    );
+    assert_eq!(weights.multiplier(buyer_id, vless_exit.node.id as i64), 1.0);
+
+    // 5f. Free 0-cost plan cannot overwrite an active paid subscription
+    let free_plan = sub_features::create_plan(
+        &state,
+        UpsertPlanReq {
+            slug: "free-trial".into(),
+            name: "免费试用".into(),
+            description: "试用".into(),
+            price_cents: 0,
+            currency: "CNY".into(),
+            duration_days: 7,
+            traffic_limit_bytes: Some(50_000),
+            speed_limit_bps: None,
+            device_limit: None,
+            endpoint_ids: vec![ep_direct.id],
+            visible: true,
+            enabled: true,
+            sort_order: 2,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        sub_features::create_order(
+            &state,
+            buyer_id,
+            CreateOrderReq {
+                plan_id: free_plan.id,
+                payment_provider: "manual".into(),
+            },
+        )
+        .await
+        .is_err(),
+        "active subscriber must not be allowed to self-claim a free plan"
+    );
+
+    // 5g. Disabling user in IAM immediately excludes them from node user projection (no auth escape)
+    let buyer_entity = state.iam.require_user(buyer_id).unwrap();
+    state
+        .iam
+        .update_user(
+            buyer_id,
+            &buyer_entity.display_name,
+            &buyer_entity.email,
+            buyer_entity.group_id,
+            false,
+            &buyer_entity.remark,
+            None,
+        )
+        .unwrap();
+    let (_, _, hk_specs_disabled) =
+        machine_features::build_desired_state(&state, "hk-good").unwrap();
+    let hk_users_disabled = hk_specs_disabled[0]["users"].as_array().unwrap();
+    assert_eq!(
+        hk_users_disabled.len(),
+        1,
+        "disabled user must be evicted from node projection"
+    );
+    assert_eq!(hk_users_disabled[0]["name"], "static-tester");
+    // Re-enable user for remaining tests
+    state
+        .iam
+        .update_user(
+            buyer_id,
+            &buyer_entity.display_name,
+            &buyer_entity.email,
+            buyer_entity.group_id,
+            true,
+            &buyer_entity.remark,
+            None,
+        )
+        .unwrap();
+
+    // 5h. Deleting an endpoint cascades out of sub_plans.endpoint_ids_json so editing the plan never 404s;
+    //     also verify empty-endpoint Mihomo & Surge rendering produces valid config (no duplicate DIRECT / empty url-test)
+    sub_features::delete_endpoint(&state, ep_direct.id)
+        .await
+        .unwrap();
+    sub_features::delete_endpoint(&state, ep_chain.id)
+        .await
+        .unwrap();
+    let refreshed_plan = state.subscriptions.require_plan(plan.id).unwrap();
+    assert_eq!(refreshed_plan.endpoint_ids_json, "[]");
+    let empty_mihomo =
+        sub_features::preview_for_user(&state, buyer_id, Some("mihomo"), None, false).unwrap();
+    assert_eq!(
+        empty_mihomo.body.matches("- DIRECT").count(),
+        2,
+        "one DIRECT in select group and one DIRECT fallback in url-test group, never duplicate in select"
+    );
+    let empty_mihomo_prov =
+        sub_features::preview_for_user(&state, buyer_id, Some("mihomo"), Some("provider"), false)
+            .unwrap();
+    assert_eq!(empty_mihomo_prov.body, "proxies: []\n");
+    let empty_surge =
+        sub_features::preview_for_user(&state, buyer_id, Some("surge"), None, false).unwrap();
+    assert!(empty_surge.body.contains("url-test, DIRECT, url="));
+
+    // 5i. Snell node NEVER leaks node master PSK into client subscriptions
+    let snell_node = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "hk-good".into(),
+            name: "HK Snell".into(),
+            tag: Some("hk-snell".into()),
+            protocol: "snell".into(),
+            listen: "0.0.0.0".into(),
+            port: 6160,
+            enabled: true,
+            config: json!({ "psk": "TOP_SECRET_NODE_MASTER_PSK" }),
+            users: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    let ep_snell = sub_features::create_endpoint(
+        &state,
+        UpsertEndpointReq {
+            name: "香港 Snell".into(),
+            mode: "direct".into(),
+            node_id: Some(snell_node.node.id as i64),
+            chain_node_ids: vec![],
+            host_override: None,
+            port_override: None,
+            sni_override: None,
+            fingerprint: None,
+            skip_cert_verify: false,
+            rate_multiplier: 1.0,
+            sort_order: 1,
+            enabled: true,
+            client_overrides: json!({}),
+            remark: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let _ = sub_features::update_plan(
+        &state,
+        plan.id,
+        UpsertPlanReq {
+            slug: "pro-monthly".into(),
+            name: "Pro 月付".into(),
+            description: "含 Snell".into(),
+            price_cents: 2900,
+            currency: "CNY".into(),
+            duration_days: 30,
+            traffic_limit_bytes: Some(100_000),
+            speed_limit_bps: Some(12_500_000),
+            device_limit: Some(3),
+            endpoint_ids: vec![ep_snell.id],
+            visible: true,
+            enabled: true,
+            sort_order: 1,
+        },
+    )
+    .await
+    .unwrap();
+    let snell_surge =
+        sub_features::preview_for_user(&state, buyer_id, Some("surge"), None, false).unwrap();
+    assert!(!snell_surge.body.contains("TOP_SECRET_NODE_MASTER_PSK"));
+    assert!(
+        snell_surge
+            .body
+            .contains(&format!("psk={}", sub.proxy_password))
+    );
+    assert!(snell_surge.body.contains("version=5"));
+    let snell_mihomo =
+        sub_features::preview_for_user(&state, buyer_id, Some("mihomo"), None, false).unwrap();
+    assert!(!snell_mihomo.body.contains("TOP_SECRET_NODE_MASTER_PSK"));
+    assert!(snell_mihomo.body.contains("version: 4"));
+
+    // 5j. Deleting ANY hop in a 3-hop chain disables the chain endpoint instead of silently collapsing it
+    let ep_three_hop = sub_features::create_endpoint(
+        &state,
+        UpsertEndpointReq {
+            name: "三跳链".into(),
+            mode: "chain".into(),
+            node_id: None,
+            chain_node_ids: vec![
+                entry_node.node.id as i64,
+                trojan_exit.node.id as i64,
+                vless_exit.node.id as i64,
+            ],
+            host_override: None,
+            port_override: None,
+            sni_override: None,
+            fingerprint: None,
+            skip_cert_verify: false,
+            rate_multiplier: 1.5,
+            sort_order: 3,
+            enabled: true,
+            client_overrides: json!({}),
+            remark: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let _ = node_features::delete_node(&state, vless_exit.node.id)
+        .await
+        .unwrap();
+    let after_hop_del = state
+        .subscriptions
+        .require_endpoint(ep_three_hop.id)
+        .unwrap();
+    assert!(
+        !after_hop_del.enabled,
+        "deleting any hop in a 3-hop chain must disable the endpoint"
+    );
+
+    // 6. Quota exhaustion automatically evicts projected user while preserving static manual users
+    let evicted = state
+        .subscriptions
+        .record_user_usage(&[(buyer_id, 60_000, 50_000)])
+        .unwrap();
+    assert_eq!(evicted, vec![buyer_id]);
+    // Self-healing eviction: even after status is already quota_exceeded, any further traffic still returns buyer_id!
+    let self_heal = state
+        .subscriptions
+        .record_user_usage(&[(buyer_id, 100, 100)])
+        .unwrap();
+    assert_eq!(self_heal, vec![buyer_id]);
+    let (_, _, hk_specs_after) = machine_features::build_desired_state(&state, "hk-good").unwrap();
+    let hk_ss_spec = hk_specs_after.iter().find(|s| s["tag"] == "hk-ss").unwrap();
+    let hk_users_after = hk_ss_spec["users"].as_array().unwrap();
+    assert_eq!(hk_users_after.len(), 1);
+    assert_eq!(hk_users_after[0]["name"], "static-tester");
+
+    // Exhausted subscription cannot pull `/sub/:token`
+    let blocked_sub = app
+        .oneshot(
+            Request::builder()
+                .uri(format!("/sub/{}?target=mihomo", sub.sub_token))
+                .body(axum::body::Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked_sub.status(), StatusCode::FORBIDDEN);
 }

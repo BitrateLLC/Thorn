@@ -41,6 +41,49 @@ export const MODULES: ModuleMeta[] = [
         ],
     },
     {
+        id: 'subscriptions',
+        label: '订阅分发',
+        hint: '链式 Relay 线路编排、套餐、订阅、订单与多客户端模板',
+        path: '/admin/subscriptions/endpoints',
+        icon: [
+            'M4 7h16M4 12h10M4 17h7',
+            'M16.5 13.5 20 17l-3.5 3.5',
+            'M14 17h6',
+        ],
+        children: [
+            {
+                id: 'endpoints',
+                label: '发布线路 / Relay',
+                path: '/admin/subscriptions/endpoints',
+                permission: 'subscriptions:read',
+            },
+            {
+                id: 'plans',
+                label: '订阅套餐',
+                path: '/admin/subscriptions/plans',
+                permission: 'subscriptions:read',
+            },
+            {
+                id: 'users',
+                label: '用户订阅',
+                path: '/admin/subscriptions/users',
+                permission: 'subscriptions:read',
+            },
+            {
+                id: 'orders',
+                label: '订单管理',
+                path: '/admin/subscriptions/orders',
+                permission: 'subscriptions:read',
+            },
+            {
+                id: 'templates',
+                label: '客户端模板',
+                path: '/admin/subscriptions/templates',
+                permission: 'subscriptions:read',
+            },
+        ],
+    },
+    {
         id: 'users',
         label: '用户权限',
         hint: '用户管理、权限组与 PBAC 策略控制',

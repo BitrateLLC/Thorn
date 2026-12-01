@@ -10,6 +10,7 @@ import DashboardView from '../views/DashboardView.vue'
 import GatewayView from '../views/GatewayView.vue'
 import IdcView from '../views/IdcView.vue'
 import PortalView from '../views/portal/PortalView.vue'
+import SubscriptionsView from '../views/subscriptions/SubscriptionsView.vue'
 import UsersView from '../views/users/UsersView.vue'
 
 declare module 'vue-router' {
@@ -99,6 +100,40 @@ const routes: RouteRecordRaw[] = [
                 name: 'admin-logs',
                 component: DashboardView,
                 meta: { area: 'admin', module: 'nodes', child: 'logs', permission: 'logs:read' },
+            },
+            {
+                path: 'subscriptions',
+                redirect: '/admin/subscriptions/endpoints',
+            },
+            {
+                path: 'subscriptions/endpoints',
+                name: 'admin-sub-endpoints',
+                component: SubscriptionsView,
+                meta: { area: 'admin', module: 'subscriptions', child: 'endpoints', permission: 'subscriptions:read' },
+            },
+            {
+                path: 'subscriptions/plans',
+                name: 'admin-sub-plans',
+                component: SubscriptionsView,
+                meta: { area: 'admin', module: 'subscriptions', child: 'plans', permission: 'subscriptions:read' },
+            },
+            {
+                path: 'subscriptions/users',
+                name: 'admin-sub-users',
+                component: SubscriptionsView,
+                meta: { area: 'admin', module: 'subscriptions', child: 'users', permission: 'subscriptions:read' },
+            },
+            {
+                path: 'subscriptions/orders',
+                name: 'admin-sub-orders',
+                component: SubscriptionsView,
+                meta: { area: 'admin', module: 'subscriptions', child: 'orders', permission: 'subscriptions:read' },
+            },
+            {
+                path: 'subscriptions/templates',
+                name: 'admin-sub-templates',
+                component: SubscriptionsView,
+                meta: { area: 'admin', module: 'subscriptions', child: 'templates', permission: 'subscriptions:read' },
             },
             {
                 path: 'users',

@@ -77,6 +77,7 @@ const tlsAlpn = ref('')
 const tlsServerNames = ref('')
 
 const realityPrivateKey = ref('')
+const realityPublicKey = ref('')
 const realityDest = ref('www.microsoft.com:443')
 const realityServerNames = ref('www.microsoft.com')
 const realityShortIds = ref('0123456789abcdef')
@@ -126,7 +127,7 @@ const KNOWN_TRANSPORT_KEYS = new Set([
     'strict_mode',
 ])
 const KNOWN_TLS_KEYS = new Set(['cert_pem', 'key_pem', 'cert_path', 'key_path', 'alpn', 'server_names'])
-const KNOWN_REALITY_KEYS = new Set(['private_key', 'dest', 'server_names', 'short_ids'])
+const KNOWN_REALITY_KEYS = new Set(['private_key', 'public_key', 'dest', 'server_names', 'short_ids'])
 const RESERVED_SPEC_KEYS = new Set(['node_id', 'tag', 'type', 'listen', 'port', 'users'])
 const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
 
@@ -235,6 +236,7 @@ function resetFormForCreate() {
     tlsAlpn.value = ''
     tlsServerNames.value = ''
     realityPrivateKey.value = ''
+    realityPublicKey.value = ''
     realityDest.value = 'www.microsoft.com:443'
     realityServerNames.value = 'www.microsoft.com'
     realityShortIds.value = '0123456789abcdef'
@@ -302,6 +304,7 @@ function hydrateFromEditing(node: NodeView) {
     if (reality && typeof reality === 'object') {
         securityMode.value = 'reality'
         if (typeof reality.private_key === 'string') realityPrivateKey.value = reality.private_key
+        if (typeof reality.public_key === 'string') realityPublicKey.value = reality.public_key
         if (typeof reality.dest === 'string') realityDest.value = reality.dest
         if (Array.isArray(reality.server_names)) {
             realityServerNames.value = reality.server_names.join(', ')
@@ -453,6 +456,9 @@ function buildConfigObject(): Record<string, unknown> {
         const reality: Record<string, unknown> = {
             private_key: realityPrivateKey.value.trim(),
             dest: realityDest.value.trim(),
+        }
+        if (realityPublicKey.value.trim()) {
+            reality.public_key = realityPublicKey.value.trim()
         }
         const sni = splitCsv(realityServerNames.value)
         if (sni.length > 0) reality.server_names = sni
@@ -1152,7 +1158,12 @@ function submit() {
                                 v-model="realityPrivateKey"
                                 type="text"
                                 class="input input-sm num w-full text-[12px]"
-                                placeholder="X25519 private_key" />
+                                placeholder="X25519 private_key（服务端私钥）" />
+                            <input
+                                v-model="realityPublicKey"
+                                type="text"
+                                class="input input-sm num w-full text-[12px]"
+                                placeholder="X25519 public_key（客户端订阅用 pbk，可选）" />
                             <input
                                 v-model="realityDest"
                                 type="text"

@@ -26,10 +26,7 @@ fn node_owner_context(state: &AppState, id: u64) -> AppResult<(Option<String>, O
     let Some(node) = state.nodes.get(id)? else {
         return Ok((None, None));
     };
-    let region = state
-        .machines
-        .get(&node.machine_id)?
-        .and_then(|m| m.region);
+    let region = state.machines.get(&node.machine_id)?.and_then(|m| m.region);
     Ok((region, Some(node.machine_id)))
 }
 

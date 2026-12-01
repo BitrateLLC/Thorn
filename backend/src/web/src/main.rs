@@ -31,6 +31,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::with_options(conn, cfg.trust_proxy, cfg.allow_register);
     let _ = thorn_web::modules::iam::features::bootstrap_default_admin(&state)
         .map_err(|e| format!("failed to bootstrap initial administrator: {e}"))?;
+
+    // Background reaper: every 60s mark expired subscriptions and evict them from online Rose agents.
+    let reaper_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            interval.tick().await;
+            match reaper_state.subscriptions.expire_due_subscriptions() {
+                Ok(expired) if expired > 0 => {
+                    tracing::info!(
+                        event = "subscriptions.expired_reaped",
+                        count = expired,
+                        "reaped expired subscriptions; syncing online agents"
+                    );
+                    let _ = thorn_web::modules::subscriptions::projection::sync_online_node_users(
+                        &reaper_state,
+                        None,
+                        "periodic expiry reaper",
+                    )
+                    .await;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "periodic subscription expiry reaper failed");
+                }
+            }
+        }
+    });
+
     let app = build_router(state, cfg.static_dir.clone());
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!(

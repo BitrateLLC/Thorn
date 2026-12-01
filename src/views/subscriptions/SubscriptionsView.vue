@@ -1,0 +1,1527 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import ModalShell from '../../components/layout/ModalShell.vue'
+import { useAuth } from '../../composables/useAuth'
+import { useToast } from '../../composables/useToast'
+import type {
+    NodeView,
+    SubEndpointView,
+    SubOrderView,
+    SubPlanView,
+    SubTemplateView,
+    SubscriptionPreviewResponse,
+    UserSubscriptionView,
+    UserView,
+} from '../../shared/api/models'
+import { iamApi } from '../../shared/api/modules/iam'
+import { nodeApi } from '../../shared/api/modules/nodes'
+import { subscriptionApi } from '../../shared/api/modules/subscriptions'
+import { formatBytes, formatTimeAgo } from '../../shared/utils/format'
+
+const GIB = 1024 * 1024 * 1024
+
+const route = useRoute()
+const { hasPermission } = useAuth()
+const { pushToast } = useToast()
+
+const activeTab = computed(() => String(route.meta.child || 'endpoints'))
+const canWrite = computed(() => hasPermission('subscriptions:write'))
+
+const loading = ref(false)
+const endpoints = ref<SubEndpointView[]>([])
+const plans = ref<SubPlanView[]>([])
+const userSubs = ref<UserSubscriptionView[]>([])
+const orders = ref<SubOrderView[]>([])
+const templates = ref<SubTemplateView[]>([])
+const physicalNodes = ref<NodeView[]>([])
+const allUsers = ref<UserView[]>([])
+
+async function refreshAll() {
+    loading.value = true
+    try {
+        const [eps, pls, subs, ords, tpls, nodesRes, usersRes] = await Promise.allSettled([
+            subscriptionApi.listEndpoints(),
+            subscriptionApi.listPlans(),
+            subscriptionApi.listUserSubscriptions(),
+            subscriptionApi.listOrders(),
+            subscriptionApi.listTemplates(),
+            hasPermission('nodes:read') ? nodeApi.list() : Promise.resolve([] as NodeView[]),
+            hasPermission('users:read') ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
+        ])
+        const failed: string[] = []
+        const pushErr = (label: string, r: PromiseRejectedResult) => {
+            failed.push(`${label}(${r.reason instanceof Error ? r.reason.message : String(r.reason)})`)
+        }
+        if (eps.status === 'fulfilled') endpoints.value = eps.value
+        else pushErr('线路', eps)
+        if (pls.status === 'fulfilled') plans.value = pls.value
+        else pushErr('套餐', pls)
+        if (subs.status === 'fulfilled') userSubs.value = subs.value
+        else pushErr('订阅', subs)
+        if (ords.status === 'fulfilled') orders.value = ords.value
+        else pushErr('订单', ords)
+        if (tpls.status === 'fulfilled') templates.value = tpls.value
+        else pushErr('模板', tpls)
+        if (nodesRes.status === 'fulfilled') physicalNodes.value = nodesRes.value
+        else pushErr('物理节点', nodesRes)
+        if (usersRes.status === 'fulfilled') allUsers.value = usersRes.value
+        else pushErr('用户', usersRes)
+        if (failed.length > 0) {
+            pushToast('error', `部分数据拉取失败: ${failed.join('；')}`)
+        }
+        if (templates.value.length > 0 && !selectedTemplateType.value) {
+            selectTemplate(templates.value[0].client_type)
+        }
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        loading.value = false
+    }
+}
+
+onMounted(() => {
+    void refreshAll()
+})
+
+// ---- Endpoint (Direct & Chained Relay) Editor ----
+const epModalOpen = ref(false)
+const editingEp = ref<SubEndpointView | null>(null)
+const savingEp = ref(false)
+const epName = ref('')
+const epMode = ref<'direct' | 'chain'>('direct')
+const epDirectNodeId = ref<number | ''>('')
+const epChainNodeIds = ref<(number | '')[]>([])
+const epHostOverride = ref('')
+const epPortOverride = ref<string | number>('')
+const epSniOverride = ref('')
+const epFingerprint = ref('')
+const epSkipCert = ref(false)
+const epRate = ref<string | number>(1)
+const epSort = ref<string | number>(0)
+const epEnabled = ref(true)
+const epOverridesJson = ref('{}')
+const epRemark = ref('')
+
+function openCreateEndpoint() {
+    editingEp.value = null
+    epName.value = ''
+    epMode.value = 'direct'
+    epDirectNodeId.value = physicalNodes.value[0]?.id ?? ''
+    epChainNodeIds.value = [
+        physicalNodes.value[0]?.id ?? '',
+        physicalNodes.value[1]?.id ?? physicalNodes.value[0]?.id ?? '',
+    ]
+    epHostOverride.value = ''
+    epPortOverride.value = ''
+    epSniOverride.value = ''
+    epFingerprint.value = ''
+    epSkipCert.value = false
+    epRate.value = 1
+    epSort.value = endpoints.value.length + 1
+    epEnabled.value = true
+    epOverridesJson.value = '{}'
+    epRemark.value = ''
+    epModalOpen.value = true
+}
+
+function openEditEndpoint(ep: SubEndpointView) {
+    editingEp.value = ep
+    epName.value = ep.name
+    epMode.value = ep.mode === 'chain' ? 'chain' : 'direct'
+    epDirectNodeId.value = ep.chain_node_ids[0] ?? ep.node_id ?? ''
+    epChainNodeIds.value =
+        ep.chain_node_ids.length >= 2
+            ? [...ep.chain_node_ids]
+            : [ep.chain_node_ids[0] ?? '', physicalNodes.value[1]?.id ?? '']
+    epHostOverride.value = ep.host_override ?? ''
+    epPortOverride.value = ep.port_override ?? ''
+    epSniOverride.value = ep.sni_override ?? ''
+    epFingerprint.value = ep.fingerprint ?? ''
+    epSkipCert.value = ep.skip_cert_verify
+    epRate.value = ep.rate_multiplier
+    epSort.value = ep.sort_order
+    epEnabled.value = ep.enabled
+    epOverridesJson.value =
+        Object.keys(ep.client_overrides ?? {}).length > 0 ? JSON.stringify(ep.client_overrides, null, 2) : '{}'
+    epRemark.value = ep.remark
+    epModalOpen.value = true
+}
+
+function addChainHop() {
+    if (epChainNodeIds.value.length >= 5) return
+    epChainNodeIds.value.push('')
+}
+
+function removeChainHop(idx: number) {
+    if (epChainNodeIds.value.length <= 2) return
+    epChainNodeIds.value.splice(idx, 1)
+}
+
+function moveChainHop(idx: number, delta: number) {
+    const next = idx + delta
+    if (next < 0 || next >= epChainNodeIds.value.length) return
+    const list = [...epChainNodeIds.value]
+    const [item] = list.splice(idx, 1)
+    list.splice(next, 0, item)
+    epChainNodeIds.value = list
+}
+
+async function saveEndpoint() {
+    if (!epName.value.trim()) {
+        pushToast('warning', '请输入发布线路名称')
+        return
+    }
+    let overrides: Record<string, unknown> = {}
+    if (epOverridesJson.value.trim()) {
+        try {
+            const parsed = JSON.parse(epOverridesJson.value)
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+                throw new Error('必须是 JSON 对象')
+            }
+            overrides = parsed as Record<string, unknown>
+        } catch (err) {
+            pushToast('error', `客户端覆写 JSON 无效: ${err instanceof Error ? err.message : String(err)}`)
+            return
+        }
+    }
+
+    const rawPort = String(epPortOverride.value ?? '').trim()
+    const portVal = rawPort ? Number(rawPort) : null
+    if (portVal !== null && (!Number.isInteger(portVal) || portVal < 1 || portVal > 65535)) {
+        pushToast('error', '覆写端口必须为 1~65535')
+        return
+    }
+
+    const chainIds =
+        epMode.value === 'chain'
+            ? epChainNodeIds.value.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+            : epDirectNodeId.value
+              ? [Number(epDirectNodeId.value)]
+              : []
+
+    if (epMode.value === 'direct' && chainIds.length !== 1) {
+        pushToast('warning', '直连线路请选择 1 个物理节点')
+        return
+    }
+    if (epMode.value === 'chain' && chainIds.length < 2) {
+        pushToast('warning', '链式 Relay 线路至少需要选择 2 个不同的物理节点')
+        return
+    }
+
+    const payload = {
+        name: epName.value.trim(),
+        mode: epMode.value,
+        node_id: epMode.value === 'direct' ? chainIds[0] : null,
+        chain_node_ids: chainIds,
+        host_override: epHostOverride.value.trim() || null,
+        port_override: portVal,
+        sni_override: epSniOverride.value.trim() || null,
+        fingerprint: epFingerprint.value.trim() || null,
+        skip_cert_verify: epSkipCert.value,
+        rate_multiplier: Number(epRate.value) || 1,
+        sort_order: Number(epSort.value) || 0,
+        enabled: epEnabled.value,
+        client_overrides: overrides,
+        remark: epRemark.value.trim(),
+    }
+
+    savingEp.value = true
+    try {
+        if (editingEp.value) {
+            await subscriptionApi.updateEndpoint(editingEp.value.id, payload)
+            pushToast('success', `已更新线路「${payload.name}」并同步在线节点`)
+        } else {
+            await subscriptionApi.createEndpoint(payload)
+            pushToast('success', `已创建线路「${payload.name}」`)
+        }
+        epModalOpen.value = false
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        savingEp.value = false
+    }
+}
+
+async function removeEndpoint(ep: SubEndpointView) {
+    if (!window.confirm(`确定删除发布线路「${ep.name}」？`)) return
+    try {
+        await subscriptionApi.deleteEndpoint(ep.id)
+        pushToast('info', `已删除线路「${ep.name}」`)
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    }
+}
+
+// ---- Plan Editor ----
+const planModalOpen = ref(false)
+const editingPlan = ref<SubPlanView | null>(null)
+const savingPlan = ref(false)
+const planSlug = ref('')
+const planName = ref('')
+const planDesc = ref('')
+const planPriceYuan = ref<string | number>(0)
+const planCurrency = ref('CNY')
+const planDays = ref<string | number>(30)
+const planTrafficGb = ref<string | number>('')
+const planSpeedMbps = ref<string | number>('')
+const planDeviceLimit = ref<string | number>('')
+const planEndpointIds = ref<number[]>([])
+const planVisible = ref(true)
+const planEnabled = ref(true)
+const planSort = ref<string | number>(0)
+
+function openCreatePlan() {
+    editingPlan.value = null
+    planSlug.value = ''
+    planName.value = ''
+    planDesc.value = ''
+    planPriceYuan.value = 0
+    planCurrency.value = 'CNY'
+    planDays.value = 30
+    planTrafficGb.value = 100
+    planSpeedMbps.value = ''
+    planDeviceLimit.value = 3
+    planEndpointIds.value = endpoints.value.filter((e) => e.enabled).map((e) => e.id)
+    planVisible.value = true
+    planEnabled.value = true
+    planSort.value = plans.value.length + 1
+    planModalOpen.value = true
+}
+
+function openEditPlan(p: SubPlanView) {
+    editingPlan.value = p
+    planSlug.value = p.slug
+    planName.value = p.name
+    planDesc.value = p.description
+    planPriceYuan.value = Number((p.price_cents / 100).toFixed(2))
+    planCurrency.value = p.currency
+    planDays.value = p.duration_days
+    planTrafficGb.value = p.traffic_limit_bytes ? Number((p.traffic_limit_bytes / GIB).toFixed(4)) : ''
+    planSpeedMbps.value = p.speed_limit_bps ? Number(((p.speed_limit_bps * 8) / 1_000_000).toFixed(2)) : ''
+    planDeviceLimit.value = p.device_limit ?? ''
+    const existingEndpointIds = new Set(endpoints.value.map((e) => e.id))
+    planEndpointIds.value = p.endpoint_ids.filter((id) => existingEndpointIds.has(id))
+    planVisible.value = p.visible
+    planEnabled.value = p.enabled
+    planSort.value = p.sort_order
+    planModalOpen.value = true
+}
+
+function togglePlanEndpoint(id: number) {
+    if (planEndpointIds.value.includes(id)) {
+        planEndpointIds.value = planEndpointIds.value.filter((x) => x !== id)
+    } else {
+        planEndpointIds.value = [...planEndpointIds.value, id]
+    }
+}
+
+async function savePlan() {
+    const rawTraffic = String(planTrafficGb.value ?? '').trim()
+    const trafficBytes = rawTraffic && Number(rawTraffic) > 0 ? Math.round(Number(rawTraffic) * GIB) : null
+    const rawSpeed = String(planSpeedMbps.value ?? '').trim()
+    const speedBps = rawSpeed && Number(rawSpeed) > 0 ? Math.round((Number(rawSpeed) * 1_000_000) / 8) : null
+    const rawDev = String(planDeviceLimit.value ?? '').trim()
+    const devLimit = rawDev && Number(rawDev) > 0 ? Math.round(Number(rawDev)) : null
+
+    const payload = {
+        slug: planSlug.value.trim(),
+        name: planName.value.trim(),
+        description: planDesc.value.trim(),
+        price_cents: Math.max(0, Math.round((Number(planPriceYuan.value) || 0) * 100)),
+        currency: planCurrency.value.trim() || 'CNY',
+        duration_days: Math.max(0, Math.round(Number(planDays.value) || 0)),
+        traffic_limit_bytes: trafficBytes,
+        speed_limit_bps: speedBps,
+        device_limit: devLimit,
+        endpoint_ids: planEndpointIds.value,
+        visible: planVisible.value,
+        enabled: planEnabled.value,
+        sort_order: Number(planSort.value) || 0,
+    }
+
+    savingPlan.value = true
+    try {
+        if (editingPlan.value) {
+            await subscriptionApi.updatePlan(editingPlan.value.id, payload)
+            pushToast('success', `已更新套餐「${payload.name}」`)
+        } else {
+            await subscriptionApi.createPlan(payload)
+            pushToast('success', `已创建套餐「${payload.name}」`)
+        }
+        planModalOpen.value = false
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        savingPlan.value = false
+    }
+}
+
+async function removePlan(p: SubPlanView) {
+    if (!window.confirm(`确定删除套餐「${p.name}」？`)) return
+    try {
+        await subscriptionApi.deletePlan(p.id)
+        pushToast('info', `已删除套餐「${p.name}」`)
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    }
+}
+
+// ---- Grant Subscription Modal ----
+const grantModalOpen = ref(false)
+const savingGrant = ref(false)
+const grantUserId = ref<number | ''>('')
+const grantPlanId = ref<number | ''>('')
+const grantDurationDays = ref<string | number>('')
+const grantResetUsage = ref(true)
+
+function openGrantModal() {
+    grantUserId.value = allUsers.value[0]?.id ?? ''
+    grantPlanId.value = plans.value[0]?.id ?? ''
+    grantDurationDays.value = ''
+    grantResetUsage.value = true
+    grantModalOpen.value = true
+}
+
+async function submitGrant() {
+    if (!grantUserId.value || !grantPlanId.value) {
+        pushToast('warning', '请选择用户与套餐')
+        return
+    }
+    savingGrant.value = true
+    try {
+        const rawDays = String(grantDurationDays.value ?? '').trim()
+        await subscriptionApi.grantSubscription({
+            user_id: Number(grantUserId.value),
+            plan_id: Number(grantPlanId.value),
+            duration_days: rawDays !== '' ? Number(rawDays) : null,
+            reset_usage: grantResetUsage.value,
+        })
+        pushToast('success', '已开通/续期订阅并自动同步至在线节点')
+        grantModalOpen.value = false
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        savingGrant.value = false
+    }
+}
+
+async function resetSubToken(sub: UserSubscriptionView, rotateCreds: boolean) {
+    const tip = rotateCreds
+        ? `确定重置 ${sub.username} 的订阅链接并更换代理 UUID/密码？（旧客户端配置将立即失效）`
+        : `确定仅重置 ${sub.username} 的订阅拉取链接？`
+    if (!window.confirm(tip)) return
+    try {
+        await subscriptionApi.resetUserToken(sub.user_id, rotateCreds)
+        pushToast('success', rotateCreds ? '已重置订阅链接与代理凭据并热推至节点' : '已重置订阅链接')
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    }
+}
+
+async function toggleSubSuspend(sub: UserSubscriptionView) {
+    const nextStatus = sub.status === 'suspended' ? 'active' : 'suspended'
+    try {
+        await subscriptionApi.updateSubscription(sub.user_id, {
+            plan_id: sub.plan_id,
+            status: nextStatus,
+            traffic_limit_bytes: sub.traffic_limit_bytes,
+            speed_limit_bps: sub.speed_limit_bps,
+            device_limit: sub.device_limit,
+            expires_at: sub.expires_at,
+            reset_usage: false,
+        })
+        pushToast('info', nextStatus === 'suspended' ? `已暂停 ${sub.username} 的订阅` : `已恢复 ${sub.username} 的订阅`)
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    }
+}
+
+async function removeSubscription(sub: UserSubscriptionView) {
+    if (!window.confirm(`确定删除 ${sub.username} 的订阅记录？删除后将立即从节点移除其凭据。`)) return
+    try {
+        await subscriptionApi.deleteSubscription(sub.user_id)
+        pushToast('info', `已移除 ${sub.username} 的订阅`)
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    }
+}
+
+// ---- Multi-Client Preview Modal ----
+const previewModalOpen = ref(false)
+const previewSub = ref<UserSubscriptionView | null>(null)
+const previewTarget = ref('mihomo')
+const previewMode = ref<'full' | 'provider'>('full')
+const previewRaw = ref(true)
+const previewLoading = ref(false)
+const previewData = ref<SubscriptionPreviewResponse | null>(null)
+let previewReqSeq = 0
+
+const previewSupportsProvider = computed(
+    () => previewTarget.value === 'mihomo' || previewTarget.value === 'singbox' || previewTarget.value === 'surge',
+)
+
+async function openPreview(sub: UserSubscriptionView, target = 'mihomo') {
+    previewSub.value = sub
+    previewData.value = null
+    const targetChanged = previewTarget.value !== target
+    previewTarget.value = target
+    previewModalOpen.value = true
+    // If watch([previewTarget, previewMode, previewRaw]) will already fire, avoid duplicate double-fetch.
+    if (!targetChanged) {
+        await loadPreview()
+    }
+}
+
+async function loadPreview() {
+    if (!previewSub.value) return
+    const seq = ++previewReqSeq
+    previewLoading.value = true
+    try {
+        const useRaw = (previewTarget.value === 'shadowrocket' || previewTarget.value === 'uri') && previewRaw.value
+        const mode = previewSupportsProvider.value ? previewMode.value : 'full'
+        const res = await subscriptionApi.previewUserSubscription(
+            previewSub.value.user_id,
+            previewTarget.value,
+            useRaw,
+            mode,
+        )
+        if (seq !== previewReqSeq) return
+        previewData.value = res
+    } catch (err) {
+        if (seq !== previewReqSeq) return
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        if (seq === previewReqSeq) previewLoading.value = false
+    }
+}
+
+watch([previewTarget, previewMode, previewRaw], () => {
+    if (previewModalOpen.value) void loadPreview()
+})
+
+async function copyText(text: string, label: string) {
+    try {
+        await navigator.clipboard.writeText(text)
+        pushToast('success', `已复制${label}`)
+    } catch {
+        pushToast('error', '复制失败，请手动选中复制')
+    }
+}
+
+function buildSubUrl(token: string, target?: string, mode: 'full' | 'provider' = 'full'): string {
+    const base = `${window.location.origin}/sub/${token}`
+    const params = new URLSearchParams()
+    if (target) params.set('target', target)
+    if (mode === 'provider') params.set('mode', 'provider')
+    const qs = params.toString()
+    return qs ? `${base}?${qs}` : base
+}
+
+// ---- Orders ----
+async function confirmOrderPaid(order: SubOrderView) {
+    if (!window.confirm(`确认订单 ${order.order_no} 已收款，并立即为用户 ${order.username} 开通「${order.plan_name}」？`)) {
+        return
+    }
+    try {
+        await subscriptionApi.confirmOrder(order.order_no)
+        pushToast('success', `订单 ${order.order_no} 已确认收款并激活订阅`)
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    }
+}
+
+async function cancelOrderAdmin(order: SubOrderView) {
+    if (!window.confirm(`确定取消订单 ${order.order_no}？`)) return
+    try {
+        await subscriptionApi.cancelOrder(order.order_no)
+        pushToast('info', `已取消订单 ${order.order_no}`)
+        await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    }
+}
+
+// ---- Templates ----
+const selectedTemplateType = ref('')
+const tplName = ref('')
+const tplContent = ref('')
+const savingTpl = ref(false)
+
+function selectTemplate(clientType: string) {
+    selectedTemplateType.value = clientType
+    const found = templates.value.find((t) => t.client_type === clientType)
+    if (found) {
+        tplName.value = found.name
+        tplContent.value = found.content
+    }
+}
+
+async function saveTemplate() {
+    if (!selectedTemplateType.value) return
+    savingTpl.value = true
+    try {
+        const updated = await subscriptionApi.updateTemplate(
+            selectedTemplateType.value,
+            tplName.value.trim(),
+            tplContent.value,
+        )
+        templates.value = templates.value.map((t) => (t.client_type === updated.client_type ? updated : t))
+        pushToast('success', `已保存 ${updated.client_type} 模板`)
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        savingTpl.value = false
+    }
+}
+
+async function resetTemplate() {
+    if (!selectedTemplateType.value) return
+    if (!window.confirm(`确定将 ${selectedTemplateType.value} 模板恢复为内置默认？`)) return
+    savingTpl.value = true
+    try {
+        const updated = await subscriptionApi.resetTemplate(selectedTemplateType.value)
+        templates.value = templates.value.map((t) => (t.client_type === updated.client_type ? updated : t))
+        tplName.value = updated.name
+        tplContent.value = updated.content
+        pushToast('info', `已重置 ${updated.client_type} 模板`)
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        savingTpl.value = false
+    }
+}
+
+function formatPrice(cents: number, currency: string): string {
+    if (cents <= 0) return '免费'
+    const symbol = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : `${currency} `
+    return `${symbol}${(cents / 100).toFixed(2)}`
+}
+
+function formatExpiry(ts: number | null): string {
+    if (!ts) return '永久有效'
+    return new Date(ts * 1000).toLocaleDateString('zh-CN')
+}
+
+function nodeOptionLabel(n: NodeView): string {
+    return `#${n.id} [${n.machine_id}] ${n.name} (${n.protocol.toUpperCase()}:${n.port})${n.enabled ? '' : ' [禁用]'}`
+}
+</script>
+
+<template>
+    <div class="flex flex-col gap-5">
+        <!-- 顶部概览栏 -->
+        <section class="panel flex flex-wrap items-center justify-between gap-4 px-5 py-4">
+            <div>
+                <h1 class="text-[16px] font-semibold tracking-tight">订阅分发与链式 Relay 编排</h1>
+                <p class="sub mt-0.5">
+                    将物理节点封装为直连或链式 Relay 订阅线路，自动同步订阅凭据（与节点静态用户共存），按客户端官方规范输出配置
+                </p>
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px] font-normal"
+                    :disabled="loading"
+                    @click="refreshAll">
+                    刷新
+                </button>
+                <button
+                    v-if="activeTab === 'endpoints' && canWrite"
+                    type="button"
+                    class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
+                    @click="openCreateEndpoint">
+                    + 新增发布线路
+                </button>
+                <button
+                    v-if="activeTab === 'plans' && canWrite"
+                    type="button"
+                    class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
+                    @click="openCreatePlan">
+                    + 新增套餐
+                </button>
+                <button
+                    v-if="activeTab === 'users' && canWrite"
+                    type="button"
+                    class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
+                    @click="openGrantModal">
+                    + 发放 / 续期订阅
+                </button>
+            </div>
+        </section>
+
+        <!-- TAB 1: 发布线路 / 链式 Relay -->
+        <section v-if="activeTab === 'endpoints'" class="panel overflow-hidden">
+            <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
+                <div class="flex items-center gap-2">
+                    <span class="micro">发布线路</span>
+                    <span class="num text-[11px] text-base-content/60">{{ endpoints.length }}</span>
+                </div>
+                <span class="sub">
+                    支持 Mihomo (dialer-proxy) · sing-box (detour) · Surge (underlying-proxy) · Shadowrocket (chain)
+                </span>
+            </div>
+
+            <div v-if="endpoints.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
+                暂无发布线路。点击右上角「新增发布线路」，即可将物理节点编排为直连或「好线路 → 烂线路」链式 Relay 线路。
+            </div>
+
+            <div v-else class="overflow-x-auto">
+                <table class="table table-sm w-full text-[12px]">
+                    <thead>
+                        <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                            <th>线路名称</th>
+                            <th>模式 / 转发链路</th>
+                            <th>客户端覆写</th>
+                            <th>倍率</th>
+                            <th>状态</th>
+                            <th class="text-right">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="ep in endpoints" :key="ep.id" class="border-b border-base-300/40">
+                            <td>
+                                <div class="font-medium">{{ ep.name }}</div>
+                                <div v-if="ep.remark" class="sub text-[11px]">{{ ep.remark }}</div>
+                            </td>
+                            <td>
+                                <div class="flex flex-wrap items-center gap-1">
+                                    <span
+                                        class="chip text-[10px]"
+                                        :class="ep.mode === 'chain' ? 'text-primary' : 'text-info'">
+                                        {{ ep.mode === 'chain' ? `${ep.hops.length} 跳 Relay` : '直连' }}
+                                    </span>
+                                    <template v-for="(hop, idx) in ep.hops" :key="hop.node_id">
+                                        <span v-if="idx > 0" class="text-base-content/40">→</span>
+                                        <span
+                                            class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[11px]">
+                                            <span
+                                                class="dot h-1.5 w-1.5"
+                                                :class="hop.online ? 'dot-live' : 'dot-error'" />
+                                            <span>{{ hop.machine_name }}</span>
+                                            <span class="num text-[10px] uppercase text-base-content/60">
+                                                {{ hop.protocol }}:{{ hop.port }}
+                                            </span>
+                                        </span>
+                                    </template>
+                                </div>
+                            </td>
+                            <td class="num text-[11px] text-base-content/70">
+                                <div v-if="ep.host_override">Host: {{ ep.host_override }}</div>
+                                <div v-if="ep.port_override">Port: {{ ep.port_override }}</div>
+                                <div v-if="ep.sni_override">SNI: {{ ep.sni_override }}</div>
+                                <div v-if="Object.keys(ep.client_overrides ?? {}).length > 0" class="text-primary">
+                                    + 自定义 JSON ({{ Object.keys(ep.client_overrides).join(', ') }})
+                                </div>
+                                <span
+                                    v-if="
+                                        !ep.host_override &&
+                                        !ep.port_override &&
+                                        !ep.sni_override &&
+                                        Object.keys(ep.client_overrides ?? {}).length === 0
+                                    "
+                                    class="text-base-content/45">
+                                    默认
+                                </span>
+                            </td>
+                            <td class="num">{{ ep.rate_multiplier }}x</td>
+                            <td>
+                                <span class="chip text-[10px]" :class="ep.enabled ? 'text-success' : 'text-base-content/45'">
+                                    {{ ep.enabled ? '启用' : '停用' }}
+                                </span>
+                            </td>
+                            <td class="text-right">
+                                <div class="inline-flex gap-1">
+                                    <button
+                                        v-if="canWrite"
+                                        type="button"
+                                        class="act"
+                                        @click="openEditEndpoint(ep)">
+                                        编辑
+                                    </button>
+                                    <button
+                                        v-if="canWrite"
+                                        type="button"
+                                        class="act text-error hover:!bg-error/10"
+                                        @click="removeEndpoint(ep)">
+                                        删除
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- TAB 2: 订阅套餐 -->
+        <section v-else-if="activeTab === 'plans'" class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            <div v-if="plans.length === 0" class="panel col-span-full py-12 text-center text-[12px] text-base-content/55">
+                暂无订阅套餐。请先创建发布线路，再添加套餐并勾选包含的线路。
+            </div>
+            <div v-for="p in plans" :key="p.id" class="panel flex flex-col gap-3 p-5">
+                <div class="flex items-start justify-between gap-2">
+                    <div>
+                        <div class="flex items-center gap-2">
+                            <h3 class="text-[14px] font-semibold">{{ p.name }}</h3>
+                            <span class="chip text-[10px]">{{ p.slug }}</span>
+                        </div>
+                        <p class="sub mt-1">{{ p.description || '无描述' }}</p>
+                    </div>
+                    <div class="text-right">
+                        <div class="readout text-[18px] font-semibold text-primary">
+                            {{ formatPrice(p.price_cents, p.currency) }}
+                        </div>
+                        <div class="sub num">{{ p.duration_days === 0 ? '永久' : `${p.duration_days} 天` }}</div>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2 rounded-lg bg-base-200/50 p-2.5 text-[11px]">
+                    <div>
+                        <div class="text-base-content/55">流量上限</div>
+                        <div class="num font-medium">
+                            {{ p.traffic_limit_bytes ? formatBytes(p.traffic_limit_bytes) : '不限' }}
+                        </div>
+                    </div>
+                    <div>
+                        <div class="text-base-content/55">包含线路</div>
+                        <div class="num font-medium">{{ p.endpoint_count }} 条</div>
+                    </div>
+                    <div>
+                        <div class="text-base-content/55">设备上限</div>
+                        <div class="num font-medium">{{ p.device_limit ?? '不限' }}</div>
+                    </div>
+                </div>
+
+                <div class="mt-auto flex items-center justify-between pt-2">
+                    <div class="flex gap-1.5">
+                        <span class="chip text-[10px]" :class="p.enabled ? 'text-success' : 'text-error'">
+                            {{ p.enabled ? '启用' : '停用' }}
+                        </span>
+                        <span class="chip text-[10px]" :class="p.visible ? 'text-info' : 'text-base-content/50'">
+                            {{ p.visible ? '前台可见' : '隐藏' }}
+                        </span>
+                    </div>
+                    <div v-if="canWrite" class="flex gap-1">
+                        <button type="button" class="act" @click="openEditPlan(p)">编辑</button>
+                        <button type="button" class="act text-error hover:!bg-error/10" @click="removePlan(p)">
+                            删除
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- TAB 3: 用户订阅 -->
+        <section v-else-if="activeTab === 'users'" class="panel overflow-hidden">
+            <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
+                <div class="flex items-center gap-2">
+                    <span class="micro">用户订阅</span>
+                    <span class="num text-[11px] text-base-content/60">{{ userSubs.length }}</span>
+                </div>
+                <span class="sub">有效订阅的代理凭据会自动热推送到所有关联节点（包含 Relay 每一跳）</span>
+            </div>
+
+            <div v-if="userSubs.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
+                暂无用户订阅记录。
+            </div>
+
+            <div v-else class="overflow-x-auto">
+                <table class="table table-sm w-full text-[12px]">
+                    <thead>
+                        <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                            <th>用户</th>
+                            <th>当前套餐</th>
+                            <th>流量用量</th>
+                            <th>到期时间</th>
+                            <th>状态</th>
+                            <th class="text-right">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="s in userSubs" :key="s.id" class="border-b border-base-300/40">
+                            <td>
+                                <div class="font-medium">{{ s.display_name || s.username }}</div>
+                                <div class="sub num text-[11px]">{{ s.username }} · #{{ s.user_id }}</div>
+                            </td>
+                            <td>
+                                <div>{{ s.plan_name ?? '未绑定套餐' }}</div>
+                                <div class="sub num text-[10.5px]">{{ s.endpoint_count }} 条线路</div>
+                            </td>
+                            <td class="num text-[11.5px]">
+                                {{ formatBytes(s.used_up + s.used_down) }} /
+                                {{ s.traffic_limit_bytes ? formatBytes(s.traffic_limit_bytes) : '不限' }}
+                            </td>
+                            <td class="num text-[11.5px]">{{ formatExpiry(s.expires_at) }}</td>
+                            <td>
+                                <span
+                                    class="chip text-[10px]"
+                                    :class="s.effective_active ? 'text-success' : 'text-error'">
+                                    {{ s.effective_active ? '生效中' : s.status }}
+                                </span>
+                            </td>
+                            <td class="text-right">
+                                <div class="inline-flex flex-wrap justify-end gap-1">
+                                    <button type="button" class="act !text-primary" @click="openPreview(s, 'mihomo')">
+                                        预览配置
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="act"
+                                        @click="copyText(buildSubUrl(s.sub_token), '订阅链接')">
+                                        复制链接
+                                    </button>
+                                    <button
+                                        v-if="canWrite"
+                                        type="button"
+                                        class="act"
+                                        @click="resetSubToken(s, true)">
+                                        重置密钥
+                                    </button>
+                                    <button
+                                        v-if="canWrite"
+                                        type="button"
+                                        class="act"
+                                        @click="toggleSubSuspend(s)">
+                                        {{ s.status === 'suspended' ? '恢复' : '暂停' }}
+                                    </button>
+                                    <button
+                                        v-if="canWrite"
+                                        type="button"
+                                        class="act text-error hover:!bg-error/10"
+                                        @click="removeSubscription(s)">
+                                        删除
+                                    </button>
+                                </div>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- TAB 4: 订单管理 -->
+        <section v-else-if="activeTab === 'orders'" class="panel overflow-hidden">
+            <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
+                <div class="flex items-center gap-2">
+                    <span class="micro">订阅订单</span>
+                    <span class="num text-[11px] text-base-content/60">{{ orders.length }}</span>
+                </div>
+                <span class="sub">预留支付网关回调（POST /api/v1/payments/webhook/:provider）；人工渠道可直接确认开通</span>
+            </div>
+
+            <div v-if="orders.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
+                暂无订单记录。
+            </div>
+
+            <div v-else class="overflow-x-auto">
+                <table class="table table-sm w-full text-[12px]">
+                    <thead>
+                        <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                            <th>订单号</th>
+                            <th>用户 / 套餐</th>
+                            <th>金额</th>
+                            <th>渠道</th>
+                            <th>状态</th>
+                            <th>时间</th>
+                            <th class="text-right">操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-for="o in orders" :key="o.id" class="border-b border-base-300/40">
+                            <td class="num font-medium">{{ o.order_no }}</td>
+                            <td>
+                                <div>{{ o.username }}</div>
+                                <div class="sub text-[11px]">{{ o.plan_name }}</div>
+                            </td>
+                            <td class="num font-medium">{{ formatPrice(o.amount_cents, o.currency) }}</td>
+                            <td class="num text-[11px]">{{ o.payment_provider }}</td>
+                            <td>
+                                <span
+                                    class="chip text-[10px]"
+                                    :class="
+                                        o.status === 'paid'
+                                            ? 'text-success'
+                                            : o.status === 'pending'
+                                              ? 'text-warning'
+                                              : 'text-base-content/50'
+                                    ">
+                                    {{ o.status }}
+                                </span>
+                            </td>
+                            <td class="sub num text-[11px]">{{ formatTimeAgo(o.created_at) }}</td>
+                            <td class="text-right">
+                                <div v-if="o.status === 'pending' && canWrite" class="inline-flex gap-1">
+                                    <button
+                                        type="button"
+                                        class="act !text-success"
+                                        @click="confirmOrderPaid(o)">
+                                        确认收款并开通
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="act text-error hover:!bg-error/10"
+                                        @click="cancelOrderAdmin(o)">
+                                        取消
+                                    </button>
+                                </div>
+                                <span v-else class="sub">-</span>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- TAB 5: 客户端模板 -->
+        <section v-else-if="activeTab === 'templates'" class="panel flex flex-col gap-4 p-5">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="flex gap-1 rounded-lg bg-base-200/80 p-1">
+                    <button
+                        v-for="t in templates"
+                        :key="t.client_type"
+                        type="button"
+                        class="rounded-md px-3 py-1 text-[12px] transition-colors"
+                        :class="
+                            selectedTemplateType === t.client_type
+                                ? 'bg-primary/20 text-primary font-medium'
+                                : 'text-base-content/65 hover:text-base-content'
+                        "
+                        @click="selectTemplate(t.client_type)">
+                        {{ t.client_type }}
+                        <span v-if="t.is_custom" class="ml-1 text-[10px] opacity-75">• 自定义</span>
+                    </button>
+                </div>
+                <div v-if="canWrite" class="flex gap-2">
+                    <button
+                        type="button"
+                        class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px]"
+                        :disabled="savingTpl"
+                        @click="resetTemplate">
+                        恢复默认
+                    </button>
+                    <button
+                        type="button"
+                        class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
+                        :disabled="savingTpl"
+                        @click="saveTemplate">
+                        保存模板
+                    </button>
+                </div>
+            </div>
+
+            <div class="text-[11.5px] text-base-content/65">
+                可用占位符：
+                <code v-if="selectedTemplateType === 'mihomo'" class="num"
+                    >&#123;&#123;PROXIES&#125;&#125;、&#123;&#123;PROXY_NAMES&#125;&#125;、&#123;&#123;URLTEST_NAMES&#125;&#125;</code
+                >
+                <code v-else-if="selectedTemplateType === 'singbox'" class="num"
+                    >&#123;&#123;PROXY_TAGS&#125;&#125;、&#123;&#123;PROXY_TAGS_COMMA&#125;&#125;、&#123;&#123;OUTBOUNDS_COMMA&#125;&#125;</code
+                >
+                <code v-else class="num"
+                    >&#123;&#123;SUB_URL&#125;&#125;、&#123;&#123;PROXIES&#125;&#125;、&#123;&#123;PROXY_NAMES_COMMA&#125;&#125;、&#123;&#123;URLTEST_NAMES_COMMA&#125;&#125;</code
+                >
+            </div>
+
+            <div>
+                <label class="field-label">模板名称</label>
+                <input v-model="tplName" type="text" class="input input-sm w-full max-w-md" :disabled="!canWrite" />
+            </div>
+
+            <div>
+                <label class="field-label">模板内容</label>
+                <textarea
+                    v-model="tplContent"
+                    rows="20"
+                    class="textarea textarea-sm num w-full font-mono text-[11.5px] leading-relaxed"
+                    :disabled="!canWrite" />
+            </div>
+        </section>
+
+        <!-- Modal: 编辑/创建发布线路 -->
+        <ModalShell
+            :open="epModalOpen"
+            :title="editingEp ? `编辑发布线路 #${editingEp.id}` : '新增发布线路 / 链式 Relay'"
+            subtitle="支持直连单节点或「好线路前置 → 烂线路落地」多跳链式代理，保存后自动热同步至在线节点"
+            width="max-w-3xl"
+            @close="epModalOpen = false">
+            <div class="flex flex-col gap-4">
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                        <label class="field-label">线路显示名称</label>
+                        <input
+                            v-model="epName"
+                            type="text"
+                            class="input input-sm w-full"
+                            placeholder="如 香港 IPLC → 日本落地" />
+                    </div>
+                    <div>
+                        <label class="field-label">线路模式</label>
+                        <div class="flex gap-1 rounded-lg bg-base-200/80 p-0.5">
+                            <button
+                                type="button"
+                                class="flex-1 rounded-md py-1 text-[12px]"
+                                :class="
+                                    epMode === 'direct'
+                                        ? 'bg-primary/20 text-primary font-medium'
+                                        : 'text-base-content/65'
+                                "
+                                @click="epMode = 'direct'">
+                                直连单节点
+                            </button>
+                            <button
+                                type="button"
+                                class="flex-1 rounded-md py-1 text-[12px]"
+                                :class="
+                                    epMode === 'chain'
+                                        ? 'bg-primary/20 text-primary font-medium'
+                                        : 'text-base-content/65'
+                                "
+                                @click="epMode = 'chain'">
+                                链式 Relay（多跳）
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 节点选择：直连 vs 链式 Relay -->
+                <div v-if="epMode === 'direct'">
+                    <label class="field-label">绑定物理节点</label>
+                    <select v-model="epDirectNodeId" class="select select-sm num w-full text-[12px]">
+                        <option value="" disabled>选择物理节点</option>
+                        <option v-for="n in physicalNodes" :key="n.id" :value="n.id">
+                            {{ nodeOptionLabel(n) }}
+                        </option>
+                    </select>
+                </div>
+
+                <div v-else class="flex flex-col gap-2 rounded-lg border border-base-300/60 bg-base-200/35 p-3">
+                    <div class="flex items-center justify-between">
+                        <div>
+                            <div class="text-[12px] font-medium">链式转发顺序（入口好线路 → 出口烂线路）</div>
+                            <div class="sub text-[11px]">
+                                客户端将按顺序拨号：第 1 跳为前置中转（dialer-proxy / detour / underlying-proxy），最后一跳为出口落地
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            class="act !text-primary"
+                            :disabled="epChainNodeIds.length >= 5"
+                            @click="addChainHop">
+                            + 加一跳
+                        </button>
+                    </div>
+                    <div v-for="(_, idx) in epChainNodeIds" :key="idx" class="flex items-center gap-2">
+                        <span class="chip w-20 shrink-0 justify-center text-[10px]">
+                            {{
+                                idx === 0
+                                    ? '入口中转'
+                                    : idx + 1 === epChainNodeIds.length
+                                      ? '最终落地'
+                                      : `中转 #${idx + 1}`
+                            }}
+                        </span>
+                        <select v-model="epChainNodeIds[idx]" class="select select-sm num w-full text-[12px]">
+                            <option value="" disabled>选择物理节点</option>
+                            <option v-for="n in physicalNodes" :key="n.id" :value="n.id">
+                                {{ nodeOptionLabel(n) }}
+                            </option>
+                        </select>
+                        <button type="button" class="act" :disabled="idx === 0" @click="moveChainHop(idx, -1)">↑</button>
+                        <button
+                            type="button"
+                            class="act"
+                            :disabled="idx + 1 === epChainNodeIds.length"
+                            @click="moveChainHop(idx, 1)">
+                            ↓
+                        </button>
+                        <button
+                            type="button"
+                            class="act text-error"
+                            :disabled="epChainNodeIds.length <= 2"
+                            @click="removeChainHop(idx)">
+                            删
+                        </button>
+                    </div>
+                </div>
+
+                <!-- 客户端入口参数覆写 -->
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div>
+                        <label class="field-label">入口 Host 覆写</label>
+                        <input
+                            v-model="epHostOverride"
+                            type="text"
+                            class="input input-sm num w-full text-[12px]"
+                            placeholder="留空用机器公网地址" />
+                    </div>
+                    <div>
+                        <label class="field-label">入口端口覆写</label>
+                        <input
+                            v-model="epPortOverride"
+                            type="number"
+                            min="1"
+                            max="65535"
+                            class="input input-sm num w-full text-[12px]"
+                            placeholder="留空用节点端口" />
+                    </div>
+                    <div>
+                        <label class="field-label">SNI 覆写</label>
+                        <input
+                            v-model="epSniOverride"
+                            type="text"
+                            class="input input-sm num w-full text-[12px]"
+                            placeholder="留空自动推断" />
+                    </div>
+                    <div>
+                        <label class="field-label">uTLS 指纹</label>
+                        <input
+                            v-model="epFingerprint"
+                            type="text"
+                            class="input input-sm num w-full text-[12px]"
+                            placeholder="如 chrome / safari" />
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div>
+                        <label class="field-label">流量倍率</label>
+                        <input v-model="epRate" type="number" step="0.1" min="0.1" class="input input-sm num w-full" />
+                    </div>
+                    <div>
+                        <label class="field-label">排序权重</label>
+                        <input v-model="epSort" type="number" class="input input-sm num w-full" />
+                    </div>
+                    <div class="flex items-end gap-4 pb-1.5">
+                        <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
+                            <input v-model="epSkipCert" type="checkbox" class="checkbox checkbox-xs" />
+                            跳过证书校验
+                        </label>
+                        <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
+                            <input v-model="epEnabled" type="checkbox" class="toggle toggle-primary toggle-xs" />
+                            启用
+                        </label>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="field-label">按客户端自定义覆写 JSON（可选，深度合并到最终节点配置）</label>
+                    <textarea
+                        v-model="epOverridesJson"
+                        rows="4"
+                        class="textarea textarea-sm num w-full font-mono text-[11.5px]"
+                        placeholder='{"mihomo": {"tfo": true}, "singbox": {"tcp_fast_open": true}, "surge": {"tfo": true}}' />
+                </div>
+
+                <div>
+                    <label class="field-label">备注</label>
+                    <input v-model="epRemark" type="text" class="input input-sm w-full" placeholder="内部备注，可选" />
+                </div>
+            </div>
+
+            <template #footer>
+                <button type="button" class="btn btn-ghost btn-sm h-8 min-h-8" @click="epModalOpen = false">取消</button>
+                <button
+                    type="button"
+                    class="btn btn-primary btn-sm h-8 min-h-8"
+                    :disabled="savingEp"
+                    @click="saveEndpoint">
+                    <span v-if="savingEp" class="loading loading-spinner loading-xs" />
+                    保存线路
+                </button>
+            </template>
+        </ModalShell>
+
+        <!-- Modal: 编辑/创建套餐 -->
+        <ModalShell
+            :open="planModalOpen"
+            :title="editingPlan ? `编辑套餐「${editingPlan.name}」` : '新增订阅套餐'"
+            subtitle="配置套餐价格、时长、流量/限速/设备策略及包含的发布线路"
+            width="max-w-2xl"
+            @close="planModalOpen = false">
+            <div class="flex flex-col gap-3.5">
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                        <label class="field-label">套餐标识 (slug)</label>
+                        <input
+                            v-model="planSlug"
+                            type="text"
+                            class="input input-sm num w-full"
+                            placeholder="pro-monthly" />
+                    </div>
+                    <div>
+                        <label class="field-label">套餐名称</label>
+                        <input v-model="planName" type="text" class="input input-sm w-full" placeholder="Pro 月付" />
+                    </div>
+                </div>
+
+                <div>
+                    <label class="field-label">套餐简介</label>
+                    <input v-model="planDesc" type="text" class="input input-sm w-full" placeholder="高速中转 + 落地线路" />
+                </div>
+
+                <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div>
+                        <label class="field-label">价格（元，0=免费）</label>
+                        <input
+                            v-model="planPriceYuan"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            class="input input-sm num w-full" />
+                    </div>
+                    <div>
+                        <label class="field-label">有效天数（0=永久）</label>
+                        <input v-model="planDays" type="number" min="0" class="input input-sm num w-full" />
+                    </div>
+                    <div>
+                        <label class="field-label">流量上限 (GiB)</label>
+                        <input
+                            v-model="planTrafficGb"
+                            type="number"
+                            min="0"
+                            step="any"
+                            class="input input-sm num w-full"
+                            placeholder="留空不限" />
+                    </div>
+                    <div>
+                        <label class="field-label">同时在线设备数</label>
+                        <input
+                            v-model="planDeviceLimit"
+                            type="number"
+                            min="0"
+                            class="input input-sm num w-full"
+                            placeholder="留空不限" />
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div>
+                        <label class="field-label">单用户限速 (Mbps，留空不限)</label>
+                        <input
+                            v-model="planSpeedMbps"
+                            type="number"
+                            min="0"
+                            step="any"
+                            class="input input-sm num w-full"
+                            placeholder="例如 200" />
+                    </div>
+                    <div class="flex items-end gap-4 pb-1.5">
+                        <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
+                            <input v-model="planVisible" type="checkbox" class="checkbox checkbox-xs" />
+                            前台商店展示
+                        </label>
+                        <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
+                            <input v-model="planEnabled" type="checkbox" class="toggle toggle-primary toggle-xs" />
+                            启用
+                        </label>
+                    </div>
+                </div>
+
+                <div>
+                    <label class="field-label">包含的发布线路（已选 {{ planEndpointIds.length }} 条）</label>
+                    <div
+                        class="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-base-300/60 bg-base-200/35 p-2.5 sm:grid-cols-2">
+                        <label
+                            v-for="ep in endpoints"
+                            :key="ep.id"
+                            class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-[12px] hover:bg-base-200/70">
+                            <input
+                                type="checkbox"
+                                class="checkbox checkbox-xs"
+                                :checked="planEndpointIds.includes(ep.id)"
+                                @change="togglePlanEndpoint(ep.id)" />
+                            <span class="truncate">{{ ep.name }}</span>
+                            <span class="chip ml-auto text-[9.5px]">
+                                {{ ep.mode === 'chain' ? 'Relay' : '直连' }}
+                            </span>
+                        </label>
+                    </div>
+                </div>
+            </div>
+
+            <template #footer>
+                <button type="button" class="btn btn-ghost btn-sm h-8 min-h-8" @click="planModalOpen = false">
+                    取消
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-primary btn-sm h-8 min-h-8"
+                    :disabled="savingPlan"
+                    @click="savePlan">
+                    <span v-if="savingPlan" class="loading loading-spinner loading-xs" />
+                    保存套餐
+                </button>
+            </template>
+        </ModalShell>
+
+        <!-- Modal: 发放/续期订阅 -->
+        <ModalShell
+            :open="grantModalOpen"
+            title="发放 / 续期用户订阅"
+            subtitle="开通后自动生成专属代理凭据，并即时热推送到套餐内所有节点（含 Relay 链各跳）"
+            width="max-w-lg"
+            @close="grantModalOpen = false">
+            <div class="flex flex-col gap-3.5">
+                <div>
+                    <label class="field-label">目标用户</label>
+                    <select v-model="grantUserId" class="select select-sm w-full">
+                        <option value="" disabled>选择用户</option>
+                        <option v-for="u in allUsers" :key="u.id" :value="u.id">
+                            {{ u.display_name }} ({{ u.username }})
+                        </option>
+                    </select>
+                </div>
+                <div>
+                    <label class="field-label">分配套餐</label>
+                    <select v-model="grantPlanId" class="select select-sm w-full">
+                        <option value="" disabled>选择套餐</option>
+                        <option v-for="p in plans" :key="p.id" :value="p.id">
+                            {{ p.name }} ({{ formatPrice(p.price_cents, p.currency) }} / {{ p.duration_days || '永久' }}天)
+                        </option>
+                    </select>
+                </div>
+                <div>
+                    <label class="field-label">自定义有效天数（留空按套餐默认）</label>
+                    <input
+                        v-model="grantDurationDays"
+                        type="number"
+                        min="0"
+                        class="input input-sm num w-full"
+                        placeholder="留空按套餐默认" />
+                </div>
+                <label class="flex cursor-pointer items-center gap-2 text-[12px]">
+                    <input v-model="grantResetUsage" type="checkbox" class="checkbox checkbox-xs" />
+                    同时清零已用流量
+                </label>
+            </div>
+
+            <template #footer>
+                <button type="button" class="btn btn-ghost btn-sm h-8 min-h-8" @click="grantModalOpen = false">
+                    取消
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-primary btn-sm h-8 min-h-8"
+                    :disabled="savingGrant"
+                    @click="submitGrant">
+                    <span v-if="savingGrant" class="loading loading-spinner loading-xs" />
+                    确认发放
+                </button>
+            </template>
+        </ModalShell>
+
+        <!-- Modal: 多客户端配置实时预览 -->
+        <ModalShell
+            :open="previewModalOpen"
+            :title="`订阅配置预览 · ${previewSub?.username ?? ''}`"
+            subtitle="实时按各代理客户端官方规范编译当前用户的订阅内容（含链式 Relay）"
+            width="max-w-4xl"
+            @close="previewModalOpen = false">
+            <div class="flex flex-col gap-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex flex-wrap gap-1 rounded-lg bg-base-200/80 p-1">
+                        <button
+                            v-for="item in [
+                                { key: 'mihomo', label: 'Mihomo (YAML)' },
+                                { key: 'singbox', label: 'sing-box (JSON)' },
+                                { key: 'surge', label: 'Surge (INI)' },
+                                { key: 'shadowrocket', label: 'Shadowrocket' },
+                                { key: 'uri', label: '通用 URI' },
+                            ]"
+                            :key="item.key"
+                            type="button"
+                            class="rounded-md px-2.5 py-1 text-[11.5px]"
+                            :class="
+                                previewTarget === item.key
+                                    ? 'bg-primary/20 text-primary font-medium'
+                                    : 'text-base-content/65 hover:text-base-content'
+                            "
+                            @click="previewTarget = item.key">
+                            {{ item.label }}
+                        </button>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <div
+                            v-if="previewSupportsProvider"
+                            class="flex gap-1 rounded-lg bg-base-200/80 p-0.5 text-[11px]">
+                            <button
+                                type="button"
+                                class="rounded-md px-2 py-0.5 transition-colors"
+                                :class="
+                                    previewMode === 'full'
+                                        ? 'bg-primary/20 text-primary font-medium'
+                                        : 'text-base-content/65 hover:text-base-content'
+                                "
+                                @click="previewMode = 'full'">
+                                完整配置
+                            </button>
+                            <button
+                                type="button"
+                                class="rounded-md px-2 py-0.5 transition-colors"
+                                :class="
+                                    previewMode === 'provider'
+                                        ? 'bg-primary/20 text-primary font-medium'
+                                        : 'text-base-content/65 hover:text-base-content'
+                                "
+                                @click="previewMode = 'provider'">
+                                纯节点 Provider
+                            </button>
+                        </div>
+                        <label
+                            v-if="previewTarget === 'shadowrocket' || previewTarget === 'uri'"
+                            class="flex cursor-pointer items-center gap-1.5 text-[11.5px]">
+                            <input v-model="previewRaw" type="checkbox" class="checkbox checkbox-xs" />
+                            明文预览（不 Base64）
+                        </label>
+                        <button
+                            v-if="previewSub"
+                            type="button"
+                            class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px]"
+                            @click="
+                                copyText(
+                                    buildSubUrl(
+                                        previewSub.sub_token,
+                                        previewTarget,
+                                        previewSupportsProvider ? previewMode : 'full',
+                                    ),
+                                    '订阅链接',
+                                )
+                            ">
+                            复制链接
+                        </button>
+                        <button
+                            v-if="previewData"
+                            type="button"
+                            class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px]"
+                            @click="copyText(previewData.body, '配置内容')">
+                            复制内容
+                        </button>
+                    </div>
+                </div>
+
+                <div v-if="previewData" class="rounded-lg bg-base-200/60 px-3 py-1.5 text-[11px] num text-base-content/75">
+                    Subscription-Userinfo: {{ previewData.userinfo_header }}
+                </div>
+
+                <div class="code-surface overflow-hidden">
+                    <div v-if="previewLoading" class="py-12 text-center text-[12px] text-base-content/55">
+                        编译中...
+                    </div>
+                    <pre
+                        v-else
+                        class="max-h-[55vh] overflow-auto p-3.5 text-[11.5px] leading-relaxed"><code class="num">{{ previewData?.body ?? '' }}</code></pre>
+                </div>
+            </div>
+        </ModalShell>
+    </div>
+</template>

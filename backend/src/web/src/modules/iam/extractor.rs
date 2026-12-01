@@ -1,6 +1,8 @@
 use crate::AppState;
 use crate::shared::errors::{AppError, AppResult};
-use crate::shared::pbac::{self, Effect, EvalContext, PermissionGrant, PolicyStatement, SubjectContext};
+use crate::shared::pbac::{
+    self, Effect, EvalContext, PermissionGrant, PolicyStatement, SubjectContext,
+};
 use crate::shared::security::sha256_hex;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::header;
@@ -171,11 +173,7 @@ pub fn build_subject_context(
 pub fn parse_bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
     let token = raw.strip_prefix("Bearer ")?.trim();
-    if token.is_empty() {
-        None
-    } else {
-        Some(token)
-    }
+    if token.is_empty() { None } else { Some(token) }
 }
 
 /// Resolves the true client IP address:
@@ -196,11 +194,7 @@ pub fn extract_client_ip(
             }
         }
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(rightmost) = xff
-                .rsplit(',')
-                .map(str::trim)
-                .find(|s| !s.is_empty())
-            {
+            if let Some(rightmost) = xff.rsplit(',').map(str::trim).find(|s| !s.is_empty()) {
                 return Some(rightmost.to_string());
             }
         }

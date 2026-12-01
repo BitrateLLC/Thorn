@@ -1,0 +1,88 @@
+#[derive(Debug, Clone)]
+pub struct SubEndpointEntity {
+    pub id: i64,
+    pub name: String,
+    pub mode: String,
+    pub node_id: Option<i64>,
+    pub chain_node_ids_json: String,
+    pub host_override: Option<String>,
+    pub port_override: Option<u16>,
+    pub sni_override: Option<String>,
+    pub fingerprint: Option<String>,
+    pub skip_cert_verify: bool,
+    pub rate_multiplier: f64,
+    pub sort_order: i64,
+    pub enabled: bool,
+    pub client_overrides_json: String,
+    pub remark: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubPlanEntity {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub price_cents: i64,
+    pub currency: String,
+    pub duration_days: i64,
+    pub traffic_limit_bytes: Option<u64>,
+    pub speed_limit_bps: Option<u64>,
+    pub device_limit: Option<u32>,
+    pub endpoint_ids_json: String,
+    pub visible: bool,
+    pub enabled: bool,
+    pub sort_order: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct UserSubscriptionEntity {
+    pub id: i64,
+    pub user_id: i64,
+    pub plan_id: Option<i64>,
+    pub status: String,
+    pub sub_token: String,
+    pub proxy_uuid: String,
+    pub proxy_password: String,
+    pub ss2022_key_16: String,
+    pub ss2022_key_32: String,
+    pub traffic_limit_bytes: Option<u64>,
+    pub used_up: u64,
+    pub used_down: u64,
+    pub speed_limit_bps: Option<u64>,
+    pub device_limit: Option<u32>,
+    pub started_at: i64,
+    pub expires_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubOrderEntity {
+    pub id: i64,
+    pub order_no: String,
+    pub user_id: i64,
+    pub plan_id: i64,
+    pub amount_cents: i64,
+    pub currency: String,
+    pub payment_provider: String,
+    pub provider_trade_no: Option<String>,
+    pub status: String,
+    pub paid_at: Option<i64>,
+    pub metadata_json: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct SubTemplateEntity {
+    pub id: i64,
+    pub client_type: String,
+    pub name: String,
+    pub content: String,
+    pub updated_at: i64,
+}
