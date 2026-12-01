@@ -32,6 +32,7 @@ chrono.workspace = true
 
 # 安全工具
 rand.workspace = true
+sha2.workspace = true
 
 # 结构化日志与观测
 tracing.workspace = true

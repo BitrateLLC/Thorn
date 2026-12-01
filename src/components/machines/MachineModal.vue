@@ -1,8 +1,8 @@
 ﻿<script setup lang="ts">
 import { ref, watch } from 'vue'
-import ModalShell from '../layout/ModalShell.vue'
 import type { MachineView } from '../../shared/api/models'
 import { randomSecret } from '../../shared/utils/format'
+import ModalShell from '../layout/ModalShell.vue'
 
 const REGION_PRESETS = ['HK', 'JP', 'SG', 'US', 'TW', 'KR', 'DE', 'GB', 'FR', 'NL', 'CA', 'AU', 'CN', 'IN', 'RU', 'BR']
 const GIB = 1024 * 1024 * 1024
@@ -38,6 +38,10 @@ const expiresDate = ref('')
 const remark = ref('')
 const error = ref('')
 
+// Track whether user actually modified quota or expiry so remark-only edits preserve exact bytes & timestamps.
+const limitDirty = ref(false)
+const expiresDirty = ref(false)
+
 function unixToDateInput(ts: number | null | undefined): string {
     if (!ts) return ''
     const d = new Date(ts * 1000)
@@ -61,19 +65,25 @@ function dateInputToUnix(dateStr: string): number | null {
     return sec > 0 ? sec : null
 }
 
+function formatGiBDisplay(bytes: number): string {
+    const gib = bytes / GIB
+    // Preserve up to 6 decimals without trailing zeros so sub-GiB quotas (e.g. 1 MiB) never round to 0.
+    return Number(gib.toFixed(6)).toString()
+}
+
 watch(
     () => [props.open, props.editing] as const,
     ([isOpen, item]) => {
         if (!isOpen) return
         error.value = ''
+        limitDirty.value = false
+        expiresDirty.value = false
         if (item) {
             machineId.value = item.machine_id
             name.value = item.name
-            token.value = item.token
+            token.value = ''
             region.value = item.region ?? ''
-            trafficLimitGb.value = item.traffic_limit_bytes
-                ? String(Number((item.traffic_limit_bytes / GIB).toFixed(2)))
-                : ''
+            trafficLimitGb.value = item.traffic_limit_bytes ? formatGiBDisplay(item.traffic_limit_bytes) : ''
             expiresDate.value = unixToDateInput(item.expires_at)
             remark.value = item.remark
         } else {
@@ -94,6 +104,7 @@ function regenerateToken() {
 }
 
 function submit() {
+    error.value = ''
     if (!machineId.value.trim()) {
         error.value = '请输入 Machine ID（例如 hk-01）'
         return
@@ -103,21 +114,24 @@ function submit() {
         return
     }
 
-    let limitBytes: number | null = null
-    const rawLimit = String(trafficLimitGb.value ?? '').trim()
-    if (rawLimit !== '') {
-        const gb = Number(rawLimit)
-        if (!Number.isFinite(gb) || gb < 0) {
-            error.value = '流量上限必须为非负数字（GB）'
-            return
-        }
-        if (gb > 0) {
-            const bytes = Math.round(gb * GIB)
-            if (!Number.isSafeInteger(bytes) || bytes > Number.MAX_SAFE_INTEGER) {
-                error.value = '流量上限超出允许范围'
+    let limitBytes: number | null = props.editing?.traffic_limit_bytes ?? null
+    if (!props.editing || limitDirty.value) {
+        limitBytes = null
+        const rawLimit = String(trafficLimitGb.value ?? '').trim()
+        if (rawLimit !== '') {
+            const gb = Number(rawLimit)
+            if (!Number.isFinite(gb) || gb < 0) {
+                error.value = '流量上限必须为非负数字（GiB）'
                 return
             }
-            limitBytes = bytes
+            if (gb > 0) {
+                const bytes = Math.round(gb * GIB)
+                if (!Number.isSafeInteger(bytes) || bytes > Number.MAX_SAFE_INTEGER) {
+                    error.value = '流量上限超出允许范围'
+                    return
+                }
+                limitBytes = bytes
+            }
         }
     }
 
@@ -127,17 +141,21 @@ function submit() {
         return
     }
 
-    const rawExpires = expiresDate.value.trim()
-    const expiresUnix = dateInputToUnix(rawExpires)
-    if (rawExpires !== '' && expiresUnix === null) {
-        error.value = '请输入有效的到期日期（1970 年及之后）'
-        return
+    let expiresUnix: number | null = props.editing?.expires_at ?? null
+    if (!props.editing || expiresDirty.value) {
+        const rawExpires = expiresDate.value.trim()
+        expiresUnix = dateInputToUnix(rawExpires)
+        if (rawExpires !== '' && expiresUnix === null) {
+            error.value = '请输入有效的到期日期（1970 年及之后）'
+            return
+        }
     }
 
     emit('save', {
         machine_id: machineId.value.trim(),
         name: name.value.trim(),
-        token: token.value.trim() || undefined,
+        // Never submit token on profile edit — token rotation is isolated to the dedicated rotate-token action.
+        token: props.editing ? undefined : token.value.trim() || undefined,
         remark: remark.value.trim(),
         region: regionVal,
         traffic_limit_bytes: limitBytes,
@@ -187,7 +205,7 @@ function submit() {
                     required />
             </div>
 
-            <div>
+            <div v-if="!editing">
                 <label class="field-label" for="machine-token">认证 Token</label>
                 <div class="flex gap-1.5">
                     <input
@@ -203,6 +221,9 @@ function submit() {
                         重新生成
                     </button>
                 </div>
+            </div>
+            <div v-else class="rounded-lg bg-base-200/50 px-3 py-2 text-[11.5px] text-base-content/65">
+                认证 Token 已与普通资料解耦；如需更换凭据，请在「接入配置」中点击「轮换 Token」（轮换后旧连接将立即下线）。
             </div>
 
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -222,7 +243,7 @@ function submit() {
                 </div>
 
                 <div>
-                    <label class="field-label" for="machine-traffic-limit">月流量上限 (GB)</label>
+                    <label class="field-label" for="machine-traffic-limit">累计流量上限 (GiB)</label>
                     <input
                         id="machine-traffic-limit"
                         v-model="trafficLimitGb"
@@ -230,12 +251,20 @@ function submit() {
                         min="0"
                         step="any"
                         class="input input-sm num w-full"
-                        placeholder="留空不限" />
+                        placeholder="留空不限"
+                        @input="limitDirty = true"
+                        @change="limitDirty = true" />
                 </div>
 
                 <div>
                     <label class="field-label" for="machine-expires">到期日期</label>
-                    <input id="machine-expires" v-model="expiresDate" type="date" class="input input-sm num w-full" />
+                    <input
+                        id="machine-expires"
+                        v-model="expiresDate"
+                        type="date"
+                        class="input input-sm num w-full"
+                        @input="expiresDirty = true"
+                        @change="expiresDirty = true" />
                 </div>
             </div>
 

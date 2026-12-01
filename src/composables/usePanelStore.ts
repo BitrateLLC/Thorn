@@ -10,6 +10,7 @@ import type {
 import { machineApi } from '../shared/api/modules/machines'
 import { nodeApi } from '../shared/api/modules/nodes'
 import { systemApi } from '../shared/api/modules/system'
+import { useAuth } from './useAuth'
 import { useToast } from './useToast'
 
 /**
@@ -32,8 +33,16 @@ const traffic = ref<
 const trafficHistory = new Map<string, { at: number; up: number; down: number }[]>()
 const nicRateHistory = new Map<string, { seenAt: number | null; up: number; down: number }[]>()
 
+/** 退出登录或切换账号时清空模块级速率缓存，避免残留上一个账号的流量状态 */
+export function resetPanelTrafficCache() {
+    traffic.value = {}
+    trafficHistory.clear()
+    nicRateHistory.clear()
+}
+
 export function usePanelStore() {
     const { pushToast } = useToast()
+    const { hasPermission } = useAuth()
 
     const overview = ref<OverviewResponse | null>(null)
     const machines = ref<MachineView[]>([])
@@ -145,36 +154,77 @@ export function usePanelStore() {
     const selectedMachine = computed(() => machines.value.find((m) => m.machine_id === selectedMachineId.value) ?? null)
 
     let pollTimer: number | null = null
+    let refreshSeq = 0
+    let manualRefreshSeq = 0
+    let silentInflight = false
 
     async function refreshAll(silent = false) {
-        if (!silent) refreshing.value = true
+        if (silent && (silentInflight || refreshing.value)) return
+        const seq = ++refreshSeq
+        if (silent) {
+            silentInflight = true
+        } else {
+            manualRefreshSeq = seq
+            refreshing.value = true
+        }
+
+        const mid = selectedMachineId.value ?? undefined
         try {
-            const mid = selectedMachineId.value ?? undefined
-            const [ov, ms, ns, ls] = await Promise.all([
-                systemApi.getOverview(),
-                machineApi.list(),
-                nodeApi.list(mid),
-                systemApi.listLogs(mid, 60),
+            const canMachines = hasPermission('machines:read')
+            const canNodes = hasPermission('nodes:read')
+            const canLogs = hasPermission('logs:read')
+            const [ovRes, msRes, nsRes, lsRes] = await Promise.allSettled([
+                canMachines || canLogs ? systemApi.getOverview() : Promise.resolve(null),
+                canMachines ? machineApi.list() : Promise.resolve([] as MachineView[]),
+                canNodes ? nodeApi.list(mid) : Promise.resolve([] as NodeView[]),
+                canLogs ? systemApi.listLogs(mid, 60) : Promise.resolve([] as SyncLogView[]),
             ])
-            overview.value = ov
-            machines.value = ms
-            trackTraffic(ms)
-            nodes.value = ns
-            logs.value = ls
-            if (selectedMachineId.value && !ms.some((m) => m.machine_id === selectedMachineId.value)) {
-                selectedMachineId.value = null
+
+            // Discard stale out-of-order response if user switched machines or triggered a newer refresh.
+            if (seq !== refreshSeq || (selectedMachineId.value ?? undefined) !== mid) {
+                return
+            }
+
+            const failed: string[] = []
+            if (ovRes.status === 'fulfilled') overview.value = ovRes.value
+            else failed.push(`概览(${ovRes.reason instanceof Error ? ovRes.reason.message : String(ovRes.reason)})`)
+
+            if (msRes.status === 'fulfilled') {
+                machines.value = msRes.value
+                trackTraffic(msRes.value)
+                if (selectedMachineId.value && !msRes.value.some((m) => m.machine_id === selectedMachineId.value)) {
+                    selectedMachineId.value = null
+                }
+            } else {
+                failed.push(`机器(${msRes.reason instanceof Error ? msRes.reason.message : String(msRes.reason)})`)
+            }
+
+            if (nsRes.status === 'fulfilled') nodes.value = nsRes.value
+            else failed.push(`节点(${nsRes.reason instanceof Error ? nsRes.reason.message : String(nsRes.reason)})`)
+
+            if (lsRes.status === 'fulfilled') logs.value = lsRes.value
+            else failed.push(`日志(${lsRes.reason instanceof Error ? lsRes.reason.message : String(lsRes.reason)})`)
+
+            if (failed.length > 0 && !silent) {
+                pushToast('error', `部分数据拉取失败: ${failed.join('；')}`)
             }
         } catch (err) {
             if (!silent) {
                 pushToast('error', `拉取数据失败: ${err instanceof Error ? err.message : String(err)}`)
             }
         } finally {
-            if (!silent) refreshing.value = false
+            if (silent) silentInflight = false
+            else if (seq === manualRefreshSeq) refreshing.value = false
         }
     }
 
     function selectMachine(machineId: string | null) {
-        selectedMachineId.value = machineId
+        if (selectedMachineId.value !== machineId) {
+            selectedMachineId.value = machineId
+            // Clear stale rows immediately so users cannot act on the previous machine's nodes while loading.
+            nodes.value = []
+            logs.value = []
+        }
         void refreshAll()
     }
 

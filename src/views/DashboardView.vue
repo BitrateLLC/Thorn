@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import ModuleHeader from '../components/layout/ModuleHeader.vue'
 import AgentConnectModal from '../components/machines/AgentConnectModal.vue'
 import MachineDetailModal from '../components/machines/MachineDetailModal.vue'
 import MachineModal from '../components/machines/MachineModal.vue'
 import DesiredStateModal from '../components/nodes/DesiredStateModal.vue'
 import NodeEditorModal from '../components/nodes/NodeEditorModal.vue'
+import { useAuth } from '../composables/useAuth'
 import { usePanelStore } from '../composables/usePanelStore'
-import { useRoute } from '../composables/useRoute'
 import { useToast } from '../composables/useToast'
 import { findModule } from '../shared/constants/modules'
 import LogsPage from './nodes/LogsPage.vue'
@@ -16,12 +17,20 @@ import NodesPage from './nodes/NodesPage.vue'
 import type { CreateNodeReq, MachineView, NodeView, SyncLogView, UpdateNodeReq } from '../shared/api/models'
 
 const store = usePanelStore()
+const { hasPermission } = useAuth()
 const { pushToast } = useToast()
 
-// 子页面由 hash 路由决定：机器管理 / 节点管理 / 下发日志
-const { state, navigate } = useRoute()
-const children = findModule('nodes')?.children ?? []
-const childId = computed(() => state.value.child)
+// 子页面由 vue-router 决定：机器管理 / 节点管理 / 下发日志
+const route = useRoute()
+const router = useRouter()
+const children = computed(() =>
+    (findModule('nodes')?.children ?? []).filter((c) => !c.permission || hasPermission(c.permission)),
+)
+const childId = computed(() => route.meta.child || 'machines')
+
+function navigateChild(path: string) {
+    void router.push(path)
+}
 
 const machineModalOpen = ref(false)
 const editingMachine = ref<MachineView | null>(null)
@@ -40,6 +49,8 @@ const loadingDesired = ref(false)
 const detailOpen = ref(false)
 const detailMachineId = ref<string | null>(null)
 const detailLogs = ref<SyncLogView[]>([])
+let detailReqSeq = 0
+let desiredReqSeq = 0
 
 const connectMachine = computed(() => store.machines.value.find((m) => m.machine_id === connectMachineId.value) ?? null)
 
@@ -62,11 +73,14 @@ function openEditMachine(m: MachineView) {
 }
 
 async function openMachineDetail(m: MachineView) {
+    const seq = ++detailReqSeq
     store.selectMachine(m.machine_id)
     detailMachineId.value = m.machine_id
     detailOpen.value = true
     detailLogs.value = []
-    detailLogs.value = await store.fetchMachineLogs(m.machine_id, 40)
+    const fetched = await store.fetchMachineLogs(m.machine_id, 40)
+    if (seq !== detailReqSeq || !detailOpen.value || detailMachineId.value !== m.machine_id) return
+    detailLogs.value = fetched
 }
 
 function editFromDetail(m: MachineView) {
@@ -109,10 +123,12 @@ async function handleSaveMachine(payload: {
 }
 
 async function openDesiredPreview(m: MachineView) {
+    const seq = ++desiredReqSeq
     desiredModalOpen.value = true
     loadingDesired.value = true
     desiredPayload.value = null
     const data = await store.fetchDesiredState(m.machine_id)
+    if (seq !== desiredReqSeq || !desiredModalOpen.value) return
     loadingDesired.value = false
     if (data) {
         desiredPayload.value = data
@@ -210,7 +226,7 @@ async function handleUpdateNode(id: number, payload: UpdateNodeReq) {
                             ? 'bg-base-content/[0.08] text-base-content'
                             : 'text-base-content/60 hover:text-base-content'
                     "
-                    @click="navigate('nodes', c.id)">
+                    @click="navigateChild(c.path)">
                     {{ c.label }}
                 </button>
             </div>

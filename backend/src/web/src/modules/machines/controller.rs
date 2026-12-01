@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::modules::iam::extractor::AuthPrincipal;
 use crate::modules::machines::contracts::{
     CreateMachineReq, DispatchResult, MachineView, UpdateMachineReq, UpdateRoutingReq,
 };
@@ -34,30 +35,92 @@ pub fn routes() -> Router<AppState> {
         )
 }
 
-async fn list(State(state): State<AppState>) -> AppResult<Json<Vec<MachineView>>> {
-    Ok(Json(features::list_machines(&state).await?))
+fn normalized_opt_region(raw: Option<&str>) -> Option<String> {
+    raw.map(|r| r.trim().to_ascii_uppercase())
+        .filter(|r| !r.is_empty())
+}
+
+fn existing_machine_region(state: &AppState, machine_id: &str) -> AppResult<Option<String>> {
+    Ok(state.machines.get(machine_id)?.and_then(|m| m.region))
+}
+
+async fn list(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<Json<Vec<MachineView>>> {
+    principal.require_scoped_admin("machines:read", "machines")?;
+    let all = features::list_machines(&state).await?;
+    let filtered = all
+        .into_iter()
+        .filter(|m| {
+            principal
+                .require_admin_with_ctx(
+                    "machines:read",
+                    "machines",
+                    m.region.as_deref(),
+                    Some(&m.machine_id),
+                )
+                .is_ok()
+        })
+        .collect();
+    Ok(Json(filtered))
 }
 
 async fn get_one(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Path(machine_id): Path<String>,
 ) -> AppResult<Json<MachineView>> {
+    let region = existing_machine_region(&state, &machine_id)?;
+    principal.require_admin_with_ctx(
+        "machines:read",
+        "machines",
+        region.as_deref(),
+        Some(&machine_id),
+    )?;
     Ok(Json(features::get_machine(&state, &machine_id).await?))
 }
 
 async fn create(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Json(req): Json<CreateMachineReq>,
 ) -> AppResult<(StatusCode, Json<MachineView>)> {
+    let target_region = normalized_opt_region(req.region.as_deref());
+    principal.require_admin_with_ctx(
+        "machines:write",
+        "machines",
+        target_region.as_deref(),
+        Some(req.machine_id.trim()),
+    )?;
     let created = features::create_machine(&state, req).await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
 async fn update(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Path(machine_id): Path<String>,
     Json(req): Json<UpdateMachineReq>,
 ) -> AppResult<Json<MachineView>> {
+    let existing_region = existing_machine_region(&state, &machine_id)?;
+    // Enforce PBAC on the machine's CURRENT region first (prevents bypassing Deny by changing region in body)
+    principal.require_admin_with_ctx(
+        "machines:write",
+        "machines",
+        existing_region.as_deref(),
+        Some(&machine_id),
+    )?;
+    // Also enforce PBAC on the TARGET region when it differs
+    let target_region = normalized_opt_region(req.region.as_deref());
+    if target_region != existing_region {
+        principal.require_admin_with_ctx(
+            "machines:write",
+            "machines",
+            target_region.as_deref(),
+            Some(&machine_id),
+        )?;
+    }
     Ok(Json(
         features::update_machine(&state, &machine_id, req).await?,
     ))
@@ -65,16 +128,32 @@ async fn update(
 
 async fn rotate_token(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Path(machine_id): Path<String>,
 ) -> AppResult<Json<MachineView>> {
+    let region = existing_machine_region(&state, &machine_id)?;
+    principal.require_admin_with_ctx(
+        "machines:write",
+        "machines",
+        region.as_deref(),
+        Some(&machine_id),
+    )?;
     Ok(Json(features::rotate_token(&state, &machine_id).await?))
 }
 
 async fn update_routing(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Path(machine_id): Path<String>,
     Json(req): Json<UpdateRoutingReq>,
 ) -> AppResult<Json<DispatchResult>> {
+    let region = existing_machine_region(&state, &machine_id)?;
+    principal.require_admin_with_ctx(
+        "machines:write",
+        "machines",
+        region.as_deref(),
+        Some(&machine_id),
+    )?;
     Ok(Json(
         features::update_routing(&state, &machine_id, req).await?,
     ))
@@ -82,16 +161,32 @@ async fn update_routing(
 
 async fn remove(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Path(machine_id): Path<String>,
 ) -> AppResult<Json<Value>> {
-    features::delete_machine(&state, &machine_id)?;
+    let region = existing_machine_region(&state, &machine_id)?;
+    principal.require_admin_with_ctx(
+        "machines:write",
+        "machines",
+        region.as_deref(),
+        Some(&machine_id),
+    )?;
+    features::delete_machine(&state, &machine_id).await?;
     Ok(Json(json!({ "deleted": true, "machine_id": machine_id })))
 }
 
 async fn sync(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Path(machine_id): Path<String>,
 ) -> AppResult<Json<DispatchResult>> {
+    let region = existing_machine_region(&state, &machine_id)?;
+    principal.require_admin_with_ctx(
+        "machines:sync",
+        "machines",
+        region.as_deref(),
+        Some(&machine_id),
+    )?;
     Ok(Json(
         features::dispatch_sync_nodes(&state, &machine_id, "manual sync").await?,
     ))
@@ -99,8 +194,16 @@ async fn sync(
 
 async fn force_report(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Path(machine_id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    let region = existing_machine_region(&state, &machine_id)?;
+    principal.require_admin_with_ctx(
+        "machines:sync",
+        "machines",
+        region.as_deref(),
+        Some(&machine_id),
+    )?;
     let pushed = features::force_report(&state, &machine_id).await?;
     Ok(Json(json!({
         "machine_id": machine_id,
@@ -110,8 +213,16 @@ async fn force_report(
 
 async fn desired_state(
     State(state): State<AppState>,
+    principal: AuthPrincipal,
     Path(machine_id): Path<String>,
 ) -> AppResult<Json<PanelMessage>> {
+    let region = existing_machine_region(&state, &machine_id)?;
+    principal.require_admin_with_ctx(
+        "machines:read",
+        "machines",
+        region.as_deref(),
+        Some(&machine_id),
+    )?;
     let (revision, routing, nodes) = features::build_desired_state(&state, &machine_id)?;
     Ok(Json(PanelMessage::SyncNodes {
         revision,

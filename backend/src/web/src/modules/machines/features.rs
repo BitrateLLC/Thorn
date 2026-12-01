@@ -93,24 +93,19 @@ pub async fn update_machine(
     machine_id: &str,
     req: UpdateMachineReq,
 ) -> AppResult<MachineView> {
-    let existing = state.machines.require(machine_id)?;
+    let _ = state.machines.require(machine_id)?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::bad_request("machine name must not be empty"));
     }
-    let token = req
-        .token
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or(existing.token);
     let region = validate_region(req.region)?;
     let traffic_limit_bytes = validate_traffic_limit(req.traffic_limit_bytes)?;
     let expires_at = req.expires_at.filter(|&v| v > 0);
+    // Token changes are strictly isolated to `rotate_token` so stale edit forms can never revert a rotation.
     let machine = state.machines.update(
         machine_id,
         &name,
         req.remark.trim(),
-        &token,
         region.as_deref(),
         traffic_limit_bytes,
         expires_at,
@@ -125,11 +120,16 @@ pub async fn rotate_token(state: &AppState, machine_id: &str) -> AppResult<Machi
     let _ = state.machines.require(machine_id)?;
     let new_token = generate_machine_token();
     let machine = state.machines.update_token(machine_id, &new_token)?;
+    let disconnected = state.hub.disconnect(machine_id).await;
     state.logs.append(
         machine_id,
         "token_rotated",
         None,
-        "machine auth token rotated",
+        if disconnected {
+            "machine auth token rotated; active agent session revoked"
+        } else {
+            "machine auth token rotated"
+        },
     );
     let nodes = state.nodes.list(Some(machine_id))?;
     let online = state.hub.online_machines().await;
@@ -155,8 +155,10 @@ pub async fn update_routing(
     dispatch_sync_nodes(state, machine_id, "routing updated").await
 }
 
-pub fn delete_machine(state: &AppState, machine_id: &str) -> AppResult<()> {
-    state.machines.delete(machine_id)
+pub async fn delete_machine(state: &AppState, machine_id: &str) -> AppResult<()> {
+    state.machines.delete(machine_id)?;
+    let _ = state.hub.disconnect(machine_id).await;
+    Ok(())
 }
 
 pub fn build_desired_state(
@@ -164,10 +166,15 @@ pub fn build_desired_state(
     machine_id: &str,
 ) -> AppResult<(u64, Option<Value>, Vec<Value>)> {
     let machine = state.machines.require(machine_id)?;
-    let routing = machine
-        .routing_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    // Always emit an explicit empty rule object when routing is cleared so Rose Agent
+    // replaces any previously applied routing rules instead of retaining stale ones.
+    let routing = Some(
+        machine
+            .routing_json
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .unwrap_or_else(|| serde_json::json!({ "rules": [] })),
+    );
     let rows = state.nodes.list(Some(machine_id))?;
     let mut specs = Vec::new();
     for row in rows {
@@ -333,8 +340,12 @@ fn to_view(m: MachineEntity, nodes: &[&NodeEntity], online_set: &HashSet<String>
     } else {
         0
     };
-    let total_up = nodes.iter().map(|n| n.total_up).sum();
-    let total_down = nodes.iter().map(|n| n.total_down).sum();
+    let total_up = m
+        .archived_up
+        .saturating_add(nodes.iter().map(|n| n.total_up).sum::<u64>());
+    let total_down = m
+        .archived_down
+        .saturating_add(nodes.iter().map(|n| n.total_down).sum::<u64>());
 
     let routing = m
         .routing_json
@@ -344,15 +355,15 @@ fn to_view(m: MachineEntity, nodes: &[&NodeEntity], online_set: &HashSet<String>
     let supported_transports =
         serde_json::from_str(&m.supported_transports_json).unwrap_or_default();
 
+    // Prefer fresh byte-granularity telemetry when present so KiB compat fields never show stale values.
     let mem_total_kb = m
-        .mem_total_kb
-        .or_else(|| m.mem_total_bytes.map(|b| b / 1024));
-    let mem_avail_kb = m.mem_avail_kb.or_else(|| {
-        match (m.mem_total_bytes, m.mem_used_bytes) {
-            (Some(t), Some(u)) => Some(t.saturating_sub(u) / 1024),
-            _ => None,
-        }
-    });
+        .mem_total_bytes
+        .map(|b| b / 1024)
+        .or(m.mem_total_kb);
+    let mem_avail_kb = match (m.mem_total_bytes, m.mem_used_bytes) {
+        (Some(t), Some(u)) => Some(t.saturating_sub(u) / 1024),
+        _ => m.mem_avail_kb,
+    };
     let disk_total_kb = m.disk_total_bytes.map(|b| b / 1024);
     let disk_used_kb = m.disk_used_bytes.map(|b| b / 1024);
 

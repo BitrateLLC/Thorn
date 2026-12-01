@@ -50,6 +50,8 @@ pub fn authenticate_agent(
 pub async fn handle_agent_message(
     state: &AppState,
     machine_id: &str,
+    session_id: u64,
+    session_boot_id: &mut Option<String>,
     remote_addr: &str,
     raw_text: &str,
 ) {
@@ -64,6 +66,7 @@ pub async fn handle_agent_message(
     match parsed {
         AgentMessage::Hello {
             machine_id: hello_mid,
+            boot_id,
             version,
             current_revision,
             os,
@@ -72,6 +75,9 @@ pub async fn handle_agent_message(
             protocols,
             transports,
         } => {
+            if let Some(b) = boot_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                *session_boot_id = Some(b.to_owned());
+            }
             if !hello_mid.is_empty() && hello_mid != machine_id {
                 tracing::warn!(
                     header_machine_id = %machine_id,
@@ -120,31 +126,48 @@ pub async fn handle_agent_message(
         }
         AgentMessage::ReportMetrics {
             batch_id,
+            boot_id,
             timestamp: _,
             current_revision,
             system,
             nodes,
         } => {
             let node_count = nodes.len();
-            if let Err(err) =
-                state
-                    .machines
-                    .record_metrics_batch(machine_id, current_revision, &system, &nodes)
-            {
-                tracing::error!(machine_id = %machine_id, error = %err, "failed to persist metrics report");
-                return;
+            let dedup_boot = boot_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .or_else(|| session_boot_id.as_deref())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| format!("session-{session_id}"));
+            match state.machines.record_metrics_batch(
+                machine_id,
+                &dedup_boot,
+                batch_id,
+                current_revision,
+                &system,
+                &nodes,
+            ) {
+                Ok(applied) => {
+                    let _ = state
+                        .hub
+                        .send_to_session(machine_id, session_id, PanelMessage::Ack { batch_id })
+                        .await;
+                    tracing::debug!(
+                        machine_id = %machine_id,
+                        session_id,
+                        batch_id = batch_id,
+                        boot_id = %dedup_boot,
+                        duplicate = !applied,
+                        revision = current_revision,
+                        nodes = node_count,
+                        "metrics persisted and ACK sent"
+                    );
+                }
+                Err(err) => {
+                    tracing::error!(machine_id = %machine_id, error = %err, "failed to persist metrics report");
+                }
             }
-            let _ = state
-                .hub
-                .send(machine_id, PanelMessage::Ack { batch_id })
-                .await;
-            tracing::debug!(
-                machine_id = %machine_id,
-                batch_id = batch_id,
-                revision = current_revision,
-                nodes = node_count,
-                "metrics persisted and ACK sent"
-            );
         }
     }
 }

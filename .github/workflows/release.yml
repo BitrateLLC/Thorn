@@ -7,13 +7,17 @@ on:
     workflow_dispatch:
         inputs:
             version:
-                description: 'Version label for packaged archives (defaults to short commit SHA)'
+                description: 'Version label for packaged dry-run archives (alphanumeric, ., _, -)'
                 required: false
                 type: string
 
+# Least-privilege default; write scopes are granted strictly to the publishing jobs.
 permissions:
-    contents: write
-    packages: write
+    contents: read
+
+concurrency:
+    group: release-${{ github.ref }}
+    cancel-in-progress: false
 
 env:
     CARGO_TERM_COLOR: always
@@ -25,18 +29,59 @@ jobs:
         runs-on: ubuntu-24.04
         outputs:
             version: ${{ steps.resolve.outputs.version }}
+            is_release_tag: ${{ steps.resolve.outputs.is_release_tag }}
+            is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
+            is_latest_stable: ${{ steps.resolve.outputs.is_latest_stable }}
         steps:
+            - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
+                  fetch-tags: true
+
             - id: resolve
               shell: bash
+              env:
+                  INPUT_VERSION: ${{ inputs.version }}
+                  GITHUB_REF_FULL: ${{ github.ref }}
               run: |
-                  if [[ "${{ github.ref }}" == refs/tags/* ]]; then
+                  set -euo pipefail
+                  IS_RELEASE_TAG="false"
+                  IS_PRERELEASE="false"
+                  IS_LATEST_STABLE="false"
+
+                  if [[ "${GITHUB_REF_FULL}" == refs/tags/* ]]; then
                     VERSION="${GITHUB_REF_NAME}"
-                  elif [[ -n "${{ inputs.version }}" ]]; then
-                    VERSION="${{ inputs.version }}"
+                    # Strict SemVer tag validation: vMAJOR.MINOR.PATCH[-prerelease]
+                    if [[ ! "${VERSION}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-[0-9A-Za-z.-]+)?$ ]]; then
+                      echo "::error::Invalid SemVer tag '${VERSION}' (expected vX.Y.Z or vX.Y.Z-prerelease)"
+                      exit 1
+                    fi
+                    IS_RELEASE_TAG="true"
+                    if [[ "${VERSION}" == *-* ]]; then
+                      IS_PRERELEASE="true"
+                    else
+                      # Only move `latest` when this stable tag is >= the highest existing stable SemVer tag.
+                      HIGHEST="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+                      if [[ -z "${HIGHEST}" || "${VERSION}" == "${HIGHEST}" ]]; then
+                        IS_LATEST_STABLE="true"
+                      fi
+                    fi
+                  elif [[ -n "${INPUT_VERSION}" ]]; then
+                    if [[ ! "${INPUT_VERSION}" =~ ^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$ ]]; then
+                      echo "::error::Invalid manual version input '${INPUT_VERSION}' (allowed: [0-9A-Za-z._-], no slashes)"
+                      exit 1
+                    fi
+                    VERSION="${INPUT_VERSION}"
                   else
                     VERSION="dev-${GITHUB_SHA::7}"
                   fi
-                  echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+                  {
+                    echo "version=${VERSION}"
+                    echo "is_release_tag=${IS_RELEASE_TAG}"
+                    echo "is_prerelease=${IS_PRERELEASE}"
+                    echo "is_latest_stable=${IS_LATEST_STABLE}"
+                  } >> "$GITHUB_OUTPUT"
 
     frontend:
         name: Build Frontend Dist
@@ -59,9 +104,10 @@ jobs:
 
             - name: Package frontend dist archive
               shell: bash
+              env:
+                  VERSION: ${{ needs.meta.outputs.version }}
               run: |
                   set -euo pipefail
-                  VERSION="${{ needs.meta.outputs.version }}"
                   PKG="thorn-frontend-${VERSION}"
                   mkdir -p "stage/${PKG}" release-assets
                   cp -r dist "stage/${PKG}/dist"
@@ -119,10 +165,10 @@ jobs:
                       release-test-${{ runner.os }}-
 
             - name: Test standalone workspace
-              run: cargo test --manifest-path backend/Cargo.toml --workspace
+              run: cargo test --locked --manifest-path backend/Cargo.toml --workspace
 
             - name: Test thorn-web with embedded frontend
-              run: cargo test --manifest-path backend/Cargo.toml -p thorn-web --features embed-frontend
+              run: cargo test --locked --manifest-path backend/Cargo.toml -p thorn-web --features embed-frontend
 
     build-binaries:
         name: Build Binaries (${{ matrix.arch }})
@@ -174,12 +220,12 @@ jobs:
 
             - name: Build & package full binary with embedded frontend (${{ matrix.target }})
               env:
+                  VERSION: ${{ needs.meta.outputs.version }}
                   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
               shell: bash
               run: |
                   set -euo pipefail
-                  VERSION="${{ needs.meta.outputs.version }}"
-                  cargo build --manifest-path backend/Cargo.toml --release -p thorn-web --features embed-frontend --target ${{ matrix.target }}
+                  cargo build --locked --manifest-path backend/Cargo.toml --release -p thorn-web --features embed-frontend --target ${{ matrix.target }}
                   BIN="backend/target/${{ matrix.target }}/release/thorn-panel"
                   INFO="$(file "$BIN")"
                   echo "$INFO"
@@ -199,12 +245,12 @@ jobs:
 
             - name: Build & package standalone backend binary without embedded frontend (${{ matrix.target }})
               env:
+                  VERSION: ${{ needs.meta.outputs.version }}
                   CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
               shell: bash
               run: |
                   set -euo pipefail
-                  VERSION="${{ needs.meta.outputs.version }}"
-                  cargo build --manifest-path backend/Cargo.toml --release -p thorn-web --target ${{ matrix.target }}
+                  cargo build --locked --manifest-path backend/Cargo.toml --release -p thorn-web --target ${{ matrix.target }}
                   BIN="backend/target/${{ matrix.target }}/release/thorn-panel"
                   INFO="$(file "$BIN")"
                   echo "$INFO"
@@ -238,6 +284,9 @@ jobs:
         name: Build & Push Docker Image (amd64 + arm64)
         needs: [meta, build-binaries]
         runs-on: ubuntu-24.04
+        permissions:
+            contents: read
+            packages: write
         steps:
             - uses: actions/checkout@v4
 
@@ -263,8 +312,37 @@ jobs:
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v3
 
+            - name: Smoke test runtime-prebuilt image (amd64)
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  file: ./Dockerfile
+                  target: runtime-prebuilt
+                  platforms: linux/amd64
+                  load: true
+                  tags: thorn-smoke:local
+
+            - name: Verify health endpoint and embedded SPA inside runtime-prebuilt container
+              shell: bash
+              run: |
+                  set -euo pipefail
+                  CID="$(docker run -d -p 18080:8080 thorn-smoke:local)"
+                  trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+                  for _ in $(seq 1 20); do
+                    HEALTH="$(curl -fsS http://127.0.0.1:18080/api/v1/health || true)"
+                    if [[ "$HEALTH" == *'"status":"ok"'* ]]; then
+                      INDEX="$(curl -fsS http://127.0.0.1:18080/)"
+                      grep -qi '<!doctype html>' <<< "$INDEX"
+                      exit 0
+                    fi
+                    sleep 0.5
+                  done
+                  docker logs "$CID" || true
+                  echo "::error::runtime-prebuilt smoke test failed"
+                  exit 1
+
             - name: Log in to GitHub Container Registry (GHCR)
-              if: startsWith(github.ref, 'refs/tags/v')
+              if: needs.meta.outputs.is_release_tag == 'true'
               uses: docker/login-action@v3
               with:
                   registry: ghcr.io
@@ -278,8 +356,8 @@ jobs:
                   images: ghcr.io/${{ github.repository }}
                   tags: |
                       type=semver,pattern={{version}}
-                      type=semver,pattern={{major}}.{{minor}}
-                      type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-') }}
+                      type=semver,pattern={{major}}.{{minor}},enable=${{ needs.meta.outputs.is_prerelease != 'true' }}
+                      type=raw,value=latest,enable=${{ needs.meta.outputs.is_latest_stable == 'true' }}
 
             - name: Build and push multi-arch Docker image (port 8080)
               uses: docker/build-push-action@v6
@@ -288,15 +366,17 @@ jobs:
                   file: ./Dockerfile
                   target: runtime-prebuilt
                   platforms: linux/amd64,linux/arm64
-                  push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+                  push: ${{ needs.meta.outputs.is_release_tag == 'true' }}
                   tags: ${{ steps.docker_meta.outputs.tags }}
                   labels: ${{ steps.docker_meta.outputs.labels }}
 
     release:
         name: Publish GitHub Release
-        needs: [frontend, build-binaries, docker]
-        if: startsWith(github.ref, 'refs/tags/v')
+        needs: [meta, frontend, build-binaries, docker]
+        if: needs.meta.outputs.is_release_tag == 'true'
         runs-on: ubuntu-24.04
+        permissions:
+            contents: write
         steps:
             - name: Download all release archives
               uses: actions/download-artifact@v4
@@ -315,6 +395,7 @@ jobs:
             - name: Create GitHub Release
               uses: softprops/action-gh-release@v2
               with:
+                  prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
                   generate_release_notes: true
                   files: |
                       release-assets/*.tar.gz

@@ -41,6 +41,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0004_machine_telemetry_and_metadata",
         sql: include_str!("../../../migrations/0004_machine_telemetry_and_metadata.sql"),
     },
+    Migration {
+        version: 5,
+        name: "0005_pbac_users_and_groups",
+        sql: include_str!("../../../migrations/0005_pbac_users_and_groups.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "0006_accounting_and_dedup",
+        sql: include_str!("../../../migrations/0006_accounting_and_dedup.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {

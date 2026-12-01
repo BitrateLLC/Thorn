@@ -30,8 +30,32 @@ pub fn get_migrations(state: &AppState) -> AppResult<Value> {
 }
 
 pub async fn get_overview(state: &AppState) -> AppResult<OverviewResponse> {
-    let machines = state.machines.list()?;
-    let nodes = state.nodes.list(None)?;
+    get_overview_filtered(state, |_| true).await
+}
+
+pub async fn get_overview_filtered<F>(
+    state: &AppState,
+    mut allow_machine: F,
+) -> AppResult<OverviewResponse>
+where
+    F: FnMut(&thorn_data::entities::MachineEntity) -> bool,
+{
+    let machines: Vec<_> = state
+        .machines
+        .list()?
+        .into_iter()
+        .filter(|m| allow_machine(m))
+        .collect();
+    let allowed_ids: std::collections::HashSet<&str> = machines
+        .iter()
+        .map(|m| m.machine_id.as_str())
+        .collect();
+    let nodes: Vec<_> = state
+        .nodes
+        .list(None)?
+        .into_iter()
+        .filter(|n| allowed_ids.contains(n.machine_id.as_str()))
+        .collect();
     let online = state.hub.online_machines().await;
     let migrations = state.logs.applied_migrations()?;
     let sqlite_version = SqliteConnection::sqlite_version().unwrap_or_else(|_| "unknown".into());
@@ -45,8 +69,12 @@ pub async fn get_overview(state: &AppState) -> AppResult<OverviewResponse> {
     let mut nodes_running = 0usize;
     let mut nodes_error = 0usize;
     let mut active_conns = 0u64;
-    let mut total_up = 0u64;
-    let mut total_down = 0u64;
+    let mut total_up = machines
+        .iter()
+        .fold(0u64, |acc, m| acc.saturating_add(m.archived_up));
+    let mut total_down = machines
+        .iter()
+        .fold(0u64, |acc, m| acc.saturating_add(m.archived_down));
 
     for n in &nodes {
         if n.enabled {

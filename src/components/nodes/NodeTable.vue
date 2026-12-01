@@ -19,8 +19,18 @@ function transportLabel(node: NodeView): string {
     if (['hysteria', 'hysteria2', 'tuic', 'masque'].includes(node.protocol)) {
         return 'QUIC'
     }
-    const t = node.config?.transport as { type?: string } | undefined
-    return (t?.type ?? 'tcp').toUpperCase()
+    const rawTransport = node.config?.transport
+    if (rawTransport === undefined || rawTransport === null) {
+        return 'TCP'
+    }
+    if (typeof rawTransport !== 'object' || Array.isArray(rawTransport)) {
+        return 'INVALID'
+    }
+    const rawType = (rawTransport as Record<string, unknown>).type
+    if (rawType === undefined || rawType === null) {
+        return 'TCP'
+    }
+    return typeof rawType === 'string' && rawType.trim() ? rawType.trim().toUpperCase() : 'INVALID'
 }
 
 function securityLabel(node: NodeView): string | null {

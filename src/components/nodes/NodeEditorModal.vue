@@ -6,10 +6,12 @@ import {
     ROSE_PROTOCOLS,
     ROSE_TRANSPORTS,
     SS_METHODS,
+    base64DecodedByteLength,
     createDefaultUser,
     getProtocolMeta,
+    ss2022KeyBytes,
 } from '../../shared/constants/protocols'
-import { randomSecret, randomUuid } from '../../shared/utils/format'
+import { randomBase64Bytes, randomSecret, randomUuid } from '../../shared/utils/format'
 
 const props = defineProps<{
     open: boolean
@@ -87,6 +89,96 @@ const users = ref<Record<string, unknown>[]>([])
 
 const protoMeta = computed(() => getProtocolMeta(protocol.value))
 
+const ss2022Bytes = computed(() => (protocol.value === 'shadowsocks' ? ss2022KeyBytes(ssMethod.value) : null))
+
+const KNOWN_TOP_KEYS = new Set([
+    'method',
+    'password',
+    'udp',
+    'psk',
+    'obfs',
+    'mode',
+    'target',
+    'allow_anonymous',
+    'salamander',
+    'recv_bps',
+    'max_connections',
+    'handshake_timeout_secs',
+    'transport',
+    'tls',
+    'reality',
+])
+const KNOWN_TRANSPORT_KEYS = new Set([
+    'type',
+    'path',
+    'host',
+    'service_name',
+    'authority',
+    'mode',
+    'hosts',
+    'security',
+    'seed',
+    'header',
+    'dns_domain',
+    'version',
+    'handshake',
+    'password',
+    'strict_mode',
+])
+const KNOWN_TLS_KEYS = new Set(['cert_pem', 'key_pem', 'cert_path', 'key_path', 'alpn', 'server_names'])
+const KNOWN_REALITY_KEYS = new Set(['private_key', 'dest', 'server_names', 'short_ids'])
+const RESERVED_SPEC_KEYS = new Set(['node_id', 'tag', 'type', 'listen', 'port', 'users'])
+const FORBIDDEN_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function extractUnknownObjectKeys(obj: Record<string, unknown>, known: Set<string>): Record<string, unknown> {
+    const extra: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(obj)) {
+        if (!known.has(k) && !FORBIDDEN_MERGE_KEYS.has(k)) extra[k] = v
+    }
+    return extra
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+    return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+}
+
+function deepMergeObjects(
+    target: Record<string, unknown>,
+    source: Record<string, unknown>,
+    depth = 0,
+): Record<string, unknown> {
+    const out: Record<string, unknown> = { ...target }
+    for (const [k, v] of Object.entries(source)) {
+        if (FORBIDDEN_MERGE_KEYS.has(k)) continue
+        if (depth === 0 && RESERVED_SPEC_KEYS.has(k)) continue
+        if (isPlainObject(v) && isPlainObject(out[k])) {
+            out[k] = deepMergeObjects(out[k] as Record<string, unknown>, v, depth + 1)
+        } else {
+            out[k] = v
+        }
+    }
+    return out
+}
+
+function regenerateSsServerPsk() {
+    const bytes = ss2022KeyBytes(ssMethod.value)
+    ssPassword.value = bytes ? randomBase64Bytes(bytes) : randomSecret(20)
+}
+
+function onSsMethodChange() {
+    if (props.editing) return
+    const bytes = ss2022KeyBytes(ssMethod.value)
+    if (bytes) {
+        if (!ssPassword.value.trim() || base64DecodedByteLength(ssPassword.value) !== bytes) {
+            ssPassword.value = randomBase64Bytes(bytes)
+        }
+        users.value = users.value.map((u) => {
+            const pw = typeof u.password === 'string' ? u.password : ''
+            return base64DecodedByteLength(pw) === bytes ? u : { ...u, password: randomBase64Bytes(bytes) }
+        })
+    }
+}
+
 function splitCsv(raw: string): string[] {
     return raw
         .split(',')
@@ -106,7 +198,7 @@ function resetFormForCreate() {
     enabled.value = true
 
     ssMethod.value = '2022-blake3-aes-128-gcm'
-    ssPassword.value = ''
+    ssPassword.value = randomBase64Bytes(16)
     udpEnabled.value = true
     snellPsk.value = randomSecret(24)
     snellObfs.value = 'none'
@@ -231,6 +323,22 @@ function hydrateFromEditing(node: NodeView) {
         if (Array.isArray(tls.alpn)) tlsAlpn.value = tls.alpn.join(', ')
         if (Array.isArray(tls.server_names)) tlsServerNames.value = tls.server_names.join(', ')
     }
+
+    // Preserve any unknown top-level and nested extension keys so renaming a node never drops them.
+    const preservedExtra = extractUnknownObjectKeys(cfg, KNOWN_TOP_KEYS)
+    if (isPlainObject(tr)) {
+        const extraTr = extractUnknownObjectKeys(tr, KNOWN_TRANSPORT_KEYS)
+        if (Object.keys(extraTr).length > 0) preservedExtra.transport = extraTr
+    }
+    if (isPlainObject(tls)) {
+        const extraTls = extractUnknownObjectKeys(tls, KNOWN_TLS_KEYS)
+        if (Object.keys(extraTls).length > 0) preservedExtra.tls = extraTls
+    }
+    if (isPlainObject(reality)) {
+        const extraReality = extractUnknownObjectKeys(reality, KNOWN_REALITY_KEYS)
+        if (Object.keys(extraReality).length > 0) preservedExtra.reality = extraReality
+    }
+    extraConfigJson.value = Object.keys(preservedExtra).length > 0 ? JSON.stringify(preservedExtra, null, 2) : ''
 }
 
 watch(
@@ -252,7 +360,14 @@ function onProtocolChange() {
         port.value = meta.defaultPort
         tag.value = `${meta.value}-${meta.defaultPort}`
         name.value = `${meta.label} 节点`
-        users.value = meta.userKind === 'none' ? [] : [createDefaultUser(meta.userKind, 1)]
+        if (protocol.value === 'shadowsocks') {
+            const bytes = ss2022KeyBytes(ssMethod.value)
+            ssPassword.value = bytes ? randomBase64Bytes(bytes) : randomSecret(20)
+        }
+        users.value =
+            meta.userKind === 'none'
+                ? []
+                : [createDefaultUser(meta.userKind, 1, { protocol: protocol.value, ssMethod: ssMethod.value })]
     }
     if (meta.requiresTls && securityMode.value !== 'tls') {
         securityMode.value = 'tls'
@@ -353,14 +468,16 @@ function buildConfigObject(): Record<string, unknown> {
         cfg.handshake_timeout_secs = handshakeTimeoutSecs.value
     }
 
+    let merged = cfg
     if (extraConfigJson.value.trim()) {
         const parsed = JSON.parse(extraConfigJson.value)
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-            Object.assign(cfg, parsed)
+        if (!isPlainObject(parsed)) {
+            throw new Error('附加配置必须是 JSON 对象')
         }
+        merged = deepMergeObjects(cfg, parsed)
     }
 
-    return cfg
+    return merged
 }
 
 function cleanUsers(): Record<string, unknown>[] {
@@ -397,7 +514,12 @@ const previewNodeSpec = computed(() => {
 })
 
 function addUser() {
-    users.value.push(createDefaultUser(protoMeta.value.userKind, users.value.length + 1))
+    users.value.push(
+        createDefaultUser(protoMeta.value.userKind, users.value.length + 1, {
+            protocol: protocol.value,
+            ssMethod: ssMethod.value,
+        }),
+    )
 }
 
 function removeUser(idx: number) {
@@ -417,6 +539,82 @@ function submit() {
     if (!port.value || port.value < 1 || port.value > 65535) {
         error.value = '端口范围必须是 1 ~ 65535'
         return
+    }
+
+    // Explicit validation for required fields (footer button is type="button" so it also works from JSON Preview tab).
+    if ((protocol.value === 'snell' || protocol.value === 'snell-v6') && !snellPsk.value.trim()) {
+        error.value = 'Snell 节点必须填写 PSK 密钥'
+        return
+    }
+    if (protocol.value === 'dokodemo' && !dokodemoTarget.value.trim()) {
+        error.value = 'Dokodemo-Door 节点必须填写固定转发目标'
+        return
+    }
+    if (securityMode.value === 'tls') {
+        if (tlsInputMode.value === 'path') {
+            if (!tlsCertPath.value.trim() || !tlsKeyPath.value.trim()) {
+                error.value = 'TLS 证书路径模式下必须填写 cert_path 和 key_path'
+                return
+            }
+        } else if (!tlsCertPem.value.trim() || !tlsKeyPem.value.trim()) {
+            error.value = 'TLS 内联 PEM 模式下必须填写 cert_pem 和 key_pem'
+            return
+        }
+    } else if (securityMode.value === 'reality') {
+        if (!realityPrivateKey.value.trim() || !realityDest.value.trim()) {
+            error.value = 'REALITY 模式下必须填写 X25519 private_key 和 dest'
+            return
+        }
+    }
+
+    // Validate required per-user credentials according to protocol userKind.
+    const kind = protoMeta.value.userKind
+    for (let i = 0; i < users.value.length; i++) {
+        const u = users.value[i]
+        const strField = (key: string) => (typeof u[key] === 'string' ? (u[key] as string).trim() : '')
+        if ((kind === 'vless' || kind === 'vmess') && !strField('uuid')) {
+            error.value = `第 ${i + 1} 个用户缺少必填的 UUID`
+            return
+        }
+        if (kind === 'password' && !strField('password')) {
+            error.value = `第 ${i + 1} 个用户缺少必填的密码`
+            return
+        }
+        if (kind === 'snell' && !strField('key')) {
+            error.value = `第 ${i + 1} 个用户缺少必填的 User Key`
+            return
+        }
+        if (kind === 'hysteria' && !strField('auth')) {
+            error.value = `第 ${i + 1} 个用户缺少必填的 Auth 密钥`
+            return
+        }
+        if (kind === 'tuic' && (!strField('uuid') || !strField('password'))) {
+            error.value = `第 ${i + 1} 个 TUIC 用户必须同时填写 UUID 和密码`
+            return
+        }
+        if (kind === 'userpass' && (!strField('username') || !strField('password'))) {
+            error.value = `第 ${i + 1} 个用户必须同时填写 username 和 password`
+            return
+        }
+    }
+
+    // Validate Shadowsocks 2022 PSK byte length before submit so Rose Agent never fails to start.
+    if (protocol.value === 'shadowsocks') {
+        const requiredBytes = ss2022KeyBytes(ssMethod.value)
+        if (requiredBytes) {
+            const masterLen = base64DecodedByteLength(ssPassword.value)
+            if (masterLen !== requiredBytes) {
+                error.value = `${ssMethod.value} 要求主密钥为 Base64 编码的 ${requiredBytes} 字节 PSK（可点击「生成」自动生成）`
+                return
+            }
+            for (let i = 0; i < users.value.length; i++) {
+                const pw = typeof users.value[i].password === 'string' ? (users.value[i].password as string) : ''
+                if (base64DecodedByteLength(pw) !== requiredBytes) {
+                    error.value = `${ssMethod.value} 要求第 ${i + 1} 个用户的密钥为 Base64 编码的 ${requiredBytes} 字节 PSK`
+                    return
+                }
+            }
+        }
     }
 
     let cfg: Record<string, unknown>
@@ -601,17 +799,33 @@ function submit() {
                     <template v-if="protocol === 'shadowsocks'">
                         <div>
                             <label class="field-label">加密方式</label>
-                            <select v-model="ssMethod" class="select select-sm num w-full text-[12px]">
+                            <select
+                                v-model="ssMethod"
+                                class="select select-sm num w-full text-[12px]"
+                                @change="onSsMethodChange">
                                 <option v-for="m in SS_METHODS" :key="m" :value="m">{{ m }}</option>
                             </select>
                         </div>
                         <div>
-                            <label class="field-label">主密码 / Server PSK</label>
-                            <input
-                                v-model="ssPassword"
-                                type="text"
-                                class="input input-sm num w-full text-[12px]"
-                                placeholder="多用户模式可留空" />
+                            <label class="field-label">
+                                主密码 / Server PSK
+                                <span v-if="ss2022Bytes" class="text-primary">({{ ss2022Bytes }}B Base64 必填)</span>
+                            </label>
+                            <div class="flex gap-1.5">
+                                <input
+                                    v-model="ssPassword"
+                                    type="text"
+                                    class="input input-sm num w-full text-[12px]"
+                                    :placeholder="
+                                        ss2022Bytes ? `Base64 编码 ${ss2022Bytes} 字节 PSK` : '单用户/默认密码'
+                                    " />
+                                <button
+                                    type="button"
+                                    class="btn btn-sm h-8 min-h-8 shrink-0 px-2 text-[11.5px] font-normal"
+                                    @click="regenerateSsServerPsk">
+                                    生成
+                                </button>
+                            </div>
                         </div>
                         <div class="flex items-end pb-1.5">
                             <label class="flex cursor-pointer items-center gap-2">
@@ -1030,7 +1244,9 @@ function submit() {
                                 <button
                                     type="button"
                                     class="act shrink-0 !px-1.5"
-                                    @click="u.password = randomSecret(20)">
+                                    @click="
+                                        u.password = ss2022Bytes ? randomBase64Bytes(ss2022Bytes) : randomSecret(20)
+                                    ">
                                     随机
                                 </button>
                             </div>
@@ -1222,10 +1438,10 @@ function submit() {
                 取消
             </button>
             <button
-                type="submit"
-                form="node-form"
+                type="button"
                 class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]"
-                :disabled="saving">
+                :disabled="saving"
+                @click="submit">
                 <span v-if="saving" class="loading loading-spinner loading-xs" />
                 {{ editing ? '保存并下发' : '创建并下发' }}
             </button>

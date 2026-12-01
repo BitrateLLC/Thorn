@@ -1,0 +1,233 @@
+use crate::shared::pbac::{PermissionGrant, PolicyStatement};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionView {
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+    pub resource: String,
+    pub action: String,
+    pub category: String,
+    pub description: String,
+    pub is_system: bool,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreatePermissionReq {
+    pub code: String,
+    pub name: String,
+    pub resource: String,
+    pub action: String,
+    #[serde(default = "default_category")]
+    pub category: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+fn default_category() -> String {
+    "custom".to_string()
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PermissionGroupView {
+    pub id: i64,
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub is_admin: bool,
+    pub is_system: bool,
+    pub enabled: bool,
+    pub grants: Vec<PermissionGrant>,
+    pub policies: Vec<PolicyStatement>,
+    pub user_count: usize,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateGroupReq {
+    pub slug: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub is_admin: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub grants: Vec<PermissionGrant>,
+    #[serde(default)]
+    pub policies: Vec<PolicyStatement>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateGroupReq {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub is_admin: bool,
+    pub enabled: bool,
+    #[serde(default)]
+    pub grants: Vec<PermissionGrant>,
+    #[serde(default)]
+    pub policies: Vec<PolicyStatement>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UserView {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+    pub email: String,
+    pub group_id: i64,
+    pub group_slug: String,
+    pub group_name: String,
+    pub group_is_admin: bool,
+    pub enabled: bool,
+    pub remark: String,
+    pub last_login_at: Option<i64>,
+    pub last_login_ip: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateUserReq {
+    pub username: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub email: String,
+    pub password: String,
+    pub group_id: i64,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub remark: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateUserReq {
+    pub display_name: String,
+    #[serde(default)]
+    pub email: String,
+    pub group_id: i64,
+    pub enabled: bool,
+    #[serde(default)]
+    pub remark: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct LoginReq {
+    pub username: String,
+    pub password: String,
+    /// Login target: "portal" (default) or "admin" (requires admin permission group + admin:access PBAC policy).
+    #[serde(default = "default_target")]
+    pub target: String,
+}
+
+fn default_target() -> String {
+    "portal".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RegisterReq {
+    pub username: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateProfileReq {
+    pub display_name: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub current_password: Option<String>,
+    #[serde(default)]
+    pub new_password: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthConfigView {
+    pub allow_register: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthUserView {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+    pub email: String,
+    pub group_id: i64,
+    pub group_slug: String,
+    pub group_name: String,
+    pub group_is_admin: bool,
+    pub session_scope: String,
+    pub can_access_admin: bool,
+    pub can_access_portal: bool,
+    pub effective_permissions: Vec<String>,
+    pub policies: Vec<PolicyStatement>,
+    pub last_login_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AuthSessionView {
+    pub token: String,
+    pub expires_at: i64,
+    pub scope: String,
+    pub user: AuthUserView,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortalServiceItem {
+    pub machine_id: String,
+    pub name: String,
+    pub region: Option<String>,
+    pub online: bool,
+    pub running_nodes: usize,
+    pub protocols: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PortalSummaryView {
+    pub user: AuthUserView,
+    pub machines_total: usize,
+    pub machines_online: usize,
+    pub nodes_running: usize,
+    pub active_regions: Vec<String>,
+    pub services: Vec<PortalServiceItem>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EvaluatePbacReq {
+    #[serde(default)]
+    pub user_id: Option<i64>,
+    #[serde(default)]
+    pub group_id: Option<i64>,
+    pub action: String,
+    #[serde(default = "default_wildcard")]
+    pub resource: String,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub region: Option<String>,
+    #[serde(default)]
+    pub resource_id: Option<String>,
+    #[serde(default)]
+    pub client_ip: Option<String>,
+}
+
+fn default_wildcard() -> String {
+    "*".to_string()
+}

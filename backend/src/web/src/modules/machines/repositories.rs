@@ -1,6 +1,8 @@
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::rose_protocol::{HostInfo, NodeMetricsDelta, SystemStats};
 use chrono::Utc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use thorn_data::entities::MachineEntity;
 use thorn_data::{SqlRow, SqlValue, SqliteConnection};
 
@@ -17,16 +19,23 @@ const MACHINE_SELECT_COLUMNS: &str = "id, machine_id, name, token, remark,
     disk_total_bytes, disk_used_bytes,
     net_rx_bps, net_tx_bps, net_total_rx_bytes, net_total_tx_bytes,
     tcp_conns, udp_conns,
-    remote_addr, last_seen_at, created_at, updated_at";
+    remote_addr, last_seen_at, archived_up, archived_down, created_at, updated_at";
+
+const METRICS_DEDUP_RETENTION_SECS: i64 = 7 * 24 * 3600;
+const METRICS_DEDUP_PRUNE_INTERVAL_SECS: i64 = 3600;
 
 #[derive(Clone)]
 pub struct MachineRepository {
     conn: SqliteConnection,
+    last_dedup_prune_at: Arc<AtomicI64>,
 }
 
 impl MachineRepository {
     pub fn new(conn: SqliteConnection) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            last_dedup_prune_at: Arc::new(AtomicI64::new(0)),
+        }
     }
 
     pub fn list(&self) -> AppResult<Vec<MachineEntity>> {
@@ -91,7 +100,6 @@ impl MachineRepository {
         machine_id: &str,
         name: &str,
         remark: &str,
-        token: &str,
         region: Option<&str>,
         traffic_limit_bytes: Option<u64>,
         expires_at: Option<i64>,
@@ -102,16 +110,14 @@ impl MachineRepository {
                 "UPDATE machines
                  SET name = ?1,
                      remark = ?2,
-                     token = ?3,
-                     region = ?4,
-                     traffic_limit_bytes = ?5,
-                     expires_at = ?6,
-                     updated_at = ?7
-                 WHERE machine_id = ?8",
+                     region = ?3,
+                     traffic_limit_bytes = ?4,
+                     expires_at = ?5,
+                     updated_at = ?6
+                 WHERE machine_id = ?7",
                 &[
                     SqlValue::from(name),
                     SqlValue::from(remark),
-                    SqlValue::from(token),
                     SqlValue::from(region),
                     SqlValue::from(traffic_limit_bytes),
                     SqlValue::from(expires_at),
@@ -160,14 +166,22 @@ impl MachineRepository {
     }
 
     pub fn delete(&self, machine_id: &str) -> AppResult<()> {
-        let (changes, _) = self
+        let deleted = self
             .conn
-            .execute(
-                "DELETE FROM machines WHERE machine_id = ?1",
-                &[SqlValue::from(machine_id)],
-            )
+            .transaction(|tx| {
+                // Explicit cleanup in addition to ON DELETE CASCADE for DBs created before FK was added.
+                tx.execute(
+                    "DELETE FROM metrics_batches WHERE machine_id = ?1",
+                    &[SqlValue::from(machine_id)],
+                )?;
+                let (changes, _) = tx.execute(
+                    "DELETE FROM machines WHERE machine_id = ?1",
+                    &[SqlValue::from(machine_id)],
+                )?;
+                Ok(changes)
+            })
             .map_err(AppError::internal)?;
-        if changes == 0 {
+        if deleted == 0 {
             return Err(AppError::not_found(format!(
                 "machine '{machine_id}' not found"
             )));
@@ -271,13 +285,19 @@ impl MachineRepository {
         Ok(())
     }
 
+    /// Persists host telemetry and atomically deduplicates + applies node traffic deltas.
+    ///
+    /// Returns `Ok(true)` if the batch was newly applied, or `Ok(false)` if `(machine_id, boot_id, batch_id)`
+    /// was already committed earlier (duplicate replay after lost ACK).
     pub fn record_metrics_batch(
         &self,
         machine_id: &str,
+        boot_id: &str,
+        batch_id: u64,
         current_revision: u64,
         system: &SystemStats,
         nodes: &[NodeMetricsDelta],
-    ) -> AppResult<()> {
+    ) -> AppResult<bool> {
         let now = Utc::now().timestamp();
         self.conn
             .transaction(|tx| {
@@ -340,18 +360,51 @@ impl MachineRepository {
                     ],
                 )?;
 
+                let last_prune = self.last_dedup_prune_at.load(Ordering::Relaxed);
+                let should_prune = now - last_prune >= METRICS_DEDUP_PRUNE_INTERVAL_SECS
+                    && self
+                        .last_dedup_prune_at
+                        .compare_exchange(last_prune, now, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok();
+                if should_prune {
+                    let cutoff = now - METRICS_DEDUP_RETENTION_SECS;
+                    let _ = tx.execute(
+                        "DELETE FROM metrics_batches WHERE applied_at < ?1",
+                        &[SqlValue::from(cutoff)],
+                    );
+                }
+
+                if nodes.is_empty() {
+                    return Ok(true);
+                }
+
+                // Atomic deduplication check inside the same transaction as byte accounting.
+                let (inserted, _) = tx.execute(
+                    "INSERT OR IGNORE INTO metrics_batches (machine_id, agent_boot_id, batch_id, applied_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    &[
+                        SqlValue::from(machine_id),
+                        SqlValue::from(boot_id),
+                        SqlValue::from(batch_id),
+                        SqlValue::from(now),
+                    ],
+                )?;
+                if inserted == 0 {
+                    return Ok(false);
+                }
+
                 for node in nodes {
                     let online_users_json =
                         serde_json::to_string(&node.users).unwrap_or_else(|_| "[]".to_string());
-                    tx.execute(
+                    let (changes, _) = tx.execute(
                         "UPDATE nodes
                          SET runtime_status = CASE WHEN enabled = 1 THEN ?1 ELSE 'disabled' END,
-                             runtime_error = ?2,
-                             active_conns = ?3,
-                             total_conns = ?4,
+                             runtime_error = CASE WHEN enabled = 1 THEN ?2 ELSE NULL END,
+                             active_conns = CASE WHEN enabled = 1 THEN ?3 ELSE 0 END,
+                             total_conns = CASE WHEN enabled = 1 THEN ?4 ELSE total_conns END,
                              total_up = total_up + ?5,
                              total_down = total_down + ?6,
-                             online_users_json = ?7,
+                             online_users_json = CASE WHEN enabled = 1 THEN ?7 ELSE '[]' END,
                              last_report_at = ?8,
                              updated_at = ?8
                          WHERE id = ?9 AND machine_id = ?10",
@@ -368,8 +421,22 @@ impl MachineRepository {
                             SqlValue::from(machine_id),
                         ],
                     )?;
+                    // Late final delta for a recently deleted node: credit into machine archived totals.
+                    if changes == 0 && (node.total_up > 0 || node.total_down > 0) {
+                        tx.execute(
+                            "UPDATE machines
+                             SET archived_up = archived_up + ?1,
+                                 archived_down = archived_down + ?2
+                             WHERE machine_id = ?3",
+                            &[
+                                SqlValue::from(node.total_up),
+                                SqlValue::from(node.total_down),
+                                SqlValue::from(machine_id),
+                            ],
+                        )?;
+                    }
                 }
-                Ok(())
+                Ok(true)
             })
             .map_err(AppError::internal)
     }
@@ -436,7 +503,9 @@ fn row_to_entity(r: SqlRow) -> AppResult<MachineEntity> {
         udp_conns: opt_u64(&r, 44)?,
         remote_addr: r.get_opt_string(45).map_err(AppError::internal)?,
         last_seen_at: r.get_opt_i64(46).map_err(AppError::internal)?,
-        created_at: r.get_i64(47).map_err(AppError::internal)?,
-        updated_at: r.get_i64(48).map_err(AppError::internal)?,
+        archived_up: r.get_i64(47).map_err(AppError::internal)? as u64,
+        archived_down: r.get_i64(48).map_err(AppError::internal)? as u64,
+        created_at: r.get_i64(49).map_err(AppError::internal)?,
+        updated_at: r.get_i64(50).map_err(AppError::internal)?,
     })
 }

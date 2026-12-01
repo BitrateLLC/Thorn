@@ -1,4 +1,4 @@
-import { randomSecret, randomUuid } from '../utils/format'
+import { randomBase64Bytes, randomSecret, randomUuid } from '../utils/format'
 
 export type UserSchemaKind = 'vless' | 'vmess' | 'password' | 'snell' | 'hysteria' | 'tuic' | 'userpass' | 'none'
 
@@ -213,13 +213,46 @@ export function getProtocolMeta(protocol: string): ProtocolMeta {
     )
 }
 
-export function createDefaultUser(kind: UserSchemaKind, index = 1): Record<string, unknown> {
+export function ss2022KeyBytes(method: string): number | null {
+    switch (method.trim().toLowerCase()) {
+        case '2022-blake3-aes-128-gcm':
+            return 16
+        case '2022-blake3-aes-256-gcm':
+        case '2022-blake3-chacha20-poly1305':
+            return 32
+        default:
+            return null
+    }
+}
+
+export function base64DecodedByteLength(value: string): number | null {
+    const trimmed = value.trim()
+    if (!trimmed || !/^[A-Za-z0-9+/]+={0,2}$/.test(trimmed) || trimmed.length % 4 !== 0) {
+        return null
+    }
+    try {
+        return atob(trimmed).length
+    } catch {
+        return null
+    }
+}
+
+export function createDefaultUser(
+    kind: UserSchemaKind,
+    index = 1,
+    opts?: { protocol?: string; ssMethod?: string },
+): Record<string, unknown> {
     switch (kind) {
         case 'vless':
         case 'vmess':
             return { name: `user-${index}`, uuid: randomUuid() }
-        case 'password':
-            return { name: `user-${index}`, password: randomSecret(20) }
+        case 'password': {
+            const pskBytes = opts?.protocol === 'shadowsocks' && opts.ssMethod ? ss2022KeyBytes(opts.ssMethod) : null
+            return {
+                name: `user-${index}`,
+                password: pskBytes ? randomBase64Bytes(pskBytes) : randomSecret(20),
+            }
+        }
         case 'snell':
             return { name: `user-${index}`, key: randomSecret(24) }
         case 'hysteria':

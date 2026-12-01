@@ -47,6 +47,8 @@ pub struct MachineEntity {
     pub udp_conns: Option<u64>,
     pub remote_addr: Option<String>,
     pub last_seen_at: Option<i64>,
+    pub archived_up: u64,
+    pub archived_down: u64,
     pub created_at: i64,
     pub updated_at: i64,
 }

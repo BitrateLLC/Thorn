@@ -5,6 +5,8 @@ pub struct PanelConfig {
     pub bind: String,
     pub db_path: PathBuf,
     pub static_dir: Option<PathBuf>,
+    pub trust_proxy: bool,
+    pub allow_register: bool,
 }
 
 impl PanelConfig {
@@ -17,11 +19,26 @@ impl PanelConfig {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(PathBuf::from);
+        let trust_proxy = env_bool("THORN_TRUST_PROXY", false);
+        let allow_register = env_bool("THORN_ALLOW_REGISTER", false);
 
         Self {
             bind,
             db_path,
             static_dir,
+            trust_proxy,
+            allow_register,
         }
+    }
+}
+
+pub fn env_bool(key: &str, default: bool) -> bool {
+    match std::env::var(key) {
+        Ok(val) => match val.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => true,
+            "0" | "false" | "no" | "off" => false,
+            _ => default,
+        },
+        Err(_) => default,
     }
 }

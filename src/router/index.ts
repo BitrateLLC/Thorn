@@ -1,0 +1,207 @@
+import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
+import { ensureAuthLoaded } from '../composables/useAuth'
+import { useToast } from '../composables/useToast'
+import type { AuthUserView } from '../shared/api/models'
+import { MODULES } from '../shared/constants/modules'
+import AdminLayout from '../views/admin/AdminLayout.vue'
+import AdminLoginView from '../views/auth/AdminLoginView.vue'
+import PortalLoginView from '../views/auth/PortalLoginView.vue'
+import DashboardView from '../views/DashboardView.vue'
+import GatewayView from '../views/GatewayView.vue'
+import IdcView from '../views/IdcView.vue'
+import PortalView from '../views/portal/PortalView.vue'
+import UsersView from '../views/users/UsersView.vue'
+
+declare module 'vue-router' {
+    interface RouteMeta {
+        area?: 'portal' | 'admin'
+        requiresAuth?: boolean
+        requiresAdmin?: boolean
+        guestOnly?: boolean
+        module?: string
+        child?: string
+        permission?: string
+    }
+}
+
+/** Rejects open-redirect and protocol-relative URLs like `//evil.com`. */
+export function isSafeInternalPath(path: unknown): path is string {
+    return typeof path === 'string' && path.startsWith('/') && !path.startsWith('//') && !path.includes('\\')
+}
+
+/** Finds the first admin route path the user has PBAC permission to open. */
+export function firstAllowedAdminPath(user: AuthUserView): string {
+    for (const mod of MODULES) {
+        if (mod.children.length > 0) {
+            for (const child of mod.children) {
+                if (!child.permission || user.effective_permissions.includes(child.permission)) {
+                    return child.path
+                }
+            }
+        } else {
+            return mod.path
+        }
+    }
+    return '/admin/gateway'
+}
+
+const routes: RouteRecordRaw[] = [
+    {
+        path: '/',
+        redirect: '/portal',
+    },
+    // 前台登录 / 注册
+    {
+        path: '/login',
+        name: 'portal-login',
+        component: PortalLoginView,
+        meta: { area: 'portal', guestOnly: true },
+    },
+    // 前台用户门户
+    {
+        path: '/portal',
+        name: 'portal-home',
+        component: PortalView,
+        meta: { area: 'portal', requiresAuth: true },
+    },
+    // 后台管理员专用登录页
+    {
+        path: '/admin/login',
+        name: 'admin-login',
+        component: AdminLoginView,
+        meta: { area: 'admin' },
+    },
+    // 后台控制台（要求管理员权限组 + admin 作用域会话 + PBAC admin:access）
+    {
+        path: '/admin',
+        component: AdminLayout,
+        meta: { area: 'admin', requiresAuth: true, requiresAdmin: true },
+        children: [
+            { path: '', redirect: '/admin/nodes/machines' },
+            {
+                path: 'nodes',
+                redirect: '/admin/nodes/machines',
+            },
+            {
+                path: 'nodes/machines',
+                name: 'admin-machines',
+                component: DashboardView,
+                meta: { area: 'admin', module: 'nodes', child: 'machines', permission: 'machines:read' },
+            },
+            {
+                path: 'nodes/nodes',
+                name: 'admin-nodes',
+                component: DashboardView,
+                meta: { area: 'admin', module: 'nodes', child: 'nodes', permission: 'nodes:read' },
+            },
+            {
+                path: 'nodes/logs',
+                name: 'admin-logs',
+                component: DashboardView,
+                meta: { area: 'admin', module: 'nodes', child: 'logs', permission: 'logs:read' },
+            },
+            {
+                path: 'users',
+                redirect: '/admin/users/list',
+            },
+            {
+                path: 'users/list',
+                name: 'admin-users',
+                component: UsersView,
+                meta: { area: 'admin', module: 'users', child: 'list', permission: 'users:read' },
+            },
+            {
+                path: 'users/groups',
+                name: 'admin-groups',
+                component: UsersView,
+                meta: { area: 'admin', module: 'users', child: 'groups', permission: 'groups:read' },
+            },
+            {
+                path: 'users/permissions',
+                name: 'admin-permissions',
+                component: UsersView,
+                meta: { area: 'admin', module: 'users', child: 'permissions', permission: 'groups:read' },
+            },
+            {
+                path: 'gateway',
+                name: 'admin-gateway',
+                component: GatewayView,
+                meta: { area: 'admin', module: 'gateway', child: '' },
+            },
+            {
+                path: 'idc',
+                name: 'admin-idc',
+                component: IdcView,
+                meta: { area: 'admin', module: 'idc', child: '' },
+            },
+        ],
+    },
+    {
+        path: '/:pathMatch(.*)*',
+        redirect: '/portal',
+    },
+]
+
+export const router = createRouter({
+    history: createWebHistory(),
+    routes,
+})
+
+router.beforeEach(async (to) => {
+    const user = await ensureAuthLoaded()
+    const { pushToast } = useToast()
+
+    const requiresAuth = to.matched.some((r) => r.meta.requiresAuth)
+    const requiresAdmin = to.matched.some((r) => r.meta.requiresAdmin)
+    const hasAdminSession = Boolean(user?.can_access_admin && user?.session_scope === 'admin')
+
+    if (to.name === 'portal-login' && user) {
+        if (user.can_access_portal) return '/portal'
+        if (hasAdminSession) return firstAllowedAdminPath(user)
+        return true
+    }
+
+    if (to.name === 'admin-login' && hasAdminSession && user) {
+        const raw = to.query.redirect
+        if (isSafeInternalPath(raw) && raw.startsWith('/admin') && !raw.startsWith('/admin/login')) {
+            return raw
+        }
+        return firstAllowedAdminPath(user)
+    }
+
+    if (requiresAdmin) {
+        if (!user) {
+            return { name: 'admin-login', query: { redirect: to.fullPath } }
+        }
+        if (!user.can_access_admin) {
+            pushToast('error', '仅管理员权限组可进入后台管理控制台')
+            return user.can_access_portal ? { name: 'portal-home' } : { name: 'portal-login' }
+        }
+        if (user.session_scope !== 'admin') {
+            pushToast('info', '请通过后台管理入口验证管理员会话')
+            return { name: 'admin-login', query: { redirect: to.fullPath } }
+        }
+        const neededPerm = to.meta.permission
+        if (neededPerm && !user.effective_permissions.includes(neededPerm)) {
+            const fallback = firstAllowedAdminPath(user)
+            if (fallback !== to.path) {
+                pushToast('warning', `当前权限组缺少 ${neededPerm} 权限，已跳转至可用页面`)
+                return fallback
+            }
+        }
+    } else if (requiresAuth) {
+        if (!user) {
+            return { name: 'portal-login', query: { redirect: to.fullPath } }
+        }
+        if (to.name === 'portal-home' && !user.can_access_portal) {
+            if (hasAdminSession) {
+                pushToast('warning', '当前权限组未授权访问前台门户')
+                return firstAllowedAdminPath(user)
+            }
+            pushToast('error', '当前权限组未授权访问前台门户')
+            return { name: 'admin-login' }
+        }
+    }
+
+    return true
+})

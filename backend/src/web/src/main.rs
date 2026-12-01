@@ -28,7 +28,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "database migrations up to date"
     );
 
-    let state = AppState::from_connection(conn);
+    let state = AppState::with_options(conn, cfg.trust_proxy, cfg.allow_register);
+    let _ = thorn_web::modules::iam::features::bootstrap_default_admin(&state)
+        .map_err(|e| format!("failed to bootstrap initial administrator: {e}"))?;
     let app = build_router(state, cfg.static_dir.clone());
     let listener = tokio::net::TcpListener::bind(&cfg.bind).await?;
     tracing::info!(
@@ -37,6 +39,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ws_endpoint = format!("ws://{}/api/v1/agent/ws", cfg.bind),
         embedded_frontend = thorn_web::shared::embedded_frontend::IS_EMBEDDED,
         static_dir = ?cfg.static_dir,
+        trust_proxy = cfg.trust_proxy,
+        allow_register = cfg.allow_register,
         "Thorn panel server listening"
     );
 

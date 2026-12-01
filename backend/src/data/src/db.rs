@@ -6,7 +6,7 @@ use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
 use std::path::Path;
 use std::ptr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 pub const SQLITE_OK: c_int = 0;
 pub const SQLITE_ROW: c_int = 100;
@@ -396,30 +396,7 @@ impl SqliteConnection {
             .inner
             .lock()
             .map_err(|_| "sqlite mutex poisoned".to_string())?;
-        let c_sql = CString::new(sql).map_err(|_| "SQL contains NUL byte".to_string())?;
-        let mut err_ptr: *mut c_char = ptr::null_mut();
-        let rc = unsafe {
-            (guard.api.exec)(
-                guard.raw,
-                c_sql.as_ptr(),
-                None,
-                ptr::null_mut(),
-                &mut err_ptr,
-            )
-        };
-        if rc != SQLITE_OK {
-            let msg = if !err_ptr.is_null() {
-                let s = unsafe { CStr::from_ptr(err_ptr).to_string_lossy().into_owned() };
-                unsafe {
-                    (guard.api.free)(err_ptr as *mut c_void);
-                }
-                s
-            } else {
-                last_error(guard.api, guard.raw)
-            };
-            return Err(format!("SQLite exec error (rc={rc}): {msg}"));
-        }
-        Ok(())
+        exec_batch_locked(&guard, sql)
     }
 
     /// Execute a single DML statement and return `(rows_affected, last_insert_rowid)`.
@@ -428,17 +405,7 @@ impl SqliteConnection {
             .inner
             .lock()
             .map_err(|_| "sqlite mutex poisoned".to_string())?;
-        let stmt = prepare_and_bind(guard.api, guard.raw, sql, params)?;
-        let rc = unsafe { (guard.api.step)(stmt.raw) };
-        if rc != SQLITE_DONE && rc != SQLITE_ROW {
-            return Err(format!(
-                "SQLite step error (rc={rc}): {}",
-                last_error(guard.api, guard.raw)
-            ));
-        }
-        let changes = unsafe { (guard.api.changes)(guard.raw) } as usize;
-        let last_id = unsafe { (guard.api.last_insert_rowid)(guard.raw) };
-        Ok((changes, last_id))
+        execute_locked(&guard, sql, params)
     }
 
     /// Execute a SELECT query and collect all rows.
@@ -447,79 +414,171 @@ impl SqliteConnection {
             .inner
             .lock()
             .map_err(|_| "sqlite mutex poisoned".to_string())?;
-        let stmt = prepare_and_bind(guard.api, guard.raw, sql, params)?;
-        let col_count = unsafe { (guard.api.column_count)(stmt.raw) } as usize;
-        let mut rows = Vec::new();
-        loop {
-            let rc = unsafe { (guard.api.step)(stmt.raw) };
-            match rc {
-                SQLITE_ROW => {
-                    let mut cols = Vec::with_capacity(col_count);
-                    for i in 0..col_count {
-                        let ci = i as c_int;
-                        let col_type = unsafe { (guard.api.column_type)(stmt.raw, ci) };
-                        let val = match col_type {
-                            SQLITE_NULL => SqlValue::Null,
-                            SQLITE_INTEGER => {
-                                SqlValue::Int(unsafe { (guard.api.column_int64)(stmt.raw, ci) })
-                            }
-                            SQLITE_FLOAT => {
-                                SqlValue::Float(unsafe { (guard.api.column_double)(stmt.raw, ci) })
-                            }
-                            SQLITE_TEXT | SQLITE_BLOB => {
-                                let ptr = unsafe { (guard.api.column_text)(stmt.raw, ci) };
-                                let len =
-                                    unsafe { (guard.api.column_bytes)(stmt.raw, ci) } as usize;
-                                if ptr.is_null() || len == 0 {
-                                    SqlValue::Text(String::new())
-                                } else {
-                                    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-                                    SqlValue::Text(String::from_utf8_lossy(bytes).into_owned())
-                                }
-                            }
-                            _ => SqlValue::Null,
-                        };
-                        cols.push(val);
-                    }
-                    rows.push(SqlRow { cols });
-                }
-                SQLITE_DONE => break,
-                other => {
-                    return Err(format!(
-                        "SQLite query error (rc={other}): {}",
-                        last_error(guard.api, guard.raw)
-                    ));
-                }
-            }
-        }
-        Ok(rows)
+        query_locked(&guard, sql, params)
     }
 
     pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Option<SqlRow>, String> {
-        let mut rows = self.query(sql, params)?;
-        if rows.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(rows.swap_remove(0)))
-        }
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "sqlite mutex poisoned".to_string())?;
+        query_one_locked(&guard, sql, params)
     }
 
-    /// Runs a closure inside an `BEGIN IMMEDIATE ... COMMIT` transaction (auto rollback on error).
+    /// Runs a closure inside an exclusive `BEGIN IMMEDIATE ... COMMIT` transaction.
+    ///
+    /// Holds the connection mutex continuously from `BEGIN IMMEDIATE` through `COMMIT` or
+    /// `ROLLBACK`, preventing concurrent writes on cloned handles from interleaving into
+    /// this transaction or triggering nested-transaction errors.
     pub fn transaction<T, F>(&self, f: F) -> Result<T, String>
     where
-        F: FnOnce(&Self) -> Result<T, String>,
+        F: FnOnce(&SqlTx<'_>) -> Result<T, String>,
     {
-        self.exec_batch("BEGIN IMMEDIATE;")?;
-        match f(self) {
+        let guard = self
+            .inner
+            .lock()
+            .map_err(|_| "sqlite mutex poisoned".to_string())?;
+        let tx = SqlTx { guard };
+        tx.exec_batch("BEGIN IMMEDIATE;")?;
+        match f(&tx) {
             Ok(val) => {
-                self.exec_batch("COMMIT;")?;
+                if let Err(commit_err) = tx.exec_batch("COMMIT;") {
+                    let _ = tx.exec_batch("ROLLBACK;");
+                    return Err(commit_err);
+                }
                 Ok(val)
             }
             Err(err) => {
-                let _ = self.exec_batch("ROLLBACK;");
+                let _ = tx.exec_batch("ROLLBACK;");
                 Err(err)
             }
         }
+    }
+}
+
+/// Exclusive handle to an active SQLite transaction (holds the connection lock until drop).
+pub struct SqlTx<'a> {
+    guard: MutexGuard<'a, ConnGuard>,
+}
+
+impl SqlTx<'_> {
+    pub fn exec_batch(&self, sql: &str) -> Result<(), String> {
+        exec_batch_locked(&self.guard, sql)
+    }
+
+    pub fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(usize, i64), String> {
+        execute_locked(&self.guard, sql, params)
+    }
+
+    pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, String> {
+        query_locked(&self.guard, sql, params)
+    }
+
+    pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Option<SqlRow>, String> {
+        query_one_locked(&self.guard, sql, params)
+    }
+}
+
+fn exec_batch_locked(guard: &ConnGuard, sql: &str) -> Result<(), String> {
+    let c_sql = CString::new(sql).map_err(|_| "SQL contains NUL byte".to_string())?;
+    let mut err_ptr: *mut c_char = ptr::null_mut();
+    let rc = unsafe {
+        (guard.api.exec)(
+            guard.raw,
+            c_sql.as_ptr(),
+            None,
+            ptr::null_mut(),
+            &mut err_ptr,
+        )
+    };
+    if rc != SQLITE_OK {
+        let msg = if !err_ptr.is_null() {
+            let s = unsafe { CStr::from_ptr(err_ptr).to_string_lossy().into_owned() };
+            unsafe {
+                (guard.api.free)(err_ptr as *mut c_void);
+            }
+            s
+        } else {
+            last_error(guard.api, guard.raw)
+        };
+        return Err(format!("SQLite exec error (rc={rc}): {msg}"));
+    }
+    Ok(())
+}
+
+fn execute_locked(guard: &ConnGuard, sql: &str, params: &[SqlValue]) -> Result<(usize, i64), String> {
+    let stmt = prepare_and_bind(guard.api, guard.raw, sql, params)?;
+    let rc = unsafe { (guard.api.step)(stmt.raw) };
+    if rc != SQLITE_DONE && rc != SQLITE_ROW {
+        return Err(format!(
+            "SQLite step error (rc={rc}): {}",
+            last_error(guard.api, guard.raw)
+        ));
+    }
+    let changes = unsafe { (guard.api.changes)(guard.raw) } as usize;
+    let last_id = unsafe { (guard.api.last_insert_rowid)(guard.raw) };
+    Ok((changes, last_id))
+}
+
+fn query_locked(guard: &ConnGuard, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, String> {
+    let stmt = prepare_and_bind(guard.api, guard.raw, sql, params)?;
+    let col_count = unsafe { (guard.api.column_count)(stmt.raw) } as usize;
+    let mut rows = Vec::new();
+    loop {
+        let rc = unsafe { (guard.api.step)(stmt.raw) };
+        match rc {
+            SQLITE_ROW => {
+                let mut cols = Vec::with_capacity(col_count);
+                for i in 0..col_count {
+                    let ci = i as c_int;
+                    let col_type = unsafe { (guard.api.column_type)(stmt.raw, ci) };
+                    let val = match col_type {
+                        SQLITE_NULL => SqlValue::Null,
+                        SQLITE_INTEGER => {
+                            SqlValue::Int(unsafe { (guard.api.column_int64)(stmt.raw, ci) })
+                        }
+                        SQLITE_FLOAT => {
+                            SqlValue::Float(unsafe { (guard.api.column_double)(stmt.raw, ci) })
+                        }
+                        SQLITE_TEXT | SQLITE_BLOB => {
+                            let ptr = unsafe { (guard.api.column_text)(stmt.raw, ci) };
+                            let len =
+                                unsafe { (guard.api.column_bytes)(stmt.raw, ci) } as usize;
+                            if ptr.is_null() || len == 0 {
+                                SqlValue::Text(String::new())
+                            } else {
+                                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+                                SqlValue::Text(String::from_utf8_lossy(bytes).into_owned())
+                            }
+                        }
+                        _ => SqlValue::Null,
+                    };
+                    cols.push(val);
+                }
+                rows.push(SqlRow { cols });
+            }
+            SQLITE_DONE => break,
+            other => {
+                return Err(format!(
+                    "SQLite query error (rc={other}): {}",
+                    last_error(guard.api, guard.raw)
+                ));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+fn query_one_locked(
+    guard: &ConnGuard,
+    sql: &str,
+    params: &[SqlValue],
+) -> Result<Option<SqlRow>, String> {
+    let mut rows = query_locked(guard, sql, params)?;
+    if rows.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(rows.swap_remove(0)))
     }
 }
 
@@ -576,5 +635,57 @@ fn last_error(api: &'static SqliteApi, db: *mut Sqlite3Raw) -> String {
         "unknown sqlite error".to_string()
     } else {
         unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    #[test]
+    fn concurrent_transaction_rollback_does_not_revert_independent_write() {
+        let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+        conn.exec_batch("CREATE TABLE items (name TEXT NOT NULL);")
+            .expect("create table");
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let conn_a = conn.clone();
+        let conn_b = conn.clone();
+
+        let thread_a = std::thread::spawn(move || {
+            let res: Result<(), String> = conn_a.transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO items (name) VALUES (?1)",
+                    &[SqlValue::from("rolled_back")],
+                )?;
+                let _ = entered_tx.send(());
+                std::thread::sleep(Duration::from_millis(80));
+                Err("intentional rollback".to_string())
+            });
+            assert!(res.is_err());
+        });
+
+        entered_rx.recv().expect("thread A entered transaction");
+
+        let thread_b = std::thread::spawn(move || {
+            let (changes, _) = conn_b
+                .execute(
+                    "INSERT INTO items (name) VALUES (?1)",
+                    &[SqlValue::from("committed")],
+                )
+                .expect("independent write succeeds");
+            assert_eq!(changes, 1);
+        });
+
+        thread_a.join().expect("join A");
+        thread_b.join().expect("join B");
+
+        let rows = conn
+            .query("SELECT name FROM items ORDER BY name ASC", &[])
+            .expect("query items");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].get_string(0).unwrap(), "committed");
     }
 }

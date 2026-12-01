@@ -10,7 +10,16 @@ const props = defineProps<{
 
 const kind = computed(() => {
     const v = `${props.os ?? ''} ${props.osName ?? ''}`.toLowerCase()
-    if (v.includes('linux') || v.includes('debian') || v.includes('ubuntu') || v.includes('alpine') || v.includes('centos') || v.includes('rocky') || v.includes('alma') || v.includes('arch')) {
+    if (
+        v.includes('linux') ||
+        v.includes('debian') ||
+        v.includes('ubuntu') ||
+        v.includes('alpine') ||
+        v.includes('centos') ||
+        v.includes('rocky') ||
+        v.includes('alma') ||
+        v.includes('arch')
+    ) {
         return 'linux'
     }
     if (v.includes('win')) return 'windows'

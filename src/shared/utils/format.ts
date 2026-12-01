@@ -1,27 +1,41 @@
+function fillCryptoRandom(buf: Uint8Array): Uint8Array {
+    if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+        throw new Error('当前浏览器环境不支持安全随机源 (Web Crypto)，请使用 HTTPS 或现代浏览器')
+    }
+    crypto.getRandomValues(buf)
+    return buf
+}
+
 export function randomUuid(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
         return crypto.randomUUID()
     }
-    return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-        const r = (Math.random() * 16) | 0
-        const v = c === 'x' ? r : (r & 0x3) | 0x8
-        return v.toString(16)
-    })
+    // RFC 4122 v4 UUID backed strictly by Web Crypto CSPRNG (never falls back to Math.random).
+    const bytes = fillCryptoRandom(new Uint8Array(16))
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
 export function randomSecret(len = 24): string {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'
-    const arr = new Uint8Array(len)
-    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-        crypto.getRandomValues(arr)
-    } else {
-        for (let i = 0; i < len; i++) arr[i] = Math.floor(Math.random() * 256)
-    }
+    const arr = fillCryptoRandom(new Uint8Array(len))
     let out = ''
     for (let i = 0; i < len; i++) {
         out += chars[arr[i] % chars.length]
     }
     return out
+}
+
+/** Generates `byteLen` cryptographically random bytes encoded as standard Base64 (for Shadowsocks 2022 PSKs). */
+export function randomBase64Bytes(byteLen: number): string {
+    const arr = fillCryptoRandom(new Uint8Array(byteLen))
+    let bin = ''
+    for (let i = 0; i < arr.length; i++) {
+        bin += String.fromCharCode(arr[i])
+    }
+    return btoa(bin)
 }
 
 export function formatBytes(bytes: number): string {

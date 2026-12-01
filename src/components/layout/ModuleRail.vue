@@ -1,18 +1,22 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { ModuleMeta } from '../../shared/constants/modules'
 import type { ThemeName } from '../../composables/useTheme'
+import type { AuthUserView } from '../../shared/api/models'
+import type { ModuleMeta } from '../../shared/constants/modules'
 
 const props = defineProps<{
     modules: readonly ModuleMeta[]
     activeModule: string
     activeChild: string
     theme: ThemeName
+    user: AuthUserView | null
 }>()
 
 const emit = defineEmits<{
     (e: 'navigate', moduleId: string, childId?: string): void
     (e: 'toggleTheme'): void
+    (e: 'goPortal'): void
+    (e: 'logout'): void
 }>()
 
 // 整栏收起（64px 图标栏）
@@ -31,7 +35,6 @@ function isOpen(id: string) {
 watch(
     () => props.activeModule,
     (id) => {
-        // 进到带子项的模块时确保它是展开的，其它模块原样保留
         if (!props.modules.find((m) => m.id === id)?.children.length) return
         if (!isOpen(id)) openIds.value = [...openIds.value, id]
     },
@@ -42,13 +45,11 @@ function hasChildren(m: ModuleMeta) {
 }
 
 function activate(m: ModuleMeta) {
-    // 没有子项的模块只负责跳转，不影响其它模块的展开状态
     if (!hasChildren(m)) {
         emit('navigate', m.id)
         return
     }
 
-    // 已展开时：点的是当前模块就收起子项，点的是别的模块就跳回去（不收起）
     if (isOpen(m.id)) {
         if (props.activeModule === m.id) {
             openIds.value = openIds.value.filter((id) => id !== m.id)
@@ -71,11 +72,11 @@ function activate(m: ModuleMeta) {
         aria-label="模块导航">
         <!-- 品牌 -->
         <a
-            href="#/nodes"
+            href="/admin/nodes/machines"
             class="hidden md:flex"
             :class="expanded ? 'md:items-center md:gap-2 md:px-3.5' : 'md:flex-col md:items-center md:justify-center'"
-            title="Thorn"
-            @click.prevent="emit('navigate', 'nodes')">
+            title="Thorn Admin"
+            @click.prevent="emit('navigate', 'nodes', 'machines')">
             <svg viewBox="0 0 24 24" class="h-5 w-5 shrink-0" aria-hidden="true">
                 <defs>
                     <linearGradient
@@ -97,8 +98,13 @@ function activate(m: ModuleMeta) {
                 :class="expanded ? 'text-[14px]' : 'mt-1 text-[11.5px]'">
                 Thorn
             </span>
+            <span
+                v-if="expanded"
+                class="ml-auto rounded bg-primary/15 px-1.5 py-0.5 text-[9.5px] font-semibold tracking-wider text-primary uppercase">
+                Admin
+            </span>
         </a>
-        <div class="mx-1.5 mb-1.5 hidden h-px bg-base-300/60 md:block" />
+        <div class="mx-1.5 my-2 hidden h-px bg-base-300/60 md:block" />
 
         <!-- 模块：根项点击展开 / 收起 -->
         <div class="flex flex-1 items-stretch md:flex-none md:flex-col md:gap-0.5 md:px-1.5">
@@ -153,7 +159,7 @@ function activate(m: ModuleMeta) {
                     </svg>
                 </button>
 
-                <!-- 子项：缩进只留一点点，贴着根项下方 -->
+                <!-- 子项 -->
                 <div
                     v-if="expanded && hasChildren(m) && isOpen(m.id)"
                     class="mb-0.5 hidden flex-col gap-px pl-1 md:flex">
@@ -163,12 +169,14 @@ function activate(m: ModuleMeta) {
                         type="button"
                         class="flex items-center gap-2 rounded-md py-1 pr-2 pl-3 text-left transition-colors"
                         :class="
-                            activeChild === child.id
+                            activeModule === m.id && activeChild === child.id
                                 ? 'bg-base-content/[0.08] text-base-content'
                                 : 'text-base-content/65 hover:bg-base-content/[0.05] hover:text-base-content'
                         "
                         @click="emit('navigate', m.id, child.id)">
-                        <span class="dot shrink-0" :class="activeChild === child.id ? 'bg-primary' : ''" />
+                        <span
+                            class="dot shrink-0"
+                            :class="activeModule === m.id && activeChild === child.id ? 'bg-primary' : ''" />
                         <span class="truncate text-[12px] leading-tight">{{ child.label }}</span>
                     </button>
                 </div>
@@ -177,8 +185,56 @@ function activate(m: ModuleMeta) {
 
         <div class="hidden flex-1 md:block" />
 
+        <!-- 当前管理员与前台切换 -->
+        <div v-if="user" class="hidden md:block md:px-1.5">
+            <div class="mx-0.5 mb-1.5 h-px bg-base-300/60" />
+            <div v-if="expanded" class="mb-1.5 rounded-md bg-base-content/[0.045] px-2 py-1.5">
+                <div class="truncate text-[12px] font-medium text-base-content/90">{{ user.display_name }}</div>
+                <div class="truncate text-[10.5px] text-base-content/55">{{ user.group_name }}</div>
+            </div>
+            <button
+                v-if="user.can_access_portal"
+                type="button"
+                class="flex h-7 w-full items-center rounded-md px-2 text-base-content/65 transition-colors hover:bg-base-content/[0.06] hover:text-base-content"
+                :class="expanded ? 'justify-start gap-2' : 'justify-center'"
+                title="前往前台用户门户"
+                @click="emit('goPortal')">
+                <svg
+                    viewBox="0 0 24 24"
+                    class="h-3.5 w-3.5 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true">
+                    <path d="M14 4h6v6M10 14 20 4M18 13v6a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h6" />
+                </svg>
+                <span v-if="expanded" class="text-[11.5px] leading-none">前台门户</span>
+            </button>
+            <button
+                type="button"
+                class="flex h-7 w-full items-center rounded-md px-2 text-base-content/65 transition-colors hover:bg-error/10 hover:text-error"
+                :class="expanded ? 'justify-start gap-2' : 'justify-center'"
+                title="退出登录"
+                @click="emit('logout')">
+                <svg
+                    viewBox="0 0 24 24"
+                    class="h-3.5 w-3.5 shrink-0"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.6"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true">
+                    <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />
+                </svg>
+                <span v-if="expanded" class="text-[11.5px] leading-none">退出登录</span>
+            </button>
+        </div>
+
         <!-- 底部：主题 + 收起 -->
-        <div class="flex items-center pr-1 md:flex-col md:gap-0.5 md:px-1.5 md:pr-0">
+        <div class="flex items-center pr-1 md:mt-1 md:flex-col md:gap-0.5 md:px-1.5 md:pr-0">
             <button
                 type="button"
                 class="flex h-10 w-11 flex-col items-center justify-center gap-1 rounded-md text-base-content/60 transition-colors hover:bg-base-content/[0.06] hover:text-base-content md:h-auto md:w-full md:py-1.5"

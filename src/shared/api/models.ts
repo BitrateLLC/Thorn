@@ -172,3 +172,181 @@ export interface UpdateNodeReq {
     config: Record<string, unknown>
     users: Record<string, unknown>[]
 }
+
+// ---- PBAC / IAM / Auth ----
+
+export type PolicyEffect = 'allow' | 'deny'
+
+export interface PolicyCondition {
+    scopes?: string[]
+    regions?: string[]
+    resource_ids?: string[]
+    ip_prefixes?: string[]
+}
+
+export interface PolicyStatement {
+    effect: PolicyEffect
+    actions: string[]
+    resources: string[]
+    conditions?: PolicyCondition
+    description?: string
+}
+
+export interface PermissionGrant {
+    code: string
+    effect: PolicyEffect
+}
+
+export interface PermissionView {
+    id: number
+    code: string
+    name: string
+    resource: string
+    action: string
+    category: string
+    description: string
+    is_system: boolean
+    created_at: number
+}
+
+export interface CreatePermissionReq {
+    code: string
+    name: string
+    resource: string
+    action: string
+    category: string
+    description: string
+}
+
+export interface PermissionGroupView {
+    id: number
+    slug: string
+    name: string
+    description: string
+    is_admin: boolean
+    is_system: boolean
+    enabled: boolean
+    grants: PermissionGrant[]
+    policies: PolicyStatement[]
+    user_count: number
+    created_at: number
+    updated_at: number
+}
+
+export interface CreateGroupReq {
+    slug: string
+    name: string
+    description: string
+    is_admin: boolean
+    enabled: boolean
+    grants: PermissionGrant[]
+    policies: PolicyStatement[]
+}
+
+export interface UpdateGroupReq {
+    name: string
+    description: string
+    is_admin: boolean
+    enabled: boolean
+    grants: PermissionGrant[]
+    policies: PolicyStatement[]
+}
+
+export interface UserView {
+    id: number
+    username: string
+    display_name: string
+    email: string
+    group_id: number
+    group_slug: string
+    group_name: string
+    group_is_admin: boolean
+    enabled: boolean
+    remark: string
+    last_login_at: number | null
+    last_login_ip: string | null
+    created_at: number
+    updated_at: number
+}
+
+export interface CreateUserReq {
+    username: string
+    display_name: string
+    email: string
+    password: string
+    group_id: number
+    enabled: boolean
+    remark: string
+}
+
+export interface UpdateUserReq {
+    display_name: string
+    email: string
+    group_id: number
+    enabled: boolean
+    remark: string
+    password?: string
+}
+
+export interface AuthConfigView {
+    allow_register: boolean
+}
+
+export interface AuthUserView {
+    id: number
+    username: string
+    display_name: string
+    email: string
+    group_id: number
+    group_slug: string
+    group_name: string
+    group_is_admin: boolean
+    session_scope: 'portal' | 'admin' | string
+    can_access_admin: boolean
+    can_access_portal: boolean
+    effective_permissions: string[]
+    policies: PolicyStatement[]
+    last_login_at: number | null
+}
+
+export interface AuthSessionView {
+    token: string
+    expires_at: number
+    scope: 'portal' | 'admin' | string
+    user: AuthUserView
+}
+
+export interface PortalServiceItem {
+    machine_id: string
+    name: string
+    region: string | null
+    online: boolean
+    running_nodes: number
+    protocols: string[]
+}
+
+export interface PortalSummaryView {
+    user: AuthUserView
+    machines_total: number
+    machines_online: number
+    nodes_running: number
+    active_regions: string[]
+    services: PortalServiceItem[]
+}
+
+export interface EvaluatePbacReq {
+    user_id?: number
+    group_id?: number
+    action: string
+    resource?: string
+    scope?: string
+    region?: string
+    resource_id?: string
+    client_ip?: string
+}
+
+export interface EvalDecisionView {
+    allowed: boolean
+    matched_effect: PolicyEffect | null
+    reason: string
+}

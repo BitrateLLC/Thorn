@@ -81,6 +81,8 @@ pub enum AgentMessage {
     Hello {
         machine_id: String,
         #[serde(default)]
+        boot_id: Option<String>,
+        #[serde(default)]
         version: String,
         #[serde(default)]
         current_revision: u64,
@@ -97,6 +99,8 @@ pub enum AgentMessage {
     },
     ReportMetrics {
         batch_id: u64,
+        #[serde(default)]
+        boot_id: Option<String>,
         #[serde(default)]
         timestamp: u64,
         #[serde(default)]

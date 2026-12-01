@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::modules::machines::contracts::DispatchResult;
 use crate::modules::machines::features::dispatch_sync_nodes;
 use crate::modules::nodes::contracts::{
     CreateNodeReq, DeleteNodeResponse, NodeMutationResponse, NodeView, UpdateNodeReq,
@@ -7,6 +8,21 @@ use crate::modules::nodes::contracts::{
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::rose_protocol::{is_integrated_quic_protocol, is_supported_protocol};
 use serde_json::Value;
+use thorn_data::entities::NodeEntity;
+
+fn project_node_view(row: NodeEntity, is_online: bool) -> NodeView {
+    let mut v = NodeView::from(row);
+    if !v.enabled {
+        v.runtime_status = "disabled".to_string();
+        v.active_conns = 0;
+        v.online_users.clear();
+    } else if !is_online && v.runtime_status == "running" {
+        v.runtime_status = "offline".to_string();
+        v.active_conns = 0;
+        v.online_users.clear();
+    }
+    v
+}
 
 pub async fn list_nodes(state: &AppState, machine_id: Option<&str>) -> AppResult<Vec<NodeView>> {
     let rows = state.nodes.list(machine_id)?;
@@ -15,21 +31,15 @@ pub async fn list_nodes(state: &AppState, machine_id: Option<&str>) -> AppResult
         .into_iter()
         .map(|row| {
             let is_online = online.contains(&row.machine_id);
-            let mut v = NodeView::from(row);
-            if !v.enabled {
-                v.runtime_status = "disabled".to_string();
-                v.active_conns = 0;
-            } else if !is_online && v.runtime_status == "running" {
-                v.runtime_status = "offline".to_string();
-                v.active_conns = 0;
-            }
-            v
+            project_node_view(row, is_online)
         })
         .collect())
 }
 
-pub fn get_node(state: &AppState, id: u64) -> AppResult<NodeView> {
-    Ok(NodeView::from(state.nodes.require(id)?))
+pub async fn get_node(state: &AppState, id: u64) -> AppResult<NodeView> {
+    let row = state.nodes.require(id)?;
+    let is_online = state.hub.is_online(&row.machine_id).await;
+    Ok(project_node_view(row, is_online))
 }
 
 pub async fn create_node(state: &AppState, req: CreateNodeReq) -> AppResult<NodeMutationResponse> {
@@ -39,6 +49,9 @@ pub async fn create_node(state: &AppState, req: CreateNodeReq) -> AppResult<Node
     let protocol = req.protocol.trim().to_ascii_lowercase();
     let listen = normalize_listen(&req.listen);
     validate_node_fields(&req.name, &protocol, req.port, &req.config, &req.users)?;
+    if req.enabled {
+        check_listen_conflict(state, &machine_id, None, &protocol, &req.config, &listen, req.port)?;
+    }
 
     let tag = req
         .tag
@@ -64,6 +77,7 @@ pub async fn create_node(state: &AppState, req: CreateNodeReq) -> AppResult<Node
 
     let dispatch =
         dispatch_sync_nodes(state, &machine_id, &format!("node '{}' created", row.tag)).await?;
+    let is_online = state.hub.is_online(&machine_id).await;
     tracing::info!(
         event = "node.created",
         node_id = row.id,
@@ -77,7 +91,7 @@ pub async fn create_node(state: &AppState, req: CreateNodeReq) -> AppResult<Node
         "created node"
     );
     Ok(NodeMutationResponse {
-        node: NodeView::from(row),
+        node: project_node_view(row, is_online),
         dispatch,
     })
 }
@@ -95,6 +109,17 @@ pub async fn update_node(
         return Err(AppError::bad_request("node tag must not be empty"));
     }
     validate_node_fields(&req.name, &protocol, req.port, &req.config, &req.users)?;
+    if req.enabled {
+        check_listen_conflict(
+            state,
+            &existing.machine_id,
+            Some(id),
+            &protocol,
+            &req.config,
+            &listen,
+            req.port,
+        )?;
+    }
 
     let config_json =
         serde_json::to_string(&req.config).map_err(|e| AppError::bad_request(e.to_string()))?;
@@ -120,8 +145,9 @@ pub async fn update_node(
         &format!("node '{}' updated", row.tag),
     )
     .await?;
+    let is_online = state.hub.is_online(&existing.machine_id).await;
     Ok(NodeMutationResponse {
-        node: NodeView::from(row),
+        node: project_node_view(row, is_online),
         dispatch,
     })
 }
@@ -133,6 +159,42 @@ pub async fn toggle_node(
 ) -> AppResult<NodeMutationResponse> {
     let existing = state.nodes.require(id)?;
     let next_enabled = enabled.unwrap_or(!existing.enabled);
+
+    // Idempotent no-op when already in the requested state: keep runtime_status & revision untouched.
+    if next_enabled == existing.enabled {
+        let machine = state.machines.require(&existing.machine_id)?;
+        let enabled_count = state
+            .nodes
+            .list(Some(&existing.machine_id))?
+            .into_iter()
+            .filter(|n| n.enabled)
+            .count();
+        let is_online = state.hub.is_online(&existing.machine_id).await;
+        return Ok(NodeMutationResponse {
+            node: project_node_view(existing, is_online),
+            dispatch: DispatchResult {
+                machine_id: machine.machine_id,
+                revision: machine.desired_revision,
+                pushed: false,
+                node_count: enabled_count,
+            },
+        });
+    }
+
+    if next_enabled {
+        let cfg: Value = serde_json::from_str(&existing.config_json)
+            .unwrap_or_else(|_| Value::Object(Default::default()));
+        check_listen_conflict(
+            state,
+            &existing.machine_id,
+            Some(id),
+            &existing.protocol,
+            &cfg,
+            &existing.listen,
+            existing.port,
+        )?;
+    }
+
     let (row, _rev) =
         state
             .nodes
@@ -144,8 +206,9 @@ pub async fn toggle_node(
         &format!("node '{}' {label}", row.tag),
     )
     .await?;
+    let is_online = state.hub.is_online(&existing.machine_id).await;
     Ok(NodeMutationResponse {
-        node: NodeView::from(row),
+        node: project_node_view(row, is_online),
         dispatch,
     })
 }
@@ -177,8 +240,9 @@ pub async fn update_node_users(
         &format!("node '{}' users updated ({user_count} user(s))", row.tag),
     )
     .await?;
+    let is_online = state.hub.is_online(&existing.machine_id).await;
     Ok(NodeMutationResponse {
-        node: NodeView::from(row),
+        node: project_node_view(row, is_online),
         dispatch,
     })
 }
@@ -214,6 +278,69 @@ fn normalize_listen(listen: &str) -> String {
     }
 }
 
+fn transport_layers(protocol: &str, config: &Value) -> (bool, bool) {
+    // Returns (uses_tcp, uses_udp)
+    if is_integrated_quic_protocol(protocol) {
+        return (false, true);
+    }
+    let tr_type = config
+        .get("transport")
+        .and_then(|t| t.get("type"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "tcp".to_string());
+    if matches!(tr_type.as_str(), "quic" | "mkcp") {
+        return (false, true);
+    }
+    let udp_also = matches!(protocol, "shadowsocks" | "dokodemo")
+        && config
+            .get("udp")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    (true, udp_also)
+}
+
+fn listen_addrs_overlap(a: &str, b: &str) -> bool {
+    let na = a.trim().trim_matches(|c| c == '[' || c == ']');
+    let nb = b.trim().trim_matches(|c| c == '[' || c == ']');
+    if na.eq_ignore_ascii_case(nb) {
+        return true;
+    }
+    let is_wild = |s: &str| matches!(s, "0.0.0.0" | "::" | "");
+    is_wild(na) || is_wild(nb)
+}
+
+fn check_listen_conflict(
+    state: &AppState,
+    machine_id: &str,
+    exclude_id: Option<u64>,
+    protocol: &str,
+    config: &Value,
+    listen: &str,
+    port: u16,
+) -> AppResult<()> {
+    let (new_tcp, new_udp) = transport_layers(protocol, config);
+    let peers = state.nodes.list(Some(machine_id))?;
+    for peer in peers {
+        if !peer.enabled || exclude_id == Some(peer.id as u64) || peer.port != port {
+            continue;
+        }
+        if !listen_addrs_overlap(&peer.listen, listen) {
+            continue;
+        }
+        let peer_cfg: Value = serde_json::from_str(&peer.config_json)
+            .unwrap_or_else(|_| Value::Object(Default::default()));
+        let (peer_tcp, peer_udp) = transport_layers(&peer.protocol, &peer_cfg);
+        if (new_tcp && peer_tcp) || (new_udp && peer_udp) {
+            return Err(AppError::conflict(format!(
+                "listen conflict on {listen}:{port} with enabled node '{}' (#{}, {}:{})",
+                peer.tag, peer.id, peer.listen, peer.port
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn validate_node_fields(
     name: &str,
     protocol: &str,
@@ -235,6 +362,25 @@ fn validate_node_fields(
     let obj = config
         .as_object()
         .ok_or_else(|| AppError::bad_request("config must be a JSON object"))?;
+
+    if let Some(tr_val) = obj.get("transport").filter(|v| !v.is_null()) {
+        if is_integrated_quic_protocol(protocol) {
+            return Err(AppError::bad_request(format!(
+                "protocol '{protocol}' uses built-in QUIC transport and does not accept 'transport'"
+            )));
+        }
+        let tr_obj = tr_val
+            .as_object()
+            .ok_or_else(|| AppError::bad_request("config.transport must be a JSON object"))?;
+        if let Some(ty) = tr_obj.get("type") {
+            if !ty.is_string() {
+                return Err(AppError::bad_request(
+                    "config.transport.type must be a string",
+                ));
+            }
+        }
+    }
+
     let has_tls = obj.get("tls").is_some_and(|v| !v.is_null());
     let has_reality = obj.get("reality").is_some_and(|v| !v.is_null());
     if has_tls && has_reality {
@@ -242,10 +388,13 @@ fn validate_node_fields(
             "cannot enable both 'tls' and 'reality' on the same node",
         ));
     }
-    if is_integrated_quic_protocol(protocol) && obj.get("transport").is_some_and(|v| !v.is_null()) {
-        return Err(AppError::bad_request(format!(
-            "protocol '{protocol}' uses built-in QUIC transport and does not accept 'transport'"
-        )));
+    if has_tls && !obj["tls"].is_object() {
+        return Err(AppError::bad_request("config.tls must be a JSON object"));
+    }
+    if has_reality && !obj["reality"].is_object() {
+        return Err(AppError::bad_request(
+            "config.reality must be a JSON object",
+        ));
     }
     for (i, u) in users.iter().enumerate() {
         if !u.is_object() {

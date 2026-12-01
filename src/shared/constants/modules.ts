@@ -1,6 +1,8 @@
 export interface ModuleChild {
     id: string
     label: string
+    path: string
+    permission?: string
 }
 
 export interface ModuleMeta {
@@ -8,7 +10,7 @@ export interface ModuleMeta {
     label: string
     /** 模块栏 hover 提示，一句话说明这个模块管什么 */
     hint: string
-    /** hash 路由地址 */
+    /** Vue Router 路径 */
     path: string
     /** 24×24 viewBox 的图标路径，统一 stroke 线条 */
     icon: string[]
@@ -17,8 +19,7 @@ export interface ModuleMeta {
 }
 
 /**
- * 产品级模块。新增模块只需在这里加一项，并在 App.vue 的视图表里登记组件；
- * 给 children 加一项，模块栏的下拉里就会自动出现对应子项。
+ * 后台产品级模块。
  * 强调色不按模块区分：琥珀只表示主操作与选中，其余颜色只表示状态。
  */
 export const MODULES: ModuleMeta[] = [
@@ -26,7 +27,7 @@ export const MODULES: ModuleMeta[] = [
         id: 'nodes',
         label: '代理节点',
         hint: 'Rose Agent 接入、节点配置与实时下发',
-        path: '#/nodes',
+        path: '/admin/nodes/machines',
         icon: [
             'M12 4.5a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4Z',
             'M5.5 15.1a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4Z',
@@ -34,16 +35,32 @@ export const MODULES: ModuleMeta[] = [
             'M12 8.9v2.2M10.4 11.9 6.9 14.6M13.6 11.9l3.5 2.7',
         ],
         children: [
-            { id: 'machines', label: '机器管理' },
-            { id: 'nodes', label: '节点管理' },
-            { id: 'logs', label: '下发日志' },
+            { id: 'machines', label: '机器管理', path: '/admin/nodes/machines', permission: 'machines:read' },
+            { id: 'nodes', label: '节点管理', path: '/admin/nodes/nodes', permission: 'nodes:read' },
+            { id: 'logs', label: '下发日志', path: '/admin/nodes/logs', permission: 'logs:read' },
+        ],
+    },
+    {
+        id: 'users',
+        label: '用户权限',
+        hint: '用户管理、权限组与 PBAC 策略控制',
+        path: '/admin/users/list',
+        icon: [
+            'M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19',
+            'M10 10.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z',
+            'M17.5 10.5 20 11.7v2.4c0 2-1.1 3.7-2.5 4.4-1.4-.7-2.5-2.4-2.5-4.4v-2.4l2.5-1.2Z',
+        ],
+        children: [
+            { id: 'list', label: '用户管理', path: '/admin/users/list', permission: 'users:read' },
+            { id: 'groups', label: '权限组', path: '/admin/users/groups', permission: 'groups:read' },
+            { id: 'permissions', label: '权限与策略', path: '/admin/users/permissions', permission: 'groups:read' },
         ],
     },
     {
         id: 'gateway',
         label: 'AI 网关',
         hint: '模型路由、密钥与用量策略',
-        path: '#/gateway',
+        path: '/admin/gateway',
         icon: [
             'M12 3.5l1.9 5.6 5.6 1.9-5.6 1.9L12 18.5l-1.9-5.6L4.5 11l5.6-1.9Z',
             'M18.5 16.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7Z',
@@ -54,7 +71,7 @@ export const MODULES: ModuleMeta[] = [
         id: 'idc',
         label: 'IDC 机房',
         hint: '机柜、带宽与上架资源',
-        path: '#/idc',
+        path: '/admin/idc',
         icon: ['M4 5.5h16v5H4ZM4 14h16v5H4Z', 'M7.5 8h.01M7.5 16.5h.01', 'M12 10.5v3.5'],
         children: [],
     },

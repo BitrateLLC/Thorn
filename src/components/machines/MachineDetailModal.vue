@@ -204,9 +204,7 @@ const downPath = computed(() => sparkPath('down'))
             <section>
                 <div class="mb-2 flex items-baseline justify-between gap-2">
                     <span class="micro">当前速度</span>
-                    <span
-                        class="num text-[11px]"
-                        :class="!machine.online ? 'text-error/80' : 'text-base-content/60'">
+                    <span class="num text-[11px]" :class="!machine.online ? 'text-error/80' : 'text-base-content/60'">
                         {{
                             !machine.online
                                 ? '机器离线'
@@ -326,7 +324,10 @@ const downPath = computed(() => sparkPath('down'))
                         <div class="num mt-1 flex items-center gap-1.5 text-[12.5px]">
                             <span>{{ machine.virtualization ?? '-' }}</span>
                             <span class="text-base-content/35">/</span>
-                            <span :class="machine.tcp_cc?.toLowerCase().includes('bbr') ? 'text-success font-medium' : ''">
+                            <span
+                                :class="
+                                    machine.tcp_cc?.toLowerCase().includes('bbr') ? 'text-success font-medium' : ''
+                                ">
                                 {{ machine.tcp_cc ?? '-' }}
                             </span>
                         </div>

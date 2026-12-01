@@ -1,16 +1,26 @@
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use thorn_data::entities::SyncLogEntity;
 use thorn_data::{AppliedMigration, SqlValue, SqliteConnection, list_applied_migrations};
 
 #[derive(Clone)]
 pub struct SyncLogRepository {
     conn: SqliteConnection,
+    write_failures: Arc<AtomicU64>,
 }
 
 impl SyncLogRepository {
     pub fn new(conn: SqliteConnection) -> Self {
-        Self { conn }
+        Self {
+            conn,
+            write_failures: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn write_failures(&self) -> u64 {
+        self.write_failures.load(Ordering::Relaxed)
     }
 
     pub fn applied_migrations(&self) -> AppResult<Vec<AppliedMigration>> {
@@ -25,7 +35,7 @@ impl SyncLogRepository {
         detail: impl Into<String>,
     ) {
         let now = Utc::now().timestamp();
-        let _ = self.conn.execute(
+        if let Err(err) = self.conn.execute(
             "INSERT INTO sync_logs (machine_id, event_type, revision, detail, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             &[
@@ -35,7 +45,17 @@ impl SyncLogRepository {
                 SqlValue::from(detail.into()),
                 SqlValue::from(now),
             ],
-        );
+        ) {
+            let failures = self.write_failures.fetch_add(1, Ordering::Relaxed) + 1;
+            tracing::warn!(
+                event = "audit.write_failed",
+                machine_id = %machine_id,
+                event_type = %event_type,
+                failures,
+                error = %err,
+                "failed to persist sync_log entry"
+            );
+        }
     }
 
     pub fn list(&self, machine_id: Option<&str>, limit: usize) -> AppResult<Vec<SyncLogEntity>> {

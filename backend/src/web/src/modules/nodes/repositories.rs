@@ -1,7 +1,7 @@
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
 use thorn_data::entities::NodeEntity;
-use thorn_data::{SqlRow, SqlValue, SqliteConnection};
+use thorn_data::{SqlRow, SqlTx, SqlValue, SqliteConnection};
 
 #[derive(Clone)]
 pub struct NodeRepository {
@@ -217,6 +217,27 @@ impl NodeRepository {
         let now = Utc::now().timestamp();
         self.conn
             .transaction(|tx| {
+                // Preserve historical traffic accounting on the machine before deleting the node row.
+                if let Some(row) = tx.query_one(
+                    "SELECT total_up, total_down FROM nodes WHERE id = ?1 AND machine_id = ?2",
+                    &[SqlValue::from(id), SqlValue::from(machine_id)],
+                )? {
+                    let up = row.get_i64(0).unwrap_or(0).max(0) as u64;
+                    let down = row.get_i64(1).unwrap_or(0).max(0) as u64;
+                    if up > 0 || down > 0 {
+                        tx.execute(
+                            "UPDATE machines
+                             SET archived_up = archived_up + ?1,
+                                 archived_down = archived_down + ?2
+                             WHERE machine_id = ?3",
+                            &[
+                                SqlValue::from(up),
+                                SqlValue::from(down),
+                                SqlValue::from(machine_id),
+                            ],
+                        )?;
+                    }
+                }
                 tx.execute("DELETE FROM nodes WHERE id = ?1", &[SqlValue::from(id)])?;
                 bump_machine_revision(tx, machine_id, now)
             })
@@ -224,7 +245,7 @@ impl NodeRepository {
     }
 }
 
-fn bump_machine_revision(tx: &SqliteConnection, machine_id: &str, now: i64) -> Result<u64, String> {
+fn bump_machine_revision(tx: &SqlTx<'_>, machine_id: &str, now: i64) -> Result<u64, String> {
     tx.execute(
         "UPDATE machines SET desired_revision = desired_revision + 1, updated_at = ?1 WHERE machine_id = ?2",
         &[SqlValue::from(now), SqlValue::from(machine_id)],
