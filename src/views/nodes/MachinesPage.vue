@@ -24,7 +24,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-    <main class="mx-auto flex w-full max-w-[1560px] flex-1 flex-col gap-4 px-4 pt-3.5 pb-5 lg:px-5">
+    <main class="page-shell flex flex-1 flex-col gap-4 pt-4 pb-5">
         <OverviewBar class="rise" :overview="overview" :traffic="traffic" />
 
         <div class="mt-1 flex flex-wrap items-center justify-between gap-3">

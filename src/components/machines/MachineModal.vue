@@ -228,7 +228,8 @@ function submit() {
                 </div>
             </div>
             <div v-else class="rounded-lg bg-base-200/50 px-3 py-2 text-[11.5px] text-base-content/65">
-                认证 Token 已与普通资料解耦；如需更换凭据，请在「接入配置」中点击「轮换 Token」（轮换后旧连接将立即下线）。
+                认证 Token 已与普通资料解耦；如需更换凭据，请在「接入配置」中点击「轮换
+                Token」（轮换后旧连接将立即下线）。
             </div>
 
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">

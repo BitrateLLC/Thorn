@@ -9,7 +9,15 @@
         "preview": "vite preview"
     },
     "dependencies": {
+        "@tanstack/vue-table": "^8.21.3",
+        "class-variance-authority": "^0.7.1",
+        "clsx": "^2.1.1",
         "flag-icons": "^7.6.0",
+        "gsap": "^3.15.1",
+        "misans": "^5.0.0",
+        "monaco-editor": "^0.58.0",
+        "reka-ui": "^2.12.0",
+        "tailwind-merge": "^3.7.3",
         "vue": "^3.5.13",
         "vue-router": "^4.6.5"
     },

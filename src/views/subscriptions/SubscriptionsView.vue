@@ -2,14 +2,17 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ModalShell from '../../components/layout/ModalShell.vue'
+import ModuleHeader from '../../components/layout/ModuleHeader.vue'
+import Switch from '../../components/ui/Switch.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
+import { findModule } from '../../shared/constants/modules'
+import { useI18n } from '../../i18n'
 import type {
     NodeView,
     SubEndpointView,
     SubOrderView,
     SubPlanView,
-    SubTemplateView,
     SubscriptionPreviewResponse,
     UserSubscriptionView,
     UserView,
@@ -23,9 +26,17 @@ const GIB = 1024 * 1024 * 1024
 
 const route = useRoute()
 const { hasPermission } = useAuth()
+const { t } = useI18n()
 const { pushToast } = useToast()
 
 const activeTab = computed(() => String(route.meta.child || 'endpoints'))
+
+/** 页面标题跟随当前二级页面 */
+const pageTitle = computed(() => {
+    const mod = findModule('subscriptions')
+    const current = mod?.children.find((c) => c.id === activeTab.value)
+    return current ? t(current.label) : t('nav.subscriptions')
+})
 const canWrite = computed(() => hasPermission('subscriptions:write'))
 
 const loading = ref(false)
@@ -33,19 +44,17 @@ const endpoints = ref<SubEndpointView[]>([])
 const plans = ref<SubPlanView[]>([])
 const userSubs = ref<UserSubscriptionView[]>([])
 const orders = ref<SubOrderView[]>([])
-const templates = ref<SubTemplateView[]>([])
 const physicalNodes = ref<NodeView[]>([])
 const allUsers = ref<UserView[]>([])
 
 async function refreshAll() {
     loading.value = true
     try {
-        const [eps, pls, subs, ords, tpls, nodesRes, usersRes] = await Promise.allSettled([
+        const [eps, pls, subs, ords, nodesRes, usersRes] = await Promise.allSettled([
             subscriptionApi.listEndpoints(),
             subscriptionApi.listPlans(),
             subscriptionApi.listUserSubscriptions(),
             subscriptionApi.listOrders(),
-            subscriptionApi.listTemplates(),
             hasPermission('nodes:read') ? nodeApi.list() : Promise.resolve([] as NodeView[]),
             hasPermission('users:read') ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
         ])
@@ -61,17 +70,12 @@ async function refreshAll() {
         else pushErr('订阅', subs)
         if (ords.status === 'fulfilled') orders.value = ords.value
         else pushErr('订单', ords)
-        if (tpls.status === 'fulfilled') templates.value = tpls.value
-        else pushErr('模板', tpls)
         if (nodesRes.status === 'fulfilled') physicalNodes.value = nodesRes.value
         else pushErr('物理节点', nodesRes)
         if (usersRes.status === 'fulfilled') allUsers.value = usersRes.value
         else pushErr('用户', usersRes)
         if (failed.length > 0) {
             pushToast('error', `部分数据拉取失败: ${failed.join('；')}`)
-        }
-        if (templates.value.length > 0 && !selectedTemplateType.value) {
-            selectTemplate(templates.value[0].client_type)
         }
     } catch (err) {
         pushToast('error', err instanceof Error ? err.message : String(err))
@@ -437,7 +441,10 @@ async function toggleSubSuspend(sub: UserSubscriptionView) {
             expires_at: sub.expires_at,
             reset_usage: false,
         })
-        pushToast('info', nextStatus === 'suspended' ? `已暂停 ${sub.username} 的订阅` : `已恢复 ${sub.username} 的订阅`)
+        pushToast(
+            'info',
+            nextStatus === 'suspended' ? `已暂停 ${sub.username} 的订阅` : `已恢复 ${sub.username} 的订阅`,
+        )
         await refreshAll()
     } catch (err) {
         pushToast('error', err instanceof Error ? err.message : String(err))
@@ -528,7 +535,11 @@ function buildSubUrl(token: string, target?: string, mode: 'full' | 'provider' =
 
 // ---- Orders ----
 async function confirmOrderPaid(order: SubOrderView) {
-    if (!window.confirm(`确认订单 ${order.order_no} 已收款，并立即为用户 ${order.username} 开通「${order.plan_name}」？`)) {
+    if (
+        !window.confirm(
+            `确认订单 ${order.order_no} 已收款，并立即为用户 ${order.username} 开通「${order.plan_name}」？`,
+        )
+    ) {
         return
     }
     try {
@@ -551,56 +562,6 @@ async function cancelOrderAdmin(order: SubOrderView) {
     }
 }
 
-// ---- Templates ----
-const selectedTemplateType = ref('')
-const tplName = ref('')
-const tplContent = ref('')
-const savingTpl = ref(false)
-
-function selectTemplate(clientType: string) {
-    selectedTemplateType.value = clientType
-    const found = templates.value.find((t) => t.client_type === clientType)
-    if (found) {
-        tplName.value = found.name
-        tplContent.value = found.content
-    }
-}
-
-async function saveTemplate() {
-    if (!selectedTemplateType.value) return
-    savingTpl.value = true
-    try {
-        const updated = await subscriptionApi.updateTemplate(
-            selectedTemplateType.value,
-            tplName.value.trim(),
-            tplContent.value,
-        )
-        templates.value = templates.value.map((t) => (t.client_type === updated.client_type ? updated : t))
-        pushToast('success', `已保存 ${updated.client_type} 模板`)
-    } catch (err) {
-        pushToast('error', err instanceof Error ? err.message : String(err))
-    } finally {
-        savingTpl.value = false
-    }
-}
-
-async function resetTemplate() {
-    if (!selectedTemplateType.value) return
-    if (!window.confirm(`确定将 ${selectedTemplateType.value} 模板恢复为内置默认？`)) return
-    savingTpl.value = true
-    try {
-        const updated = await subscriptionApi.resetTemplate(selectedTemplateType.value)
-        templates.value = templates.value.map((t) => (t.client_type === updated.client_type ? updated : t))
-        tplName.value = updated.name
-        tplContent.value = updated.content
-        pushToast('info', `已重置 ${updated.client_type} 模板`)
-    } catch (err) {
-        pushToast('error', err instanceof Error ? err.message : String(err))
-    } finally {
-        savingTpl.value = false
-    }
-}
-
 function formatPrice(cents: number, currency: string): string {
     if (cents <= 0) return '免费'
     const symbol = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : `${currency} `
@@ -618,16 +579,10 @@ function nodeOptionLabel(n: NodeView): string {
 </script>
 
 <template>
-    <div class="flex flex-col gap-5">
-        <!-- 顶部概览栏 -->
-        <section class="panel flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-            <div>
-                <h1 class="text-[16px] font-semibold tracking-tight">订阅分发与链式 Relay 编排</h1>
-                <p class="sub mt-0.5">
-                    将物理节点封装为直连或链式 Relay 订阅线路，自动同步订阅凭据（与节点静态用户共存），按客户端官方规范输出配置
-                </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
+    <div class="flex min-h-full flex-col">
+        <!-- 页头 -->
+        <ModuleHeader :title="pageTitle">
+            <template #actions>
                 <button
                     type="button"
                     class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px] font-normal"
@@ -656,396 +611,328 @@ function nodeOptionLabel(n: NodeView): string {
                     @click="openGrantModal">
                     + 发放 / 续期订阅
                 </button>
-            </div>
-        </section>
+            </template>
+        </ModuleHeader>
 
-        <!-- TAB 1: 发布线路 / 链式 Relay -->
-        <section v-if="activeTab === 'endpoints'" class="panel overflow-hidden">
-            <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
-                <div class="flex items-center gap-2">
-                    <span class="micro">发布线路</span>
-                    <span class="num text-[11px] text-base-content/60">{{ endpoints.length }}</span>
+        <main class="page-shell flex flex-1 flex-col gap-5 pt-4 pb-5">
+            <!-- TAB 1: 发布线路 / 链式 Relay -->
+            <section v-if="activeTab === 'endpoints'" class="panel overflow-hidden">
+                <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
+                    <div class="flex items-center gap-2">
+                        <span class="micro">发布线路</span>
+                        <span class="num text-[11px] text-base-content/60">{{ endpoints.length }}</span>
+                    </div>
+                    <span class="sub">
+                        支持 Mihomo (dialer-proxy) · sing-box (detour) · Surge (underlying-proxy) · Shadowrocket (chain)
+                    </span>
                 </div>
-                <span class="sub">
-                    支持 Mihomo (dialer-proxy) · sing-box (detour) · Surge (underlying-proxy) · Shadowrocket (chain)
-                </span>
-            </div>
 
-            <div v-if="endpoints.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
-                暂无发布线路。点击右上角「新增发布线路」，即可将物理节点编排为直连或「好线路 → 烂线路」链式 Relay 线路。
-            </div>
+                <div v-if="endpoints.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
+                    暂无发布线路。点击右上角「新增发布线路」，即可将物理节点编排为直连或「好线路 → 烂线路」链式 Relay
+                    线路。
+                </div>
 
-            <div v-else class="overflow-x-auto">
-                <table class="table table-sm w-full text-[12px]">
-                    <thead>
-                        <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
-                            <th>线路名称</th>
-                            <th>模式 / 转发链路</th>
-                            <th>客户端覆写</th>
-                            <th>倍率</th>
-                            <th>状态</th>
-                            <th class="text-right">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="ep in endpoints" :key="ep.id" class="border-b border-base-300/40">
-                            <td>
-                                <div class="font-medium">{{ ep.name }}</div>
-                                <div v-if="ep.remark" class="sub text-[11px]">{{ ep.remark }}</div>
-                            </td>
-                            <td>
-                                <div class="flex flex-wrap items-center gap-1">
+                <div v-else class="overflow-x-auto">
+                    <table class="table table-sm w-full text-[12px]">
+                        <thead>
+                            <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                                <th>线路名称</th>
+                                <th>模式 / 转发链路</th>
+                                <th>客户端覆写</th>
+                                <th>倍率</th>
+                                <th>状态</th>
+                                <th class="text-right">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="ep in endpoints" :key="ep.id" class="border-b border-base-300/40">
+                                <td>
+                                    <div class="font-medium">{{ ep.name }}</div>
+                                    <div v-if="ep.remark" class="sub text-[11px]">{{ ep.remark }}</div>
+                                </td>
+                                <td>
+                                    <div class="flex flex-wrap items-center gap-1">
+                                        <span
+                                            class="chip text-[10px]"
+                                            :class="ep.mode === 'chain' ? 'text-primary' : 'text-info'">
+                                            {{ ep.mode === 'chain' ? `${ep.hops.length} 跳 Relay` : '直连' }}
+                                        </span>
+                                        <template v-for="(hop, idx) in ep.hops" :key="hop.node_id">
+                                            <span v-if="idx > 0" class="text-base-content/40">→</span>
+                                            <span
+                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[11px]">
+                                                <span
+                                                    class="dot h-1.5 w-1.5"
+                                                    :class="hop.online ? 'dot-live' : 'dot-error'" />
+                                                <span>{{ hop.machine_name }}</span>
+                                                <span class="num text-[10px] uppercase text-base-content/60">
+                                                    {{ hop.protocol }}:{{ hop.port }}
+                                                </span>
+                                            </span>
+                                        </template>
+                                    </div>
+                                </td>
+                                <td class="num text-[11px] text-base-content/70">
+                                    <div v-if="ep.host_override">Host: {{ ep.host_override }}</div>
+                                    <div v-if="ep.port_override">Port: {{ ep.port_override }}</div>
+                                    <div v-if="ep.sni_override">SNI: {{ ep.sni_override }}</div>
+                                    <div v-if="Object.keys(ep.client_overrides ?? {}).length > 0" class="text-primary">
+                                        + 自定义 JSON ({{ Object.keys(ep.client_overrides).join(', ') }})
+                                    </div>
+                                    <span
+                                        v-if="
+                                            !ep.host_override &&
+                                            !ep.port_override &&
+                                            !ep.sni_override &&
+                                            Object.keys(ep.client_overrides ?? {}).length === 0
+                                        "
+                                        class="text-base-content/45">
+                                        默认
+                                    </span>
+                                </td>
+                                <td class="num">{{ ep.rate_multiplier }}x</td>
+                                <td>
                                     <span
                                         class="chip text-[10px]"
-                                        :class="ep.mode === 'chain' ? 'text-primary' : 'text-info'">
-                                        {{ ep.mode === 'chain' ? `${ep.hops.length} 跳 Relay` : '直连' }}
+                                        :class="ep.enabled ? 'text-success' : 'text-base-content/45'">
+                                        {{ ep.enabled ? '启用' : '停用' }}
                                     </span>
-                                    <template v-for="(hop, idx) in ep.hops" :key="hop.node_id">
-                                        <span v-if="idx > 0" class="text-base-content/40">→</span>
-                                        <span
-                                            class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[11px]">
-                                            <span
-                                                class="dot h-1.5 w-1.5"
-                                                :class="hop.online ? 'dot-live' : 'dot-error'" />
-                                            <span>{{ hop.machine_name }}</span>
-                                            <span class="num text-[10px] uppercase text-base-content/60">
-                                                {{ hop.protocol }}:{{ hop.port }}
-                                            </span>
-                                        </span>
-                                    </template>
-                                </div>
-                            </td>
-                            <td class="num text-[11px] text-base-content/70">
-                                <div v-if="ep.host_override">Host: {{ ep.host_override }}</div>
-                                <div v-if="ep.port_override">Port: {{ ep.port_override }}</div>
-                                <div v-if="ep.sni_override">SNI: {{ ep.sni_override }}</div>
-                                <div v-if="Object.keys(ep.client_overrides ?? {}).length > 0" class="text-primary">
-                                    + 自定义 JSON ({{ Object.keys(ep.client_overrides).join(', ') }})
-                                </div>
-                                <span
-                                    v-if="
-                                        !ep.host_override &&
-                                        !ep.port_override &&
-                                        !ep.sni_override &&
-                                        Object.keys(ep.client_overrides ?? {}).length === 0
-                                    "
-                                    class="text-base-content/45">
-                                    默认
-                                </span>
-                            </td>
-                            <td class="num">{{ ep.rate_multiplier }}x</td>
-                            <td>
-                                <span class="chip text-[10px]" :class="ep.enabled ? 'text-success' : 'text-base-content/45'">
-                                    {{ ep.enabled ? '启用' : '停用' }}
-                                </span>
-                            </td>
-                            <td class="text-right">
-                                <div class="inline-flex gap-1">
-                                    <button
-                                        v-if="canWrite"
-                                        type="button"
-                                        class="act"
-                                        @click="openEditEndpoint(ep)">
-                                        编辑
-                                    </button>
-                                    <button
-                                        v-if="canWrite"
-                                        type="button"
-                                        class="act text-error hover:!bg-error/10"
-                                        @click="removeEndpoint(ep)">
-                                        删除
-                                    </button>
-                                </div>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <!-- TAB 2: 订阅套餐 -->
-        <section v-else-if="activeTab === 'plans'" class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-            <div v-if="plans.length === 0" class="panel col-span-full py-12 text-center text-[12px] text-base-content/55">
-                暂无订阅套餐。请先创建发布线路，再添加套餐并勾选包含的线路。
-            </div>
-            <div v-for="p in plans" :key="p.id" class="panel flex flex-col gap-3 p-5">
-                <div class="flex items-start justify-between gap-2">
-                    <div>
-                        <div class="flex items-center gap-2">
-                            <h3 class="text-[14px] font-semibold">{{ p.name }}</h3>
-                            <span class="chip text-[10px]">{{ p.slug }}</span>
-                        </div>
-                        <p class="sub mt-1">{{ p.description || '无描述' }}</p>
-                    </div>
-                    <div class="text-right">
-                        <div class="readout text-[18px] font-semibold text-primary">
-                            {{ formatPrice(p.price_cents, p.currency) }}
-                        </div>
-                        <div class="sub num">{{ p.duration_days === 0 ? '永久' : `${p.duration_days} 天` }}</div>
-                    </div>
+                                </td>
+                                <td class="text-right">
+                                    <div class="inline-flex gap-1">
+                                        <button v-if="canWrite" type="button" class="act" @click="openEditEndpoint(ep)">
+                                            编辑
+                                        </button>
+                                        <button
+                                            v-if="canWrite"
+                                            type="button"
+                                            class="act text-error hover:!bg-error/10"
+                                            @click="removeEndpoint(ep)">
+                                            删除
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </div>
+            </section>
 
-                <div class="grid grid-cols-3 gap-2 rounded-lg bg-base-200/50 p-2.5 text-[11px]">
-                    <div>
-                        <div class="text-base-content/55">流量上限</div>
-                        <div class="num font-medium">
-                            {{ p.traffic_limit_bytes ? formatBytes(p.traffic_limit_bytes) : '不限' }}
+            <!-- TAB 2: 订阅套餐 -->
+            <section v-else-if="activeTab === 'plans'" class="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                <div
+                    v-if="plans.length === 0"
+                    class="panel col-span-full py-12 text-center text-[12px] text-base-content/55">
+                    暂无订阅套餐。请先创建发布线路，再添加套餐并勾选包含的线路。
+                </div>
+                <div v-for="p in plans" :key="p.id" class="panel flex flex-col gap-3 p-5">
+                    <div class="flex items-start justify-between gap-2">
+                        <div>
+                            <div class="flex items-center gap-2">
+                                <h3 class="text-[14px] font-semibold">{{ p.name }}</h3>
+                                <span class="chip text-[10px]">{{ p.slug }}</span>
+                            </div>
+                            <p class="sub mt-1">{{ p.description || '无描述' }}</p>
+                        </div>
+                        <div class="text-right">
+                            <div class="readout text-[18px] font-semibold text-primary">
+                                {{ formatPrice(p.price_cents, p.currency) }}
+                            </div>
+                            <div class="sub num">{{ p.duration_days === 0 ? '永久' : `${p.duration_days} 天` }}</div>
                         </div>
                     </div>
-                    <div>
-                        <div class="text-base-content/55">包含线路</div>
-                        <div class="num font-medium">{{ p.endpoint_count }} 条</div>
+
+                    <div class="grid grid-cols-3 gap-2 rounded-lg bg-base-200/50 p-2.5 text-[11px]">
+                        <div>
+                            <div class="text-base-content/55">流量上限</div>
+                            <div class="num font-medium">
+                                {{ p.traffic_limit_bytes ? formatBytes(p.traffic_limit_bytes) : '不限' }}
+                            </div>
+                        </div>
+                        <div>
+                            <div class="text-base-content/55">包含线路</div>
+                            <div class="num font-medium">{{ p.endpoint_count }} 条</div>
+                        </div>
+                        <div>
+                            <div class="text-base-content/55">设备上限</div>
+                            <div class="num font-medium">{{ p.device_limit ?? '不限' }}</div>
+                        </div>
                     </div>
-                    <div>
-                        <div class="text-base-content/55">设备上限</div>
-                        <div class="num font-medium">{{ p.device_limit ?? '不限' }}</div>
+
+                    <div class="mt-auto flex items-center justify-between pt-2">
+                        <div class="flex gap-1.5">
+                            <span class="chip text-[10px]" :class="p.enabled ? 'text-success' : 'text-error'">
+                                {{ p.enabled ? '启用' : '停用' }}
+                            </span>
+                            <span class="chip text-[10px]" :class="p.visible ? 'text-info' : 'text-base-content/50'">
+                                {{ p.visible ? '前台可见' : '隐藏' }}
+                            </span>
+                        </div>
+                        <div v-if="canWrite" class="flex gap-1">
+                            <button type="button" class="act" @click="openEditPlan(p)">编辑</button>
+                            <button type="button" class="act text-error hover:!bg-error/10" @click="removePlan(p)">
+                                删除
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- TAB 3: 用户订阅 -->
+            <section v-else-if="activeTab === 'users'" class="panel overflow-hidden">
+                <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
+                    <div class="flex items-center gap-2">
+                        <span class="micro">用户订阅</span>
+                        <span class="num text-[11px] text-base-content/60">{{ userSubs.length }}</span>
                     </div>
                 </div>
 
-                <div class="mt-auto flex items-center justify-between pt-2">
-                    <div class="flex gap-1.5">
-                        <span class="chip text-[10px]" :class="p.enabled ? 'text-success' : 'text-error'">
-                            {{ p.enabled ? '启用' : '停用' }}
-                        </span>
-                        <span class="chip text-[10px]" :class="p.visible ? 'text-info' : 'text-base-content/50'">
-                            {{ p.visible ? '前台可见' : '隐藏' }}
-                        </span>
+                <div v-if="userSubs.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
+                    暂无用户订阅记录。
+                </div>
+
+                <div v-else class="overflow-x-auto">
+                    <table class="table table-sm w-full text-[12px]">
+                        <thead>
+                            <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                                <th>用户</th>
+                                <th>当前套餐</th>
+                                <th>流量用量</th>
+                                <th>到期时间</th>
+                                <th>状态</th>
+                                <th class="text-right">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="s in userSubs" :key="s.id" class="border-b border-base-300/40">
+                                <td>
+                                    <div class="font-medium">{{ s.display_name || s.username }}</div>
+                                    <div class="sub num text-[11px]">{{ s.username }} · #{{ s.user_id }}</div>
+                                </td>
+                                <td>
+                                    <div>{{ s.plan_name ?? '未绑定套餐' }}</div>
+                                    <div class="sub num text-[10.5px]">{{ s.endpoint_count }} 条线路</div>
+                                </td>
+                                <td class="num text-[11.5px]">
+                                    {{ formatBytes(s.used_up + s.used_down) }} /
+                                    {{ s.traffic_limit_bytes ? formatBytes(s.traffic_limit_bytes) : '不限' }}
+                                </td>
+                                <td class="num text-[11.5px]">{{ formatExpiry(s.expires_at) }}</td>
+                                <td>
+                                    <span
+                                        class="chip text-[10px]"
+                                        :class="s.effective_active ? 'text-success' : 'text-error'">
+                                        {{ s.effective_active ? '生效中' : s.status }}
+                                    </span>
+                                </td>
+                                <td class="text-right">
+                                    <div class="inline-flex flex-wrap justify-end gap-1">
+                                        <button
+                                            type="button"
+                                            class="act !text-primary"
+                                            @click="openPreview(s, 'mihomo')">
+                                            预览配置
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="act"
+                                            @click="copyText(buildSubUrl(s.sub_token), '订阅链接')">
+                                            复制链接
+                                        </button>
+                                        <button
+                                            v-if="canWrite"
+                                            type="button"
+                                            class="act"
+                                            @click="resetSubToken(s, true)">
+                                            重置密钥
+                                        </button>
+                                        <button v-if="canWrite" type="button" class="act" @click="toggleSubSuspend(s)">
+                                            {{ s.status === 'suspended' ? '恢复' : '暂停' }}
+                                        </button>
+                                        <button
+                                            v-if="canWrite"
+                                            type="button"
+                                            class="act text-error hover:!bg-error/10"
+                                            @click="removeSubscription(s)">
+                                            删除
+                                        </button>
+                                    </div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
+            <!-- TAB 4: 订单管理 -->
+            <section v-else-if="activeTab === 'orders'" class="panel overflow-hidden">
+                <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
+                    <div class="flex items-center gap-2">
+                        <span class="micro">订阅订单</span>
+                        <span class="num text-[11px] text-base-content/60">{{ orders.length }}</span>
                     </div>
-                    <div v-if="canWrite" class="flex gap-1">
-                        <button type="button" class="act" @click="openEditPlan(p)">编辑</button>
-                        <button type="button" class="act text-error hover:!bg-error/10" @click="removePlan(p)">
-                            删除
-                        </button>
-                    </div>
                 </div>
-            </div>
-        </section>
 
-        <!-- TAB 3: 用户订阅 -->
-        <section v-else-if="activeTab === 'users'" class="panel overflow-hidden">
-            <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
-                <div class="flex items-center gap-2">
-                    <span class="micro">用户订阅</span>
-                    <span class="num text-[11px] text-base-content/60">{{ userSubs.length }}</span>
+                <div v-if="orders.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
+                    暂无订单记录。
                 </div>
-                <span class="sub">有效订阅的代理凭据会自动热推送到所有关联节点（包含 Relay 每一跳）</span>
-            </div>
 
-            <div v-if="userSubs.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
-                暂无用户订阅记录。
-            </div>
-
-            <div v-else class="overflow-x-auto">
-                <table class="table table-sm w-full text-[12px]">
-                    <thead>
-                        <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
-                            <th>用户</th>
-                            <th>当前套餐</th>
-                            <th>流量用量</th>
-                            <th>到期时间</th>
-                            <th>状态</th>
-                            <th class="text-right">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="s in userSubs" :key="s.id" class="border-b border-base-300/40">
-                            <td>
-                                <div class="font-medium">{{ s.display_name || s.username }}</div>
-                                <div class="sub num text-[11px]">{{ s.username }} · #{{ s.user_id }}</div>
-                            </td>
-                            <td>
-                                <div>{{ s.plan_name ?? '未绑定套餐' }}</div>
-                                <div class="sub num text-[10.5px]">{{ s.endpoint_count }} 条线路</div>
-                            </td>
-                            <td class="num text-[11.5px]">
-                                {{ formatBytes(s.used_up + s.used_down) }} /
-                                {{ s.traffic_limit_bytes ? formatBytes(s.traffic_limit_bytes) : '不限' }}
-                            </td>
-                            <td class="num text-[11.5px]">{{ formatExpiry(s.expires_at) }}</td>
-                            <td>
-                                <span
-                                    class="chip text-[10px]"
-                                    :class="s.effective_active ? 'text-success' : 'text-error'">
-                                    {{ s.effective_active ? '生效中' : s.status }}
-                                </span>
-                            </td>
-                            <td class="text-right">
-                                <div class="inline-flex flex-wrap justify-end gap-1">
-                                    <button type="button" class="act !text-primary" @click="openPreview(s, 'mihomo')">
-                                        预览配置
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="act"
-                                        @click="copyText(buildSubUrl(s.sub_token), '订阅链接')">
-                                        复制链接
-                                    </button>
-                                    <button
-                                        v-if="canWrite"
-                                        type="button"
-                                        class="act"
-                                        @click="resetSubToken(s, true)">
-                                        重置密钥
-                                    </button>
-                                    <button
-                                        v-if="canWrite"
-                                        type="button"
-                                        class="act"
-                                        @click="toggleSubSuspend(s)">
-                                        {{ s.status === 'suspended' ? '恢复' : '暂停' }}
-                                    </button>
-                                    <button
-                                        v-if="canWrite"
-                                        type="button"
-                                        class="act text-error hover:!bg-error/10"
-                                        @click="removeSubscription(s)">
-                                        删除
-                                    </button>
-                                </div>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <!-- TAB 4: 订单管理 -->
-        <section v-else-if="activeTab === 'orders'" class="panel overflow-hidden">
-            <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
-                <div class="flex items-center gap-2">
-                    <span class="micro">订阅订单</span>
-                    <span class="num text-[11px] text-base-content/60">{{ orders.length }}</span>
+                <div v-else class="overflow-x-auto">
+                    <table class="table table-sm w-full text-[12px]">
+                        <thead>
+                            <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                                <th>订单号</th>
+                                <th>用户 / 套餐</th>
+                                <th>金额</th>
+                                <th>渠道</th>
+                                <th>状态</th>
+                                <th>时间</th>
+                                <th class="text-right">操作</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr v-for="o in orders" :key="o.id" class="border-b border-base-300/40">
+                                <td class="num font-medium">{{ o.order_no }}</td>
+                                <td>
+                                    <div>{{ o.username }}</div>
+                                    <div class="sub text-[11px]">{{ o.plan_name }}</div>
+                                </td>
+                                <td class="num font-medium">{{ formatPrice(o.amount_cents, o.currency) }}</td>
+                                <td class="num text-[11px]">{{ o.payment_provider }}</td>
+                                <td>
+                                    <span
+                                        class="chip text-[10px]"
+                                        :class="
+                                            o.status === 'paid'
+                                                ? 'text-success'
+                                                : o.status === 'pending'
+                                                  ? 'text-warning'
+                                                  : 'text-base-content/50'
+                                        ">
+                                        {{ o.status }}
+                                    </span>
+                                </td>
+                                <td class="sub num text-[11px]">{{ formatTimeAgo(o.created_at) }}</td>
+                                <td class="text-right">
+                                    <div v-if="o.status === 'pending' && canWrite" class="inline-flex gap-1">
+                                        <button type="button" class="act !text-success" @click="confirmOrderPaid(o)">
+                                            确认收款并开通
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="act text-error hover:!bg-error/10"
+                                            @click="cancelOrderAdmin(o)">
+                                            取消
+                                        </button>
+                                    </div>
+                                    <span v-else class="sub">-</span>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </div>
-                <span class="sub">预留支付网关回调（POST /api/v1/payments/webhook/:provider）；人工渠道可直接确认开通</span>
-            </div>
-
-            <div v-if="orders.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
-                暂无订单记录。
-            </div>
-
-            <div v-else class="overflow-x-auto">
-                <table class="table table-sm w-full text-[12px]">
-                    <thead>
-                        <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
-                            <th>订单号</th>
-                            <th>用户 / 套餐</th>
-                            <th>金额</th>
-                            <th>渠道</th>
-                            <th>状态</th>
-                            <th>时间</th>
-                            <th class="text-right">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        <tr v-for="o in orders" :key="o.id" class="border-b border-base-300/40">
-                            <td class="num font-medium">{{ o.order_no }}</td>
-                            <td>
-                                <div>{{ o.username }}</div>
-                                <div class="sub text-[11px]">{{ o.plan_name }}</div>
-                            </td>
-                            <td class="num font-medium">{{ formatPrice(o.amount_cents, o.currency) }}</td>
-                            <td class="num text-[11px]">{{ o.payment_provider }}</td>
-                            <td>
-                                <span
-                                    class="chip text-[10px]"
-                                    :class="
-                                        o.status === 'paid'
-                                            ? 'text-success'
-                                            : o.status === 'pending'
-                                              ? 'text-warning'
-                                              : 'text-base-content/50'
-                                    ">
-                                    {{ o.status }}
-                                </span>
-                            </td>
-                            <td class="sub num text-[11px]">{{ formatTimeAgo(o.created_at) }}</td>
-                            <td class="text-right">
-                                <div v-if="o.status === 'pending' && canWrite" class="inline-flex gap-1">
-                                    <button
-                                        type="button"
-                                        class="act !text-success"
-                                        @click="confirmOrderPaid(o)">
-                                        确认收款并开通
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="act text-error hover:!bg-error/10"
-                                        @click="cancelOrderAdmin(o)">
-                                        取消
-                                    </button>
-                                </div>
-                                <span v-else class="sub">-</span>
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            </div>
-        </section>
-
-        <!-- TAB 5: 客户端模板 -->
-        <section v-else-if="activeTab === 'templates'" class="panel flex flex-col gap-4 p-5">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-                <div class="flex gap-1 rounded-lg bg-base-200/80 p-1">
-                    <button
-                        v-for="t in templates"
-                        :key="t.client_type"
-                        type="button"
-                        class="rounded-md px-3 py-1 text-[12px] transition-colors"
-                        :class="
-                            selectedTemplateType === t.client_type
-                                ? 'bg-primary/20 text-primary font-medium'
-                                : 'text-base-content/65 hover:text-base-content'
-                        "
-                        @click="selectTemplate(t.client_type)">
-                        {{ t.client_type }}
-                        <span v-if="t.is_custom" class="ml-1 text-[10px] opacity-75">• 自定义</span>
-                    </button>
-                </div>
-                <div v-if="canWrite" class="flex gap-2">
-                    <button
-                        type="button"
-                        class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px]"
-                        :disabled="savingTpl"
-                        @click="resetTemplate">
-                        恢复默认
-                    </button>
-                    <button
-                        type="button"
-                        class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
-                        :disabled="savingTpl"
-                        @click="saveTemplate">
-                        保存模板
-                    </button>
-                </div>
-            </div>
-
-            <div class="text-[11.5px] text-base-content/65">
-                可用占位符：
-                <code v-if="selectedTemplateType === 'mihomo'" class="num"
-                    >&#123;&#123;PROXIES&#125;&#125;、&#123;&#123;PROXY_NAMES&#125;&#125;、&#123;&#123;URLTEST_NAMES&#125;&#125;</code
-                >
-                <code v-else-if="selectedTemplateType === 'singbox'" class="num"
-                    >&#123;&#123;PROXY_TAGS&#125;&#125;、&#123;&#123;PROXY_TAGS_COMMA&#125;&#125;、&#123;&#123;OUTBOUNDS_COMMA&#125;&#125;</code
-                >
-                <code v-else class="num"
-                    >&#123;&#123;SUB_URL&#125;&#125;、&#123;&#123;PROXIES&#125;&#125;、&#123;&#123;PROXY_NAMES_COMMA&#125;&#125;、&#123;&#123;URLTEST_NAMES_COMMA&#125;&#125;</code
-                >
-            </div>
-
-            <div>
-                <label class="field-label">模板名称</label>
-                <input v-model="tplName" type="text" class="input input-sm w-full max-w-md" :disabled="!canWrite" />
-            </div>
-
-            <div>
-                <label class="field-label">模板内容</label>
-                <textarea
-                    v-model="tplContent"
-                    rows="20"
-                    class="textarea textarea-sm num w-full font-mono text-[11.5px] leading-relaxed"
-                    :disabled="!canWrite" />
-            </div>
-        </section>
+            </section>
+        </main>
 
         <!-- Modal: 编辑/创建发布线路 -->
         <ModalShell
@@ -1109,7 +996,8 @@ function nodeOptionLabel(n: NodeView): string {
                         <div>
                             <div class="text-[12px] font-medium">链式转发顺序（入口好线路 → 出口烂线路）</div>
                             <div class="sub text-[11px]">
-                                客户端将按顺序拨号：第 1 跳为前置中转（dialer-proxy / detour / underlying-proxy），最后一跳为出口落地
+                                客户端将按顺序拨号：第 1 跳为前置中转（dialer-proxy / detour /
+                                underlying-proxy），最后一跳为出口落地
                             </div>
                         </div>
                         <button
@@ -1136,7 +1024,9 @@ function nodeOptionLabel(n: NodeView): string {
                                 {{ nodeOptionLabel(n) }}
                             </option>
                         </select>
-                        <button type="button" class="act" :disabled="idx === 0" @click="moveChainHop(idx, -1)">↑</button>
+                        <button type="button" class="act" :disabled="idx === 0" @click="moveChainHop(idx, -1)">
+                            ↑
+                        </button>
                         <button
                             type="button"
                             class="act"
@@ -1207,7 +1097,7 @@ function nodeOptionLabel(n: NodeView): string {
                             跳过证书校验
                         </label>
                         <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
-                            <input v-model="epEnabled" type="checkbox" class="toggle toggle-primary toggle-xs" />
+                            <Switch v-model="epEnabled" size="xs" />
                             启用
                         </label>
                     </div>
@@ -1229,7 +1119,9 @@ function nodeOptionLabel(n: NodeView): string {
             </div>
 
             <template #footer>
-                <button type="button" class="btn btn-ghost btn-sm h-8 min-h-8" @click="epModalOpen = false">取消</button>
+                <button type="button" class="btn btn-ghost btn-sm h-8 min-h-8" @click="epModalOpen = false">
+                    取消
+                </button>
                 <button
                     type="button"
                     class="btn btn-primary btn-sm h-8 min-h-8"
@@ -1266,7 +1158,11 @@ function nodeOptionLabel(n: NodeView): string {
 
                 <div>
                     <label class="field-label">套餐简介</label>
-                    <input v-model="planDesc" type="text" class="input input-sm w-full" placeholder="高速中转 + 落地线路" />
+                    <input
+                        v-model="planDesc"
+                        type="text"
+                        class="input input-sm w-full"
+                        placeholder="高速中转 + 落地线路" />
                 </div>
 
                 <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -1321,7 +1217,7 @@ function nodeOptionLabel(n: NodeView): string {
                             前台商店展示
                         </label>
                         <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
-                            <input v-model="planEnabled" type="checkbox" class="toggle toggle-primary toggle-xs" />
+                            <Switch v-model="planEnabled" size="xs" />
                             启用
                         </label>
                     </div>
@@ -1386,7 +1282,8 @@ function nodeOptionLabel(n: NodeView): string {
                     <select v-model="grantPlanId" class="select select-sm w-full">
                         <option value="" disabled>选择套餐</option>
                         <option v-for="p in plans" :key="p.id" :value="p.id">
-                            {{ p.name }} ({{ formatPrice(p.price_cents, p.currency) }} / {{ p.duration_days || '永久' }}天)
+                            {{ p.name }} ({{ formatPrice(p.price_cents, p.currency) }} /
+                            {{ p.duration_days || '永久' }}天)
                         </option>
                     </select>
                 </div>
@@ -1509,7 +1406,9 @@ function nodeOptionLabel(n: NodeView): string {
                     </div>
                 </div>
 
-                <div v-if="previewData" class="rounded-lg bg-base-200/60 px-3 py-1.5 text-[11px] num text-base-content/75">
+                <div
+                    v-if="previewData"
+                    class="rounded-lg bg-base-200/60 px-3 py-1.5 text-[11px] num text-base-content/75">
                     Subscription-Userinfo: {{ previewData.userinfo_header }}
                 </div>
 

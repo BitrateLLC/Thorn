@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import ModuleHeader from './ModuleHeader.vue'
 import type { ModuleMeta } from '../../shared/constants/modules'
+import { useI18n } from '../../i18n'
+
+const { t } = useI18n()
 
 defineProps<{
     module: ModuleMeta
@@ -11,9 +14,9 @@ defineProps<{
 
 <template>
     <div class="flex min-h-full flex-col">
-        <ModuleHeader :title="module.label" />
+        <ModuleHeader :title="t(module.label)" />
 
-        <main class="mx-auto w-full max-w-[1560px] flex-1 px-4 pt-4 pb-6 lg:px-6">
+        <main class="page-shell flex-1 pt-4 pb-5">
             <div class="panel max-w-2xl">
                 <div class="flex items-start gap-4 px-5 py-5">
                     <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-base-200">
@@ -31,11 +34,9 @@ defineProps<{
                     </span>
                     <div class="min-w-0">
                         <p class="text-[13px] font-medium text-base-content/85">
-                            {{ missing }}
+                            {{ t(missing) }}
                         </p>
-                        <p class="sub mt-1.5 leading-relaxed">
-                            模块入口和页面骨架已经就位；接口与字段确定后，在这一页按代理节点模块的密度和组件规范补齐，不需要改动外层导航。
-                        </p>
+                        <p class="sub mt-1.5 leading-relaxed">{{ t('placeholder.note') }}</p>
                     </div>
                 </div>
                 <div class="flex items-center gap-2 border-t border-base-300/60 px-5 py-2.5">

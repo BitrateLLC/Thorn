@@ -121,6 +121,30 @@ export interface OverviewResponse {
     migrations_applied: number
 }
 
+export interface DashboardView {
+    today_revenue_cents: number
+    today_revenue_delta_pct: number
+    month_revenue_cents: number
+    month_revenue_delta_pct: number
+    pending_tickets: number
+    pending_commission_cents: number
+    month_new_users: number
+    month_new_users_delta_pct: number
+    total_users: number
+    active_users: number
+    month_upload_bytes: number
+    month_download_bytes: number
+    today_upload_bytes: number
+    today_download_bytes: number
+    total_revenue_cents: number
+    revenue_orders: number
+    avg_order_cents: number
+    total_commission_cents: number
+    commission_orders: number
+    commission_ratio: number
+    daily_revenue: { date: string; cents: number }[]
+}
+
 export interface DispatchResult {
     machine_id: string
     revision: number

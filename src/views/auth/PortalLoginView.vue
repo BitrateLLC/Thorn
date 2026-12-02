@@ -25,6 +25,7 @@ onMounted(async () => {
         const cfg = await authApi.getConfig()
         allowRegister.value = cfg.allow_register
         if (!allowRegister.value) mode.value = 'login'
+        else if (route.query.mode === 'register') mode.value = 'register'
     } catch {
         allowRegister.value = false
     }

@@ -784,7 +784,7 @@ function submit() {
                 <div class="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <p class="sub max-w-lg text-base-content/60">{{ protoMeta.description }}</p>
                     <label class="flex cursor-pointer items-center gap-2">
-                        <input v-model="enabled" type="checkbox" class="toggle toggle-primary toggle-xs" />
+                        <Switch v-model="enabled" size="xs" />
                         <span class="text-[11.5px] text-base-content/70">启用并下发该节点</span>
                     </label>
                 </div>

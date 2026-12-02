@@ -6,5 +6,5 @@ const module = findModule('idc')!
 </script>
 
 <template>
-    <ModulePlaceholder :module="module" missing="IDC 模块还没有接入数据源：机柜、带宽与上架资源都还没有对应接口。" />
+    <ModulePlaceholder :module="module" missing="idc.missing" />
 </template>

@@ -1,8 +1,11 @@
 ﻿<script setup lang="ts">
 import type { NodeView } from '../../shared/api/models'
 import { formatBytes } from '../../shared/utils/format'
+import { useDataTable } from '../../composables/useDataTable'
+import Switch from '../ui/Switch.vue'
+import TablePagination from '../common/TablePagination.vue'
 
-defineProps<{
+const props = defineProps<{
     nodes: NodeView[]
     showMachineColumn: boolean
     togglingNodeId: number | null
@@ -14,6 +17,26 @@ const emit = defineEmits<{
     (e: 'toggle', node: NodeView): void
     (e: 'delete', node: NodeView): void
 }>()
+
+const STATUS_ORDER: Record<string, number> = {
+    running: 0,
+    error: 1,
+    pending: 2,
+    disabled: 3,
+    offline: 4,
+}
+
+const { table, rows, total, pageIndex, pageCount, pageSize, toggleSort, sortDir } = useDataTable<NodeView>({
+    data: () => props.nodes,
+    columns: [
+        { id: 'name', accessorFn: (n) => n.name },
+        { id: 'protocol', accessorFn: (n) => `${n.protocol}:${n.port}` },
+        { id: 'status', accessorFn: (n) => STATUS_ORDER[n.runtime_status] ?? 99 },
+        { id: 'traffic', accessorFn: (n) => n.total_up + n.total_down },
+        { id: 'actions' },
+    ],
+    pageSize: 10,
+})
 
 function transportLabel(node: NodeView): string {
     if (['hysteria', 'hysteria2', 'tuic', 'masque'].includes(node.protocol)) {
@@ -80,42 +103,42 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
     <template v-else>
         <!-- 窄屏：卡片列表 -->
         <div class="flex flex-col sm:hidden">
-            <div v-for="n in nodes" :key="`m-${n.id}`" class="border-b border-base-300/50 px-3 py-3 last:border-0">
+            <div v-for="n in rows" :key="`m-${n.id}`" class="border-b border-base-300/50 px-3 py-3 last:border-0">
                 <div class="flex items-center gap-2">
                     <span class="dot" :class="statusMeta(n.runtime_status).dot" />
-                    <span class="truncate text-[13px] font-medium" :class="!n.enabled && 'text-base-content/60'">
+                    <span class="truncate text-[13.5px] font-medium" :class="!n.enabled && 'text-base-content/60'">
                         {{ n.name }}
                     </span>
-                    <input
-                        type="checkbox"
-                        class="toggle toggle-primary toggle-xs ml-auto"
-                        :checked="n.enabled"
+                    <Switch
+                        class="ml-auto"
+                        :model-value="n.enabled"
+                        size="xs"
                         :disabled="togglingNodeId === n.id"
-                        :aria-label="`启用节点 ${n.name}`"
-                        @change="emit('toggle', n)" />
+                        :label="`启用节点 ${n.name}`"
+                        @update:model-value="emit('toggle', n)" />
                 </div>
 
                 <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span class="chip">{{ n.protocol }}</span>
-                    <span class="num text-[11px] text-base-content/70">{{ n.listen }}:{{ n.port }}</span>
-                    <span class="num text-[11px] text-base-content/70">{{ n.users.length }} 用户</span>
-                    <span v-if="showMachineColumn" class="num text-[11px] text-base-content/70">
+                    <span class="num text-[12px] text-base-content/70">{{ n.listen }}:{{ n.port }}</span>
+                    <span class="num text-[12px] text-base-content/70">{{ n.users.length }} 用户</span>
+                    <span v-if="showMachineColumn" class="num text-[12px] text-base-content/70">
                         {{ n.machine_id }}
                     </span>
                 </div>
 
                 <div class="mt-2 flex items-end justify-between gap-2">
                     <div class="min-w-0">
-                        <div class="text-[11.5px]" :class="statusMeta(n.runtime_status).text">
+                        <div class="text-[12px]" :class="statusMeta(n.runtime_status).text">
                             {{ statusMeta(n.runtime_status).label }}
                         </div>
-                        <div class="num mt-0.5 truncate text-[11px] text-base-content/70">
+                        <div class="num mt-0.5 truncate text-[12px] text-base-content/70">
                             ↑{{ formatBytes(n.total_up) }} / ↓{{ formatBytes(n.total_down) }} ·
                             {{ n.active_conns }} 活跃
                         </div>
                         <div
                             v-if="n.runtime_error"
-                            class="mt-0.5 truncate text-[11px] text-error"
+                            class="mt-0.5 truncate text-[12px] text-error"
                             :title="n.runtime_error">
                             {{ n.runtime_error }}
                         </div>
@@ -134,20 +157,68 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
 
         <!-- 桌面：表格 -->
         <div class="hidden overflow-x-auto sm:block">
-            <table class="w-full border-collapse text-[12px]">
+            <table class="w-full border-collapse text-[13px]">
                 <thead class="bg-base-content/[0.035]">
                     <tr>
-                        <th class="th pl-4">节点</th>
-                        <th class="th">协议 / 监听</th>
-                        <th class="th">状态</th>
-                        <th class="th hidden lg:table-cell">流量</th>
+                        <th class="th pl-4">
+                            <button
+                                type="button"
+                                class="flex items-center gap-1 transition-colors hover:text-base-content"
+                                @click="toggleSort('name')">
+                                节点
+                                <span
+                                    class="text-[9px]"
+                                    :class="sortDir('name') ? 'text-primary' : 'text-base-content/30'">
+                                    {{ sortDir('name') === 'desc' ? '▼' : '▲' }}
+                                </span>
+                            </button>
+                        </th>
+                        <th class="th">
+                            <button
+                                type="button"
+                                class="flex items-center gap-1 transition-colors hover:text-base-content"
+                                @click="toggleSort('protocol')">
+                                协议 / 监听
+                                <span
+                                    class="text-[9px]"
+                                    :class="sortDir('protocol') ? 'text-primary' : 'text-base-content/30'">
+                                    {{ sortDir('protocol') === 'desc' ? '▼' : '▲' }}
+                                </span>
+                            </button>
+                        </th>
+                        <th class="th">
+                            <button
+                                type="button"
+                                class="flex items-center gap-1 transition-colors hover:text-base-content"
+                                @click="toggleSort('status')">
+                                状态
+                                <span
+                                    class="text-[9px]"
+                                    :class="sortDir('status') ? 'text-primary' : 'text-base-content/30'">
+                                    {{ sortDir('status') === 'desc' ? '▼' : '▲' }}
+                                </span>
+                            </button>
+                        </th>
+                        <th class="th hidden lg:table-cell">
+                            <button
+                                type="button"
+                                class="flex items-center gap-1 transition-colors hover:text-base-content"
+                                @click="toggleSort('traffic')">
+                                流量
+                                <span
+                                    class="text-[9px]"
+                                    :class="sortDir('traffic') ? 'text-primary' : 'text-base-content/30'">
+                                    {{ sortDir('traffic') === 'desc' ? '▼' : '▲' }}
+                                </span>
+                            </button>
+                        </th>
                         <th class="th text-center">启用</th>
                         <th class="th pr-4 text-right">操作</th>
                     </tr>
                 </thead>
                 <tbody>
                     <tr
-                        v-for="n in nodes"
+                        v-for="n in rows"
                         :key="n.id"
                         class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-content/[0.05]">
                         <td class="td pl-4">
@@ -156,7 +227,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                                 :class="!n.enabled && 'text-base-content/60'">
                                 {{ n.name }}
                             </div>
-                            <div class="num mt-0.5 whitespace-nowrap text-[11px] text-base-content/70">
+                            <div class="num mt-0.5 whitespace-nowrap text-[12px] text-base-content/70">
                                 #{{ n.id }} · {{ n.tag }}
                                 <span v-if="showMachineColumn">· {{ n.machine_id }}</span>
                             </div>
@@ -165,15 +236,15 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         <td class="td whitespace-nowrap">
                             <div class="flex items-center gap-1.5">
                                 <span class="chip">{{ n.protocol }}</span>
-                                <span class="num text-[11px] text-base-content/70">{{ transportLabel(n) }}</span>
+                                <span class="num text-[12px] text-base-content/70">{{ transportLabel(n) }}</span>
                                 <span
                                     v-if="securityLabel(n)"
-                                    class="num text-[11px]"
+                                    class="num text-[12px]"
                                     :class="n.config?.reality ? 'text-secondary' : 'text-info'">
                                     {{ securityLabel(n) }}
                                 </span>
                             </div>
-                            <div class="num mt-0.5 text-[11px] text-base-content/70">
+                            <div class="num mt-0.5 text-[12px] text-base-content/70">
                                 {{ n.listen }}:{{ n.port }} · {{ n.users.length }} 用户
                             </div>
                         </td>
@@ -181,34 +252,33 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         <td class="td">
                             <div class="flex items-center gap-1.5">
                                 <span class="dot" :class="statusMeta(n.runtime_status).dot" />
-                                <span class="text-[11.5px]" :class="statusMeta(n.runtime_status).text">
+                                <span class="text-[12px]" :class="statusMeta(n.runtime_status).text">
                                     {{ statusMeta(n.runtime_status).label }}
                                 </span>
                             </div>
                             <div
                                 v-if="n.runtime_error"
-                                class="mt-0.5 max-w-[170px] truncate text-[11px] text-error"
+                                class="mt-0.5 max-w-[170px] truncate text-[12px] text-error"
                                 :title="n.runtime_error">
                                 {{ n.runtime_error }}
                             </div>
                         </td>
 
                         <td class="td hidden whitespace-nowrap lg:table-cell">
-                            <div class="num text-[11px] leading-tight">
+                            <div class="num text-[12px] leading-tight">
                                 <span class="text-accent">↑ {{ formatBytes(n.total_up) }}</span>
                                 <span class="ml-2.5 text-secondary">↓ {{ formatBytes(n.total_down) }}</span>
                             </div>
-                            <div class="num mt-0.5 text-[11px] text-base-content/70">{{ n.active_conns }} 活跃</div>
+                            <div class="num mt-0.5 text-[12px] text-base-content/70">{{ n.active_conns }} 活跃</div>
                         </td>
 
                         <td class="td text-center">
-                            <input
-                                type="checkbox"
-                                class="toggle toggle-primary toggle-xs align-middle"
-                                :checked="n.enabled"
+                            <Switch
+                                :model-value="n.enabled"
+                                size="xs"
                                 :disabled="togglingNodeId === n.id"
-                                :aria-label="`启用节点 ${n.name}`"
-                                @change="emit('toggle', n)" />
+                                :label="`启用节点 ${n.name}`"
+                                @update:model-value="emit('toggle', n)" />
                         </td>
 
                         <td class="td pr-4 text-right">
@@ -253,6 +323,17 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                     </tr>
                 </tbody>
             </table>
+
+            <TablePagination
+                :total="total"
+                :page-index="pageIndex"
+                :page-count="pageCount"
+                :page-size="pageSize"
+                :can-prev="table.getCanPreviousPage()"
+                :can-next="table.getCanNextPage()"
+                @update:page-size="pageSize = $event"
+                @prev="table.previousPage()"
+                @next="table.nextPage()" />
         </div>
     </template>
 </template>

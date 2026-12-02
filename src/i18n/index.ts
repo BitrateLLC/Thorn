@@ -1,0 +1,241 @@
+import { ref } from 'vue'
+
+export type Locale = 'zh' | 'en'
+
+const STORAGE_KEY = 'thorn-lang'
+
+function readStored(): Locale {
+    try {
+        return window.localStorage.getItem(STORAGE_KEY) === 'en' ? 'en' : 'zh'
+    } catch {
+        return 'zh'
+    }
+}
+
+/** 当前界面语言（响应式：模板里调用 t() 会自动随语言切换重新渲染） */
+export const locale = ref<Locale>(readStored())
+
+export function setLocale(next: Locale) {
+    locale.value = next
+    try {
+        window.localStorage.setItem(STORAGE_KEY, next)
+    } catch {
+        // ignore storage errors
+    }
+    document.documentElement.setAttribute('lang', next === 'zh' ? 'zh-CN' : 'en')
+}
+
+/**
+ * 文案词典。key 统一 `区域.名称` 的扁平命名，{name} 是占位符。
+ * 新增界面时两种语言都要补，缺失时回退中文，再缺失回退 key 本身。
+ */
+type Dict = Record<string, string>
+
+const zh: Dict = {
+    // ── 导航 ──
+    'nav.aria': '模块导航',
+    'nav.dashboard': '仪表盘',
+    'nav.dashboard.hint': '全局运行概览与关键指标',
+    'nav.system': '系统管理',
+    'nav.system.hint': '用户管理、权限组与 PBAC 策略控制',
+    'nav.settings': '系统设置',
+    'nav.users': '用户管理',
+    'nav.groups': '权限组',
+    'nav.permissions': '权限与策略',
+    'nav.nodes': '节点管理',
+    'nav.nodes.hint': 'Rose Agent 接入、节点配置与实时下发',
+    'nav.machines': '机器管理',
+    'nav.nodeList': '节点管理',
+    'nav.logs': '下发日志',
+    'nav.subscriptions': '订阅管理',
+    'nav.subscriptions.hint': '链式 Relay 线路编排、套餐、订阅、订单与多客户端模板',
+    'nav.endpoints': '发布线路 / Relay',
+    'nav.plans': '订阅套餐',
+    'nav.subUsers': '用户订阅',
+    'nav.orders': '订单管理',
+    'nav.templates': '模板管理',
+    'nav.gateway': 'AI管理',
+    'nav.gateway.hint': '模型路由、密钥与用量策略',
+    'nav.idc': 'IDC管理',
+    'nav.idc.hint': '机柜、带宽与上架资源',
+    'nav.collapse': '收起侧栏',
+    'nav.expand': '展开侧栏',
+    'nav.brand': 'Thorn 后台',
+
+    // ── 顶栏 ──
+    'topbar.refresh': '刷新',
+    'topbar.refreshTitle': '立即刷新数据',
+    'topbar.autoTitle': '每 5 秒自动刷新',
+    'topbar.themeToLight': '切换到浅色主题',
+    'topbar.themeToDark': '切换到深色主题',
+    'topbar.langZh': '简体中文',
+    'topbar.langEn': 'English',
+    'topbar.langTitle': '界面语言',
+    'topbar.langSwitched': '界面语言已切换',
+    'topbar.portal': '前台门户',
+    'topbar.logout': '退出登录',
+    'topbar.loggedOut': '已退出登录',
+
+    // ── 仪表盘 ──
+    'dashboard.title': '仪表盘',
+    'dashboard.todayRevenue': '今日收入',
+    'dashboard.monthRevenue': '月收入',
+    'dashboard.pendingTickets': '待处理工单',
+    'dashboard.pendingCommission': '待处理佣金',
+    'dashboard.monthNewUsers': '月新增用户',
+    'dashboard.totalUsers': '总用户',
+    'dashboard.monthUpload': '月上传',
+    'dashboard.monthDownload': '月下载',
+    'dashboard.vsYesterday': '对比昨日',
+    'dashboard.vsLastMonth': '对比上月',
+    'dashboard.ticketsPending': '有工单等待处理',
+    'dashboard.noTickets': '暂无待处理工单',
+    'dashboard.commissionPending': '待结算佣金',
+    'dashboard.activeUsers': '活跃用户 {n}',
+    'dashboard.todayBytes': '今日 {v}',
+    'dashboard.revenueOverview': '收入概览',
+    'dashboard.totalRevenue': '总收入',
+    'dashboard.totalCommission': '总佣金',
+    'dashboard.ordersCount': '共 {n} 笔交易',
+    'dashboard.avgOrder': '平均订单金额 {v}',
+    'dashboard.commissionRatio': '佣金比例: {v}',
+    'dashboard.last7': '最近 7 天',
+    'dashboard.last30': '最近 30 天',
+    'dashboard.last90': '最近 90 天',
+    'dashboard.amount': '金额',
+    'dashboard.count': '数量',
+    'dashboard.days30Ago': '30 天前',
+    'dashboard.days15Ago': '15 天前',
+    'dashboard.today': '今天',
+    'dashboard.daysAgoN': '{n} 天前',
+    'dashboard.loadFailed': '仪表盘数据拉取失败: {msg}',
+
+    // ── 表格 ──
+    'table.total': '共 {n} 条',
+    'table.perPage': '每页',
+    'table.prev': '上一页',
+    'table.next': '下一页',
+    'table.page': '第 {p} / {t} 页',
+
+    // ── 占位页 ──
+    'placeholder.note':
+        '模块入口和页面骨架已经就位；接口与字段确定后，按节点管理模块的密度和组件规范补齐，不需要改动外层导航。',
+    'gateway.missing': 'AI 管理还没有接入数据源：模型路由、密钥与用量都还没有对应接口。',
+    'idc.missing': 'IDC 管理还没有接入数据源：机柜、带宽与上架资源都还没有对应接口。',
+}
+
+const en: Dict = {
+    // ── Navigation ──
+    'nav.aria': 'Module navigation',
+    'nav.dashboard': 'Dashboard',
+    'nav.dashboard.hint': 'Global overview and key metrics',
+    'nav.system': 'System',
+    'nav.system.hint': 'Users, permission groups and PBAC policies',
+    'nav.settings': 'Settings',
+    'nav.users': 'Users',
+    'nav.groups': 'Groups',
+    'nav.permissions': 'Permissions',
+    'nav.nodes': 'Nodes',
+    'nav.nodes.hint': 'Rose Agent onboarding, node config and live sync',
+    'nav.machines': 'Machines',
+    'nav.nodeList': 'Nodes',
+    'nav.logs': 'Sync logs',
+    'nav.subscriptions': 'Subscriptions',
+    'nav.subscriptions.hint': 'Relay chaining, plans, subscriptions, orders and client templates',
+    'nav.endpoints': 'Endpoints / Relay',
+    'nav.plans': 'Plans',
+    'nav.subUsers': 'Subscriptions',
+    'nav.orders': 'Orders',
+    'nav.templates': 'Template management',
+    'nav.gateway': 'AI',
+    'nav.gateway.hint': 'Model routing, keys and usage policies',
+    'nav.idc': 'IDC',
+    'nav.idc.hint': 'Racks, bandwidth and hosting resources',
+    'nav.collapse': 'Collapse sidebar',
+    'nav.expand': 'Expand sidebar',
+    'nav.brand': 'Thorn Admin',
+
+    // ── Top bar ──
+    'topbar.refresh': 'Refresh',
+    'topbar.refreshTitle': 'Refresh now',
+    'topbar.autoTitle': 'Auto refresh every 5s',
+    'topbar.themeToLight': 'Switch to light theme',
+    'topbar.themeToDark': 'Switch to dark theme',
+    'topbar.langZh': '简体中文',
+    'topbar.langEn': 'English',
+    'topbar.langTitle': 'Language',
+    'topbar.langSwitched': 'Language switched',
+    'topbar.portal': 'Portal',
+    'topbar.logout': 'Sign out',
+    'topbar.loggedOut': 'Signed out',
+
+    // ── Dashboard ──
+    'dashboard.title': 'Dashboard',
+    'dashboard.todayRevenue': "Today's revenue",
+    'dashboard.monthRevenue': 'Monthly revenue',
+    'dashboard.pendingTickets': 'Pending tickets',
+    'dashboard.pendingCommission': 'Pending commission',
+    'dashboard.monthNewUsers': 'New users',
+    'dashboard.totalUsers': 'Total users',
+    'dashboard.monthUpload': 'Monthly upload',
+    'dashboard.monthDownload': 'Monthly download',
+    'dashboard.vsYesterday': 'vs yesterday',
+    'dashboard.vsLastMonth': 'vs last month',
+    'dashboard.ticketsPending': 'Tickets awaiting response',
+    'dashboard.noTickets': 'No pending tickets',
+    'dashboard.commissionPending': 'Awaiting settlement',
+    'dashboard.activeUsers': '{n} active',
+    'dashboard.todayBytes': 'Today {v}',
+    'dashboard.revenueOverview': 'Revenue overview',
+    'dashboard.totalRevenue': 'Total revenue',
+    'dashboard.totalCommission': 'Total commission',
+    'dashboard.ordersCount': '{n} transactions',
+    'dashboard.avgOrder': 'Avg order {v}',
+    'dashboard.commissionRatio': 'Commission ratio: {v}',
+    'dashboard.last7': 'Last 7 days',
+    'dashboard.last30': 'Last 30 days',
+    'dashboard.last90': 'Last 90 days',
+    'dashboard.amount': 'Amount',
+    'dashboard.count': 'Count',
+    'dashboard.days30Ago': '30 days ago',
+    'dashboard.days15Ago': '15 days ago',
+    'dashboard.today': 'Today',
+    'dashboard.daysAgoN': '{n} days ago',
+    'dashboard.loadFailed': 'Failed to load dashboard: {msg}',
+
+    // ── Table ──
+    'table.total': '{n} rows',
+    'table.perPage': 'Rows',
+    'table.prev': 'Prev',
+    'table.next': 'Next',
+    'table.page': 'Page {p} / {t}',
+
+    // ── Placeholders ──
+    'placeholder.note':
+        'The module entry and page skeleton are in place. Once the API and fields are settled, fill this page following the density and component conventions of the Nodes module — no navigation changes needed.',
+    'gateway.missing': 'The AI module has no data source yet: model routing, keys and usage are not wired up.',
+    'idc.missing': 'The IDC module has no data source yet: racks, bandwidth and hosting resources are not wired up.',
+}
+
+const messages: Record<Locale, Dict> = { zh, en }
+
+/** 翻译：读取 locale.value，模板中使用会建立响应式依赖 */
+export function t(key: string, params?: Record<string, string | number>): string {
+    const dict = messages[locale.value]
+    let text = dict[key] ?? zh[key] ?? key
+    if (params) {
+        for (const [k, v] of Object.entries(params)) {
+            text = text.split(`{${k}}`).join(String(v))
+        }
+    }
+    return text
+}
+
+export function useI18n() {
+    return { t, locale, setLocale }
+}
+
+/** 应用启动时同步 <html lang> */
+export function initI18n() {
+    document.documentElement.setAttribute('lang', locale.value === 'zh' ? 'zh-CN' : 'en')
+}

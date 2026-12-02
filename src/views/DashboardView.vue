@@ -8,6 +8,7 @@ import MachineModal from '../components/machines/MachineModal.vue'
 import DesiredStateModal from '../components/nodes/DesiredStateModal.vue'
 import NodeEditorModal from '../components/nodes/NodeEditorModal.vue'
 import { useAuth } from '../composables/useAuth'
+import { useI18n } from '../i18n'
 import { usePanelStore } from '../composables/usePanelStore'
 import { useToast } from '../composables/useToast'
 import { findModule } from '../shared/constants/modules'
@@ -16,6 +17,7 @@ import MachinesPage from './nodes/MachinesPage.vue'
 import NodesPage from './nodes/NodesPage.vue'
 import type { CreateNodeReq, MachineView, NodeView, SyncLogView, UpdateNodeReq } from '../shared/api/models'
 
+const { t } = useI18n()
 const store = usePanelStore()
 const { hasPermission } = useAuth()
 const { pushToast } = useToast()
@@ -27,6 +29,12 @@ const children = computed(() =>
     (findModule('nodes')?.children ?? []).filter((c) => !c.permission || hasPermission(c.permission)),
 )
 const childId = computed(() => route.meta.child || 'machines')
+
+/** 页面标题跟随当前二级页面 */
+const pageTitle = computed(() => {
+    const current = children.value.find((c) => c.id === childId.value)
+    return current ? t(current.label) : t('nav.nodes')
+})
 
 function navigateChild(path: string) {
     void router.push(path)
@@ -167,54 +175,10 @@ async function handleUpdateNode(id: number, payload: UpdateNodeReq) {
 
 <template>
     <div class="flex min-h-full flex-col">
-        <ModuleHeader title="代理节点">
-            <template #badge>
-                <span class="num text-[11px] text-base-content/70">
-                    {{ store.machines.value.length }} 台机器 · {{ store.overview.value?.nodes_total ?? 0 }} 个节点
-                </span>
-            </template>
-
-            <template #actions>
-                <label class="flex cursor-pointer select-none items-center gap-2">
-                    <input
-                        type="checkbox"
-                        class="peer sr-only"
-                        :checked="store.autoRefresh.value"
-                        @change="store.autoRefresh.value = ($event.target as HTMLInputElement).checked" />
-                    <span
-                        class="relative h-[18px] w-8 rounded-full bg-base-content/20 shadow-inner transition-colors duration-200 peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-primary/60 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-base-200">
-                        <span
-                            class="absolute top-[2px] left-[2px] h-[14px] w-[14px] rounded-full bg-base-content/80 shadow-sm transition-all duration-200 peer-checked:translate-x-[14px] peer-checked:bg-white" />
-                    </span>
-                    <span class="micro">Auto 3s</span>
-                </label>
-
-                <button
-                    class="flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] text-base-content/70 transition-colors hover:bg-base-300/60 hover:text-base-content disabled:opacity-40"
-                    :disabled="store.refreshing.value"
-                    title="立即刷新数据"
-                    aria-label="立即刷新数据"
-                    @click="store.refreshAll()">
-                    <svg
-                        viewBox="0 0 24 24"
-                        class="h-4 w-4"
-                        :class="{ 'animate-spin': store.refreshing.value }"
-                        fill="none"
-                        stroke="currentColor"
-                        stroke-width="1.7"
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        aria-hidden="true">
-                        <path d="M21 12a9 9 0 1 1-3.2-6.9" />
-                        <path d="M21 3v6h-6" />
-                    </svg>
-                    刷新
-                </button>
-            </template>
-        </ModuleHeader>
+        <ModuleHeader :title="pageTitle"></ModuleHeader>
 
         <!-- 窄屏没有侧栏下拉，子页面在这里切换 -->
-        <div class="mx-auto w-full max-w-[1560px] px-4 pt-3 md:hidden">
+        <div class="page-shell pt-4 md:hidden">
             <div class="glass-soft flex gap-1 rounded-lg p-1">
                 <button
                     v-for="c in children"

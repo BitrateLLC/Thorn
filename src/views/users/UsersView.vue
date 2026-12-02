@@ -2,11 +2,15 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
+import { useI18n } from '../../i18n'
 import GroupEditorModal from '../../components/users/GroupEditorModal.vue'
 import PermissionCreateModal from '../../components/users/PermissionCreateModal.vue'
 import UserEditorModal from '../../components/users/UserEditorModal.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
+import { useDataTable } from '../../composables/useDataTable'
+import TablePagination from '../../components/common/TablePagination.vue'
+import Select from '../../components/ui/Select.vue'
 import type {
     CreateGroupReq,
     CreatePermissionReq,
@@ -25,6 +29,7 @@ import { formatTimeAgo } from '../../shared/utils/format'
 const route = useRoute()
 const router = useRouter()
 const { user: currentUser, hasPermission, ensureAuthLoaded } = useAuth()
+const { t } = useI18n()
 const { pushToast } = useToast()
 
 const children = computed(() =>
@@ -32,9 +37,43 @@ const children = computed(() =>
 )
 const childId = computed(() => route.meta.child || 'list')
 
+/** 页面标题跟随当前二级页面 */
+const pageTitle = computed(() => {
+    const current = children.value.find((c) => c.id === childId.value)
+    return current ? t(current.label) : t('nav.system')
+})
+
 const users = ref<UserView[]>([])
 const groups = ref<PermissionGroupView[]>([])
 const permissions = ref<PermissionView[]>([])
+
+/** 权限组筛选下拉选项 */
+const groupFilterOptions = computed(() => [
+    { value: 'all', label: '全部权限组' },
+    ...groups.value.map((g) => ({ value: g.id, label: g.name })),
+])
+
+// 原子权限目录表格：排序 + 分页
+const {
+    table: permTable,
+    rows: permRows,
+    total: permTotal,
+    pageIndex: permPageIndex,
+    pageCount: permPageCount,
+    pageSize: permPageSize,
+    toggleSort: permToggleSort,
+    sortDir: permSortDir,
+} = useDataTable<PermissionView>({
+    data: () => permissions.value,
+    columns: [
+        { id: 'code', accessorFn: (p) => p.code },
+        { id: 'name', accessorFn: (p) => p.name },
+        { id: 'resource', accessorFn: (p) => `${p.resource}:${p.action}` },
+        { id: 'category', accessorFn: (p) => p.category },
+        { id: 'actions' },
+    ],
+    pageSize: 20,
+})
 const loading = ref(false)
 const saving = ref(false)
 
@@ -283,13 +322,7 @@ onMounted(() => {
 
 <template>
     <div class="flex min-h-full flex-col">
-        <ModuleHeader title="用户权限">
-            <template #badge>
-                <span class="num text-[11px] text-base-content/70">
-                    {{ users.length }} 用户 · {{ groups.length }} 权限组 · {{ permissions.length }} 权限 (PBAC)
-                </span>
-            </template>
-
+        <ModuleHeader :title="pageTitle">
             <template #actions>
                 <button
                     class="flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] text-base-content/70 transition-colors hover:bg-base-300/60 hover:text-base-content disabled:opacity-40"
@@ -314,7 +347,7 @@ onMounted(() => {
         </ModuleHeader>
 
         <!-- 窄屏子页切换 -->
-        <div class="mx-auto w-full max-w-[1560px] px-4 pt-3 md:hidden">
+        <div class="page-shell pt-4 md:hidden">
             <div class="glass-soft flex gap-1 rounded-lg p-1">
                 <button
                     v-for="c in children"
@@ -332,7 +365,7 @@ onMounted(() => {
             </div>
         </div>
 
-        <main class="mx-auto flex w-full max-w-[1560px] flex-1 flex-col gap-4 px-4 py-4 sm:px-6">
+        <main class="page-shell flex flex-1 flex-col gap-4 pt-4 pb-5">
             <!-- 1. 用户管理 -->
             <section v-if="childId === 'list'" class="panel rise overflow-hidden">
                 <div class="flex flex-wrap items-center gap-2.5 border-b border-base-300/60 px-4 py-3">
@@ -341,10 +374,7 @@ onMounted(() => {
                         type="text"
                         class="input input-sm w-48 sm:w-60"
                         placeholder="搜索用户名 / 名称 / 邮箱" />
-                    <select v-model="filterGroupId" class="select select-sm w-44">
-                        <option value="all">全部权限组</option>
-                        <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
-                    </select>
+                    <Select v-model="filterGroupId" size="sm" class="w-44" :options="groupFilterOptions" />
                     <button
                         v-if="canWriteUsers"
                         type="button"
@@ -355,70 +385,94 @@ onMounted(() => {
                 </div>
 
                 <div class="overflow-x-auto">
-                    <table class="w-full text-[12.5px]">
+                    <table class="w-full text-[13px]">
                         <thead>
-                            <tr>
-                                <th class="th">用户</th>
-                                <th class="th">所属权限组</th>
-                                <th class="th">状态</th>
-                                <th class="th">最近登录</th>
-                                <th class="th">备注</th>
-                                <th class="th text-right">操作</th>
+                            <tr class="bg-base-200/60">
+                                <th class="th px-4 !text-[11.5px]">用户</th>
+                                <th class="th px-4 !text-[11.5px]">所属权限组</th>
+                                <th class="th px-4 !text-[11.5px]">状态</th>
+                                <th class="th px-4 !text-[11.5px]">最近登录</th>
+                                <th class="th px-4 !text-[11.5px]">备注</th>
+                                <th class="th w-24 px-4 !text-[11.5px] text-right">操作</th>
                             </tr>
                         </thead>
                         <tbody>
                             <tr
                                 v-for="u in filteredUsers"
                                 :key="u.id"
-                                class="border-b border-base-300/40 last:border-0 hover:bg-base-content/[0.03]">
-                                <td class="td">
-                                    <div class="font-medium">{{ u.display_name }}</div>
-                                    <div class="num text-[11px] text-base-content/55">
-                                        {{ u.username }}
-                                        <span v-if="u.email">· {{ u.email }}</span>
+                                class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-200/40">
+                                <td class="td px-4 py-3">
+                                    <div class="flex items-center gap-2.5">
+                                        <span
+                                            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[12px] font-semibold"
+                                            :class="
+                                                u.enabled
+                                                    ? 'bg-primary/15 text-primary'
+                                                    : 'bg-base-200 text-base-content/50'
+                                            ">
+                                            {{ (u.display_name || u.username).slice(0, 1).toUpperCase() }}
+                                        </span>
+                                        <div class="min-w-0">
+                                            <div class="text-[13.5px] font-medium leading-tight">
+                                                {{ u.display_name }}
+                                            </div>
+                                            <div class="num mt-0.5 truncate text-[12px] text-base-content/50">
+                                                {{ u.username }}
+                                                <span v-if="u.email">· {{ u.email }}</span>
+                                            </div>
+                                        </div>
                                     </div>
                                 </td>
-                                <td class="td">
+                                <td class="td px-4 py-3">
                                     <div class="flex items-center gap-1.5">
-                                        <span class="font-medium">{{ u.group_name }}</span>
+                                        <span class="text-[13px]">{{ u.group_name }}</span>
                                         <span
-                                            class="chip text-[9.5px]"
-                                            :class="u.group_is_admin ? 'text-primary' : 'text-base-content/60'">
+                                            class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
+                                            :class="
+                                                u.group_is_admin
+                                                    ? 'bg-primary/10 text-primary'
+                                                    : 'bg-base-200 text-base-content/55'
+                                            ">
                                             {{ u.group_is_admin ? '管理员组' : '普通组' }}
                                         </span>
                                     </div>
                                 </td>
-                                <td class="td">
-                                    <span class="inline-flex items-center gap-1.5 text-[11.5px]">
-                                        <span class="dot" :class="u.enabled ? 'dot-live' : 'dot-error'" />
+                                <td class="td px-4 py-3">
+                                    <span
+                                        class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium"
+                                        :class="u.enabled ? 'bg-success/10 text-success' : 'bg-error/10 text-error'">
+                                        <span
+                                            class="dot !h-1.5 !w-1.5"
+                                            :class="u.enabled ? 'bg-success' : 'bg-error'" />
                                         {{ u.enabled ? '启用' : '禁用' }}
                                     </span>
                                 </td>
-                                <td class="td">
-                                    <div class="text-[12px]">{{ formatTimeAgo(u.last_login_at) }}</div>
-                                    <div v-if="u.last_login_ip" class="num text-[10.5px] text-base-content/50">
+                                <td class="td px-4 py-3">
+                                    <div class="text-[13px]">{{ formatTimeAgo(u.last_login_at) }}</div>
+                                    <div v-if="u.last_login_ip" class="num text-[12px] text-base-content/45">
                                         {{ u.last_login_ip }}
                                     </div>
                                 </td>
-                                <td class="td max-w-[200px] truncate text-base-content/65">
-                                    {{ u.remark || '-' }}
+                                <td class="td max-w-[220px] truncate px-4 py-3 text-[12px] text-base-content/60">
+                                    {{ u.remark || '—' }}
                                 </td>
-                                <td class="td text-right whitespace-nowrap">
+                                <td class="td px-4 py-3 text-right whitespace-nowrap">
                                     <template v-if="canWriteUsers">
-                                        <button type="button" class="act" @click="openEditUser(u)">编辑</button>
                                         <button
                                             type="button"
-                                            class="act ml-1 text-error hover:bg-error/10 hover:text-error"
-                                            :disabled="currentUser?.id === u.id"
+                                            class="act px-2 py-1 text-[12px]"
+                                            @click="openEditUser(u)">
+                                            编辑
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="act px-2 py-1 text-[12px] text-error hover:!bg-error/10 hover:!text-error"
                                             @click="handleDeleteUser(u)">
                                             删除
                                         </button>
                                     </template>
                                     <span v-else class="sub">只读</span>
                                 </td>
-                            </tr>
-                            <tr v-if="filteredUsers.length === 0">
-                                <td colspan="6" class="td py-8 text-center text-base-content/55">暂无匹配用户</td>
                             </tr>
                         </tbody>
                     </table>
@@ -427,14 +481,7 @@ onMounted(() => {
 
             <!-- 2. 权限组管理 -->
             <section v-else-if="childId === 'groups'" class="rise flex flex-col gap-4">
-                <div class="flex items-center justify-between gap-2">
-                    <div>
-                        <h2 class="text-[14px] font-semibold">PBAC 权限组</h2>
-                        <p class="sub">
-                            权限组组合了原子权限（Allow / Deny）与条件策略规则；仅标记为「管理员组」且允许
-                            `admin:access` 的组可登录后台。
-                        </p>
-                    </div>
+                <div class="flex items-center justify-end gap-2">
                     <button
                         v-if="canWriteGroups"
                         type="button"
@@ -444,89 +491,125 @@ onMounted(() => {
                     </button>
                 </div>
 
-                <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                    <div v-for="g in groups" :key="g.id" class="glass-card flex flex-col gap-3 p-5">
-                        <div class="flex items-start justify-between gap-2">
-                            <div class="min-w-0">
-                                <div class="flex flex-wrap items-center gap-2">
+                <div class="grid grid-cols-1 items-stretch gap-4 md:grid-cols-2 xl:grid-cols-3">
+                    <div
+                        v-for="g in groups"
+                        :key="g.id"
+                        class="panel flex h-full flex-col transition-shadow hover:shadow-md">
+                        <!-- 头部 -->
+                        <div class="flex items-start gap-3 px-4 pt-4 pb-3">
+                            <span
+                                class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold"
+                                :class="g.is_admin ? 'bg-primary/10 text-primary' : 'bg-base-200 text-base-content/60'">
+                                {{ g.name.slice(0, 1) }}
+                            </span>
+                            <div class="min-w-0 flex-1">
+                                <div class="flex items-center gap-2">
+                                    <h3 class="truncate text-[14.5px] font-semibold leading-tight">{{ g.name }}</h3>
                                     <span class="dot" :class="g.enabled ? 'dot-live' : 'dot-error'" />
-                                    <h3 class="text-[14px] font-semibold text-[color:var(--card-fg)]">{{ g.name }}</h3>
-                                    <code class="num text-[11px] text-[color:var(--card-fg-soft)]">{{ g.slug }}</code>
+                                </div>
+                                <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                    <code class="num text-[11px] text-base-content/50">{{ g.slug }}</code>
                                     <span
-                                        class="chip text-[9.5px]"
-                                        :class="g.is_admin ? 'text-primary' : 'text-secondary'">
+                                        class="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                                        :class="
+                                            g.is_admin
+                                                ? 'bg-primary/10 text-primary'
+                                                : 'bg-base-200 text-base-content/60'
+                                        ">
                                         {{ g.is_admin ? '管理员组' : '前台用户组' }}
                                     </span>
-                                    <span v-if="g.is_system" class="chip text-[9.5px]">内置</span>
+                                    <span
+                                        v-if="g.is_system"
+                                        class="rounded bg-base-200 px-1.5 py-0.5 text-[10.5px] text-base-content/60">
+                                        内置
+                                    </span>
                                 </div>
-                                <p class="sub mt-1">{{ g.description || '无说明' }}</p>
                             </div>
-                            <span class="num shrink-0 text-[11.5px] text-[color:var(--card-fg-soft)]">
+                            <span
+                                class="shrink-0 rounded-full bg-base-200 px-2 py-0.5 text-[11px] text-base-content/60">
                                 {{ g.user_count }} 人
                             </span>
                         </div>
 
-                        <!-- 权限授予摘要 -->
-                        <div class="tile p-3">
-                            <div class="micro mb-1.5">直接权限授予 ({{ g.grants.length }})</div>
-                            <div class="flex flex-wrap gap-1">
+                        <p class="px-4 pb-3 text-[12px] leading-relaxed text-base-content/55">
+                            {{ g.description || '暂无说明' }}
+                        </p>
+
+                        <!-- 直接授权 -->
+                        <div class="mx-4 mb-2.5 rounded-lg bg-base-200/60 px-3 py-2.5">
+                            <div class="flex items-center justify-between text-[11px] text-base-content/50">
+                                <span>直接授权</span>
+                                <span class="num">{{ g.grants.length }}</span>
+                            </div>
+                            <div v-if="g.grants.length > 0" class="mt-2 flex flex-wrap gap-1.5">
                                 <span
                                     v-for="gr in g.grants"
                                     :key="gr.code"
-                                    class="rounded px-1.5 py-0.5 font-mono text-[10px]"
+                                    class="rounded-md px-2 py-0.5 font-mono text-[11px] ring-1"
                                     :class="
-                                        gr.effect === 'deny' ? 'bg-error/15 text-error' : 'bg-success/15 text-success'
+                                        gr.effect === 'deny'
+                                            ? 'bg-error/5 text-error ring-error/25'
+                                            : 'bg-base-100 text-base-content/80 ring-base-300'
                                     ">
                                     {{ gr.effect === 'deny' ? 'DENY ' : '' }}{{ gr.code }}
                                 </span>
-                                <span v-if="g.grants.length === 0" class="sub">无直接授权</span>
                             </div>
+                            <div v-else class="mt-1.5 text-[11.5px] text-base-content/40">未授予任何权限</div>
                         </div>
 
-                        <!-- PBAC 策略摘要 -->
-                        <div class="tile p-3">
-                            <div class="micro mb-1.5">PBAC 条件策略 ({{ g.policies.length }})</div>
-                            <div v-if="g.policies.length === 0" class="sub">无附加条件策略</div>
-                            <div v-else class="flex flex-col gap-1.5">
+                        <!-- PBAC 条件策略 -->
+                        <div class="mx-4 mb-3 rounded-lg bg-base-200/60 px-3 py-2.5">
+                            <div class="flex items-center justify-between text-[11px] text-base-content/50">
+                                <span>条件策略</span>
+                                <span class="num">{{ g.policies.length }}</span>
+                            </div>
+                            <div v-if="g.policies.length > 0" class="mt-2 flex flex-col gap-2">
                                 <div
                                     v-for="(st, i) in g.policies"
                                     :key="i"
-                                    class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                    class="flex flex-wrap items-center gap-1.5 text-[11.5px] leading-relaxed">
                                     <span
-                                        class="rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold uppercase"
+                                        class="rounded px-1.5 py-0.5 font-mono text-[10.5px] font-semibold uppercase"
                                         :class="
                                             st.effect === 'deny'
-                                                ? 'bg-error/15 text-error'
-                                                : 'bg-primary/15 text-primary'
+                                                ? 'bg-error/10 text-error'
+                                                : 'bg-primary/10 text-primary'
                                         ">
                                         {{ st.effect }}
                                     </span>
-                                    <code class="num text-[color:var(--card-fg)]">{{ st.actions.join(', ') }}</code>
-                                    <span class="text-[color:var(--card-fg-soft)]">on</span>
-                                    <code class="num text-[color:var(--card-fg-soft)]">
-                                        {{ st.resources.join(', ') }}
-                                    </code>
-                                    <span v-if="st.conditions?.regions?.length" class="chip text-[9.5px]">
+                                    <code class="num text-base-content/85">{{ st.actions.join(', ') }}</code>
+                                    <span class="text-base-content/40">on</span>
+                                    <code class="num text-base-content/60">{{ st.resources.join(', ') }}</code>
+                                    <span
+                                        v-if="st.conditions?.regions?.length"
+                                        class="rounded bg-base-100 px-1.5 py-0.5 font-mono text-[10.5px] text-base-content/60 ring-1 ring-base-300">
                                         region={{ st.conditions.regions.join('|') }}
                                     </span>
-                                    <span v-if="st.conditions?.scopes?.length" class="chip text-[9.5px]">
+                                    <span
+                                        v-if="st.conditions?.scopes?.length"
+                                        class="rounded bg-base-100 px-1.5 py-0.5 font-mono text-[10.5px] text-base-content/60 ring-1 ring-base-300">
                                         scope={{ st.conditions.scopes.join('|') }}
                                     </span>
                                 </div>
                             </div>
+                            <div v-else class="mt-1.5 text-[11.5px] text-base-content/40">无附加条件策略</div>
                         </div>
 
-                        <div v-if="canWriteGroups" class="mt-auto flex items-center justify-end gap-2 pt-1">
+                        <!-- 操作栏 -->
+                        <div
+                            class="mt-auto flex items-center justify-end gap-1 border-t border-base-300/60 px-4 py-2.5">
                             <button
+                                v-if="canWriteGroups"
                                 type="button"
-                                class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px] font-normal"
+                                class="act px-2 py-1 text-[12px]"
                                 @click="openEditGroup(g)">
                                 编辑策略与权限
                             </button>
                             <button
-                                v-if="!g.is_system"
+                                v-if="canWriteGroups && !g.is_system"
                                 type="button"
-                                class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px] font-normal text-error hover:bg-error/10"
+                                class="act px-2 py-1 text-[12px] text-error hover:!bg-error/10 hover:!text-error disabled:pointer-events-none disabled:opacity-40"
                                 :disabled="g.user_count > 0"
                                 :title="g.user_count > 0 ? '请先转移组内成员' : '删除权限组'"
                                 @click="handleDeleteGroup(g)">
@@ -540,11 +623,10 @@ onMounted(() => {
             <!-- 3. 原子权限与 PBAC 策略模拟器 -->
             <div v-else class="rise flex flex-col gap-4">
                 <!-- PBAC 模拟器 -->
-                <section class="panel px-5 py-4">
+                <section class="panel px-5 pt-4 pb-5">
                     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div>
                             <h2 class="text-[14px] font-semibold">PBAC 实时策略评估器</h2>
-                            <p class="sub">输入主体与上下文参数，验证显式拒绝、管理员组门禁与条件策略的真实判定结果</p>
                         </div>
                         <div class="glass-soft flex gap-1 rounded-md p-0.5 text-[11px]">
                             <button
@@ -670,7 +752,6 @@ onMounted(() => {
                     <div class="flex items-center justify-between border-b border-base-300/60 px-4 py-3">
                         <div>
                             <h2 class="text-[14px] font-semibold">原子权限目录</h2>
-                            <p class="sub">所有内置与自定义 PBAC 权限标识（resource:action）</p>
                         </div>
                         <button
                             v-if="canWriteGroups"
@@ -682,29 +763,81 @@ onMounted(() => {
                     </div>
 
                     <div class="overflow-x-auto">
-                        <table class="w-full text-[12.5px]">
+                        <table class="w-full text-[13px]">
                             <thead>
                                 <tr>
-                                    <th class="th">标识</th>
-                                    <th class="th">名称</th>
-                                    <th class="th">资源 / 操作</th>
-                                    <th class="th">分类</th>
+                                    <th class="th">
+                                        <button
+                                            type="button"
+                                            class="flex items-center gap-1 transition-colors hover:text-base-content"
+                                            @click="permToggleSort('code')">
+                                            标识
+                                            <span
+                                                class="text-[9px]"
+                                                :class="permSortDir('code') ? 'text-primary' : 'text-base-content/30'">
+                                                {{ permSortDir('code') === 'desc' ? '▼' : '▲' }}
+                                            </span>
+                                        </button>
+                                    </th>
+                                    <th class="th">
+                                        <button
+                                            type="button"
+                                            class="flex items-center gap-1 transition-colors hover:text-base-content"
+                                            @click="permToggleSort('name')">
+                                            名称
+                                            <span
+                                                class="text-[9px]"
+                                                :class="permSortDir('name') ? 'text-primary' : 'text-base-content/30'">
+                                                {{ permSortDir('name') === 'desc' ? '▼' : '▲' }}
+                                            </span>
+                                        </button>
+                                    </th>
+                                    <th class="th">
+                                        <button
+                                            type="button"
+                                            class="flex items-center gap-1 transition-colors hover:text-base-content"
+                                            @click="permToggleSort('resource')">
+                                            资源 / 操作
+                                            <span
+                                                class="text-[9px]"
+                                                :class="
+                                                    permSortDir('resource') ? 'text-primary' : 'text-base-content/30'
+                                                ">
+                                                {{ permSortDir('resource') === 'desc' ? '▼' : '▲' }}
+                                            </span>
+                                        </button>
+                                    </th>
+                                    <th class="th">
+                                        <button
+                                            type="button"
+                                            class="flex items-center gap-1 transition-colors hover:text-base-content"
+                                            @click="permToggleSort('category')">
+                                            分类
+                                            <span
+                                                class="text-[9px]"
+                                                :class="
+                                                    permSortDir('category') ? 'text-primary' : 'text-base-content/30'
+                                                ">
+                                                {{ permSortDir('category') === 'desc' ? '▼' : '▲' }}
+                                            </span>
+                                        </button>
+                                    </th>
                                     <th class="th">说明</th>
                                     <th class="th text-right">操作</th>
                                 </tr>
                             </thead>
                             <tbody>
                                 <tr
-                                    v-for="p in permissions"
+                                    v-for="p in permRows"
                                     :key="p.id"
                                     class="border-b border-base-300/40 last:border-0 hover:bg-base-content/[0.03]">
                                     <td class="td">
-                                        <code class="chip text-[10.5px]">{{ p.code }}</code>
+                                        <code class="chip">{{ p.code }}</code>
                                     </td>
                                     <td class="td font-medium">{{ p.name }}</td>
                                     <td class="td num text-base-content/70">{{ p.resource }} / {{ p.action }}</td>
                                     <td class="td">
-                                        <span class="num text-[11px] text-base-content/65">{{ p.category }}</span>
+                                        <span class="num text-[12px] text-base-content/65">{{ p.category }}</span>
                                     </td>
                                     <td class="td text-base-content/65">{{ p.description || '-' }}</td>
                                     <td class="td text-right">
@@ -721,6 +854,18 @@ onMounted(() => {
                             </tbody>
                         </table>
                     </div>
+
+                    <TablePagination
+                        :total="permTotal"
+                        :page-index="permPageIndex"
+                        :page-count="permPageCount"
+                        :page-size="permPageSize"
+                        :can-prev="permTable.getCanPreviousPage()"
+                        :can-next="permTable.getCanNextPage()"
+                        :page-sizes="[10, 20, 50]"
+                        @update:page-size="permPageSize = $event"
+                        @prev="permTable.previousPage()"
+                        @next="permTable.nextPage()" />
                 </section>
             </div>
         </main>

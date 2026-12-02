@@ -7,11 +7,14 @@ import AdminLayout from '../views/admin/AdminLayout.vue'
 import AdminLoginView from '../views/auth/AdminLoginView.vue'
 import PortalLoginView from '../views/auth/PortalLoginView.vue'
 import DashboardView from '../views/DashboardView.vue'
+import DashboardOverviewView from '../views/DashboardOverviewView.vue'
 import GatewayView from '../views/GatewayView.vue'
+import HomeView from '../views/HomeView.vue'
 import IdcView from '../views/IdcView.vue'
 import PortalView from '../views/portal/PortalView.vue'
 import SubscriptionsView from '../views/subscriptions/SubscriptionsView.vue'
 import UsersView from '../views/users/UsersView.vue'
+import SettingsView from '../views/users/SettingsView.vue'
 
 declare module 'vue-router' {
     interface RouteMeta {
@@ -47,9 +50,11 @@ export function firstAllowedAdminPath(user: AuthUserView): string {
 }
 
 const routes: RouteRecordRaw[] = [
+    // 产品首页（公开）
     {
         path: '/',
-        redirect: '/portal',
+        name: 'home',
+        component: HomeView,
     },
     // 前台登录 / 注册
     {
@@ -78,7 +83,13 @@ const routes: RouteRecordRaw[] = [
         component: AdminLayout,
         meta: { area: 'admin', requiresAuth: true, requiresAdmin: true },
         children: [
-            { path: '', redirect: '/admin/nodes/machines' },
+            { path: '', redirect: '/admin/dashboard' },
+            {
+                path: 'dashboard',
+                name: 'admin-dashboard',
+                component: DashboardOverviewView,
+                meta: { area: 'admin', module: 'dashboard', child: '' },
+            },
             {
                 path: 'nodes',
                 redirect: '/admin/nodes/machines',
@@ -130,14 +141,19 @@ const routes: RouteRecordRaw[] = [
                 meta: { area: 'admin', module: 'subscriptions', child: 'orders', permission: 'subscriptions:read' },
             },
             {
+                // 模板管理已并入系统设置
                 path: 'subscriptions/templates',
-                name: 'admin-sub-templates',
-                component: SubscriptionsView,
-                meta: { area: 'admin', module: 'subscriptions', child: 'templates', permission: 'subscriptions:read' },
+                redirect: '/admin/users/settings',
             },
             {
                 path: 'users',
                 redirect: '/admin/users/list',
+            },
+            {
+                path: 'users/settings',
+                name: 'admin-settings',
+                component: SettingsView,
+                meta: { area: 'admin', module: 'users', child: 'settings', permission: 'system:read' },
             },
             {
                 path: 'users/list',
@@ -173,7 +189,7 @@ const routes: RouteRecordRaw[] = [
     },
     {
         path: '/:pathMatch(.*)*',
-        redirect: '/portal',
+        redirect: '/',
     },
 ]
 

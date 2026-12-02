@@ -35,9 +35,9 @@ const throughput = computed(() => {
 </script>
 
 <template>
-    <section class="panel grid grid-cols-2 gap-px overflow-hidden bg-base-content/10 xl:grid-cols-4">
+    <section class="panel grid grid-cols-2 gap-px overflow-hidden bg-neutral xl:grid-cols-4">
         <!-- Agent 在线 -->
-        <div class="bg-base-100/30 px-3.5 py-3">
+        <div class="flex flex-col bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span class="dot" :class="overview?.machines_online ? 'dot-live' : ''" />
                 <span class="micro">Agents online</span>
@@ -50,16 +50,15 @@ const throughput = computed(() => {
                     / {{ overview?.machines_total ?? 0 }}
                 </span>
             </div>
-            <div class="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-base-content/10">
+            <div class="mt-auto h-[3px] w-full overflow-hidden rounded-full bg-base-content/10">
                 <div
                     class="h-full rounded-full bg-success/80 transition-[width] duration-500"
                     :style="{ width: `${onlineRatio}%` }" />
             </div>
-            <div class="sub mt-2">WebSocket 持久化控制面</div>
         </div>
 
         <!-- 运行节点 -->
-        <div class="bg-base-100/30 px-3.5 py-3">
+        <div class="flex flex-col bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span
                     class="dot"
@@ -77,22 +76,15 @@ const throughput = computed(() => {
                 </span>
                 <span class="text-[11px] leading-none text-base-content/60">启用</span>
             </div>
-            <div class="mt-1 h-[3px] w-full overflow-hidden rounded-full bg-base-content/10">
+            <div class="mt-auto h-[3px] w-full overflow-hidden rounded-full bg-base-content/10">
                 <div
                     class="h-full rounded-full bg-primary/80 transition-[width] duration-500"
                     :style="{ width: `${runningRatio}%` }" />
             </div>
-            <div class="sub mt-2 flex items-center gap-1.5">
-                <span>共 {{ overview?.nodes_total ?? 0 }} 个节点</span>
-                <template v-if="(overview?.nodes_error ?? 0) > 0">
-                    <span class="h-2.5 w-px bg-base-content/25" />
-                    <span class="font-medium text-error">{{ overview?.nodes_error }} 个异常</span>
-                </template>
-            </div>
         </div>
 
         <!-- 连接 -->
-        <div class="bg-base-100/30 px-3.5 py-3">
+        <div class="flex flex-col bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span class="dot" :class="overview?.active_conns ? 'dot-live' : ''" />
                 <span class="micro">Live conns</span>
@@ -102,35 +94,34 @@ const throughput = computed(() => {
                     {{ overview?.active_conns ?? 0 }}
                 </span>
             </div>
-            <div class="mt-1 h-[3px] w-full rounded-full bg-base-content/10" />
-            <div class="sub mt-2">所有在线节点当前并发</div>
+            <div class="mt-auto h-[3px] w-full rounded-full bg-base-content/10" />
         </div>
 
         <!-- 流量：当前速率 + 累计 -->
-        <div class="bg-base-100/30 px-3.5 py-3">
+        <div class="flex flex-col bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span class="micro">Traffic</span>
             </div>
-            <div class="mt-1.5 flex h-[26px] items-center gap-2 sm:gap-3">
-                <span
-                    class="readout text-[11.5px] font-semibold leading-none whitespace-nowrap text-accent sm:text-[13px]">
+            <div class="mt-1.5 flex h-[26px] items-center gap-2 whitespace-nowrap">
+                <span class="readout text-[13px] font-semibold leading-none text-accent">
                     <span class="mr-0.5 text-[11px] opacity-70">↑</span>
                     {{ formatRate(throughput.up) }}
                 </span>
-                <span
-                    class="readout text-[11.5px] font-semibold leading-none whitespace-nowrap text-secondary sm:text-[13px]">
+                <span class="readout text-[13px] font-semibold leading-none text-secondary">
                     <span class="mr-0.5 text-[11px] opacity-70">↓</span>
                     {{ formatRate(throughput.down) }}
                 </span>
+                <span class="mx-0.5 h-3.5 w-px shrink-0 bg-base-300" />
+                <span class="readout text-[13px] font-semibold leading-none text-accent">
+                    ↑{{ formatBytes(overview?.total_up ?? 0) }}
+                </span>
+                <span class="readout text-[13px] font-semibold leading-none text-secondary">
+                    ↓{{ formatBytes(overview?.total_down ?? 0) }}
+                </span>
             </div>
-            <div class="mt-1 flex h-[3px] w-full overflow-hidden rounded-full bg-base-content/10">
+            <div class="mt-1.5 flex h-[3px] w-full overflow-hidden rounded-full bg-base-content/10">
                 <div class="h-full bg-accent/80 transition-[width] duration-500" :style="{ width: `${upRatio}%` }" />
                 <div class="h-full flex-1 bg-secondary/80" />
-            </div>
-            <div class="sub mt-2 flex items-center gap-2">
-                <span class="text-base-content/60">累计</span>
-                <span class="readout text-[11px] text-accent">↑{{ formatBytes(overview?.total_up ?? 0) }}</span>
-                <span class="readout text-[11px] text-secondary">↓{{ formatBytes(overview?.total_down ?? 0) }}</span>
             </div>
         </div>
     </section>
