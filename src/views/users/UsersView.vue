@@ -32,6 +32,12 @@ const children = computed(() =>
 )
 const childId = computed(() => route.meta.child || 'list')
 
+/** 页面标题跟随当前二级页面 */
+const pageTitle = computed(() => {
+    const current = children.value.find((c) => c.id === childId.value)
+    return current?.label ?? findModule('users')?.label ?? '系统管理'
+})
+
 const users = ref<UserView[]>([])
 const groups = ref<PermissionGroupView[]>([])
 const permissions = ref<PermissionView[]>([])
@@ -283,7 +289,7 @@ onMounted(() => {
 
 <template>
     <div class="flex min-h-full flex-col">
-        <ModuleHeader title="用户权限">
+        <ModuleHeader :title="pageTitle">
             <template #badge>
                 <span class="num text-[11px] text-base-content/70">
                     {{ users.length }} 用户 · {{ groups.length }} 权限组 · {{ permissions.length }} 权限 (PBAC)
@@ -314,7 +320,7 @@ onMounted(() => {
         </ModuleHeader>
 
         <!-- 窄屏子页切换 -->
-        <div class="mx-auto w-full max-w-[1560px] px-4 pt-3 md:hidden">
+        <div class="page-shell pt-3 md:hidden">
             <div class="glass-soft flex gap-1 rounded-lg p-1">
                 <button
                     v-for="c in children"
@@ -332,7 +338,7 @@ onMounted(() => {
             </div>
         </div>
 
-        <main class="mx-auto flex w-full max-w-[1560px] flex-1 flex-col gap-4 px-4 py-4 sm:px-6">
+        <main class="page-shell flex flex-1 flex-col gap-4 py-4">
             <!-- 1. 用户管理 -->
             <section v-if="childId === 'list'" class="panel rise overflow-hidden">
                 <div class="flex flex-wrap items-center gap-2.5 border-b border-base-300/60 px-4 py-3">
@@ -430,10 +436,6 @@ onMounted(() => {
                 <div class="flex items-center justify-between gap-2">
                     <div>
                         <h2 class="text-[14px] font-semibold">PBAC 权限组</h2>
-                        <p class="sub">
-                            权限组组合了原子权限（Allow / Deny）与条件策略规则；仅标记为「管理员组」且允许
-                            `admin:access` 的组可登录后台。
-                        </p>
                     </div>
                     <button
                         v-if="canWriteGroups"
@@ -544,7 +546,6 @@ onMounted(() => {
                     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div>
                             <h2 class="text-[14px] font-semibold">PBAC 实时策略评估器</h2>
-                            <p class="sub">输入主体与上下文参数，验证显式拒绝、管理员组门禁与条件策略的真实判定结果</p>
                         </div>
                         <div class="glass-soft flex gap-1 rounded-md p-0.5 text-[11px]">
                             <button
@@ -670,7 +671,6 @@ onMounted(() => {
                     <div class="flex items-center justify-between border-b border-base-300/60 px-4 py-3">
                         <div>
                             <h2 class="text-[14px] font-semibold">原子权限目录</h2>
-                            <p class="sub">所有内置与自定义 PBAC 权限标识（resource:action）</p>
                         </div>
                         <button
                             v-if="canWriteGroups"

@@ -44,7 +44,7 @@ onBeforeUnmount(() => {
 <template>
     <dialog class="modal" :class="{ 'modal-open': open }">
         <div
-            class="modal-box flex w-11/12 flex-col overflow-hidden border border-base-content/10 bg-base-100/85 p-0 shadow-2xl backdrop-blur-2xl"
+            class="modal-box flex w-11/12 flex-col overflow-hidden border border-base-300 bg-base-100 p-0 shadow-xl"
             :class="width">
             <header class="flex shrink-0 items-center justify-between gap-4 border-b border-base-300/70 px-4 py-3">
                 <div class="min-w-0">
@@ -85,7 +85,7 @@ onBeforeUnmount(() => {
                 <slot name="footer" />
             </footer>
         </div>
-        <form method="dialog" class="modal-backdrop bg-black/65 backdrop-blur-[2px]" @click="emit('close')">
+        <form method="dialog" class="modal-backdrop bg-black/50" @click="emit('close')">
             <button>close</button>
         </form>
     </dialog>

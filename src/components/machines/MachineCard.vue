@@ -149,11 +149,11 @@ function handleClick() {
 <template>
     <div
         class="glass-card group relative flex cursor-pointer flex-col rounded-lg p-5 pl-5 transition-colors"
-        :class="
-            selected
-                ? 'border-base-content/35 bg-base-content/[0.08] shadow-[0_18px_36px_-28px_rgba(0,0,0,0.85)]'
-                : 'hover:border-base-content/25'
-        "
+    :class="
+      selected
+        ? 'border-primary/60 bg-primary/[0.05] shadow-[0_2px_10px_-3px_rgba(59,130,246,0.35)]'
+        : 'hover:border-primary/35 hover:shadow-[0_2px_10px_-3px_rgba(0,0,0,0.15)]'
+    "
         title="双击查看机器详情"
         @click="handleClick"
         @dblclick="emit('open', machine)">

@@ -24,8 +24,32 @@ export interface ModuleMeta {
  */
 export const MODULES: ModuleMeta[] = [
     {
+        id: 'dashboard',
+        label: '仪表盘',
+        hint: '全局运行概览与关键指标',
+        path: '/admin/dashboard',
+        icon: ['M4.5 17.5a7.5 7.5 0 1 1 15 0', 'M12 17.5 15.2 11', 'M12 19.5h.01'],
+        children: [],
+    },
+    {
+        id: 'users',
+        label: '系统管理',
+        hint: '用户管理、权限组与 PBAC 策略控制',
+        path: '/admin/users/list',
+        icon: [
+            'M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19',
+            'M10 10.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z',
+            'M17.5 10.5 20 11.7v2.4c0 2-1.1 3.7-2.5 4.4-1.4-.7-2.5-2.4-2.5-4.4v-2.4l2.5-1.2Z',
+        ],
+        children: [
+            { id: 'list', label: '用户管理', path: '/admin/users/list', permission: 'users:read' },
+            { id: 'groups', label: '权限组', path: '/admin/users/groups', permission: 'groups:read' },
+            { id: 'permissions', label: '权限与策略', path: '/admin/users/permissions', permission: 'groups:read' },
+        ],
+    },
+    {
         id: 'nodes',
-        label: '代理节点',
+        label: '节点管理',
         hint: 'Rose Agent 接入、节点配置与实时下发',
         path: '/admin/nodes/machines',
         icon: [
@@ -42,7 +66,7 @@ export const MODULES: ModuleMeta[] = [
     },
     {
         id: 'subscriptions',
-        label: '订阅分发',
+        label: '订阅管理',
         hint: '链式 Relay 线路编排、套餐、订阅、订单与多客户端模板',
         path: '/admin/subscriptions/endpoints',
         icon: [
@@ -84,24 +108,8 @@ export const MODULES: ModuleMeta[] = [
         ],
     },
     {
-        id: 'users',
-        label: '用户权限',
-        hint: '用户管理、权限组与 PBAC 策略控制',
-        path: '/admin/users/list',
-        icon: [
-            'M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19',
-            'M10 10.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z',
-            'M17.5 10.5 20 11.7v2.4c0 2-1.1 3.7-2.5 4.4-1.4-.7-2.5-2.4-2.5-4.4v-2.4l2.5-1.2Z',
-        ],
-        children: [
-            { id: 'list', label: '用户管理', path: '/admin/users/list', permission: 'users:read' },
-            { id: 'groups', label: '权限组', path: '/admin/users/groups', permission: 'groups:read' },
-            { id: 'permissions', label: '权限与策略', path: '/admin/users/permissions', permission: 'groups:read' },
-        ],
-    },
-    {
         id: 'gateway',
-        label: 'AI 网关',
+        label: 'AI管理',
         hint: '模型路由、密钥与用量策略',
         path: '/admin/gateway',
         icon: [
@@ -112,12 +120,12 @@ export const MODULES: ModuleMeta[] = [
     },
     {
         id: 'idc',
-        label: 'IDC 机房',
+        label: 'IDC管理',
         hint: '机柜、带宽与上架资源',
         path: '/admin/idc',
         icon: ['M4 5.5h16v5H4ZM4 14h16v5H4Z', 'M7.5 8h.01M7.5 16.5h.01', 'M12 10.5v3.5'],
         children: [],
-    },
+    }
 ]
 
 export const DEFAULT_MODULE_ID = MODULES[0].id

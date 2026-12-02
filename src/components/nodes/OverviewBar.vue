@@ -35,9 +35,9 @@ const throughput = computed(() => {
 </script>
 
 <template>
-    <section class="panel grid grid-cols-2 gap-px overflow-hidden bg-base-content/10 xl:grid-cols-4">
+    <section class="panel grid grid-cols-2 gap-px overflow-hidden bg-neutral xl:grid-cols-4">
         <!-- Agent 在线 -->
-        <div class="bg-base-100/30 px-3.5 py-3">
+        <div class="bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span class="dot" :class="overview?.machines_online ? 'dot-live' : ''" />
                 <span class="micro">Agents online</span>
@@ -59,7 +59,7 @@ const throughput = computed(() => {
         </div>
 
         <!-- 运行节点 -->
-        <div class="bg-base-100/30 px-3.5 py-3">
+        <div class="bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span
                     class="dot"
@@ -92,7 +92,7 @@ const throughput = computed(() => {
         </div>
 
         <!-- 连接 -->
-        <div class="bg-base-100/30 px-3.5 py-3">
+        <div class="bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span class="dot" :class="overview?.active_conns ? 'dot-live' : ''" />
                 <span class="micro">Live conns</span>
@@ -107,7 +107,7 @@ const throughput = computed(() => {
         </div>
 
         <!-- 流量：当前速率 + 累计 -->
-        <div class="bg-base-100/30 px-3.5 py-3">
+        <div class="bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span class="micro">Traffic</span>
             </div>

@@ -25,7 +25,7 @@ function dotClass(kind: ToastItem['kind']): string {
         <div
             v-for="t in toasts"
             :key="t.id"
-            class="rise flex items-start gap-2.5 rounded-lg border border-base-content/10 bg-base-100/80 px-3 py-2.5 shadow-xl backdrop-blur-xl">
+            class="rise flex items-start gap-2.5 rounded-lg border border-base-300 bg-base-100 px-3 py-2.5 shadow-lg">
             <span class="dot mt-[5px]" :class="dotClass(t.kind)" />
             <p class="flex-1 text-[12px] leading-relaxed text-base-content/85">{{ t.text }}</p>
         </div>

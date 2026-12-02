@@ -13,7 +13,7 @@ defineProps<{
     <div class="flex min-h-full flex-col">
         <ModuleHeader :title="module.label" />
 
-        <main class="mx-auto w-full max-w-[1560px] flex-1 px-4 pt-4 pb-6 lg:px-6">
+        <main class="page-shell flex-1 pt-4 pb-6">
             <div class="panel max-w-2xl">
                 <div class="flex items-start gap-4 px-5 py-5">
                     <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-base-200">

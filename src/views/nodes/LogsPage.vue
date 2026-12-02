@@ -15,7 +15,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-    <main class="mx-auto flex w-full max-w-[1560px] flex-1 flex-col px-4 pt-3.5 pb-5 lg:px-5">
+    <main class="page-shell flex flex-1 flex-col pt-3.5 pb-5">
         <section class="panel flex min-h-[60vh] flex-1 flex-col">
             <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3.5 pt-3 pb-2.5">
                 <div class="flex min-w-0 flex-1 items-center gap-2.5">

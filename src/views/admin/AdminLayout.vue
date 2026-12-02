@@ -2,16 +2,13 @@
 import { computed } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import ModuleRail from '../../components/layout/ModuleRail.vue'
+import TopBar from '../../components/layout/TopBar.vue'
 import { useAuth } from '../../composables/useAuth'
-import { useTheme } from '../../composables/useTheme'
-import { useToast } from '../../composables/useToast'
 import { findModule, MODULES } from '../../shared/constants/modules'
 
 const route = useRoute()
 const router = useRouter()
-const { user, hasPermission, logout } = useAuth()
-const { theme, themes, setTheme } = useTheme()
-const { pushToast } = useToast()
+const { hasPermission } = useAuth()
 
 const activeModule = computed(() => route.meta.module ?? 'nodes')
 const activeChild = computed(() => route.meta.child ?? '')
@@ -36,38 +33,21 @@ function navigate(moduleId: string, childId?: string) {
     }
     void router.push(mod.children[0]?.path ?? mod.path)
 }
-
-function toggleTheme() {
-    const other = themes.find((t) => t !== theme.value) ?? 'thorn'
-    setTheme(other)
-}
-
-function goPortal() {
-    void router.push('/portal')
-}
-
-async function handleLogout() {
-    await logout()
-    pushToast('info', '已退出登录')
-    void router.replace('/admin/login')
-}
 </script>
 
 <template>
-    <div class="flex min-h-screen flex-col md:flex-row">
+    <div class="flex min-h-screen flex-col md:h-screen md:flex-row md:overflow-hidden">
         <ModuleRail
             :modules="visibleModules"
             :active-module="activeModule"
             :active-child="activeChild"
-            :theme="theme"
-            :user="user"
-            @navigate="navigate"
-            @toggle-theme="toggleTheme"
-            @go-portal="goPortal"
-            @logout="handleLogout" />
+            @navigate="navigate" />
 
-        <div class="flex min-w-0 flex-1 flex-col pb-14 md:pb-0">
-            <RouterView />
-        </div>
+            <div class="flex min-w-0 flex-1 flex-col pb-14 md:min-h-0 md:pb-0">
+                <TopBar />
+                <div class="flex min-h-0 flex-1 flex-col md:overflow-y-auto">
+                    <RouterView />
+                </div>
+            </div>
     </div>
 </template>

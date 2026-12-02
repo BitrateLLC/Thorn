@@ -223,7 +223,7 @@ onMounted(() => {
 <template>
     <div class="flex min-h-screen flex-col">
         <!-- 前台顶部栏 -->
-        <header class="sticky top-0 z-30 border-b border-base-content/10 bg-base-100/35 backdrop-blur-2xl">
+        <header class="sticky top-0 z-30 border-b border-base-300 bg-base-100">
             <div class="mx-auto flex h-13 max-w-6xl items-center gap-3 px-4 sm:px-6">
                 <div class="flex items-center gap-2">
                     <svg viewBox="0 0 24 24" class="h-5 w-5 shrink-0" aria-hidden="true">

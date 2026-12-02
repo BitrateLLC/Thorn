@@ -7,6 +7,7 @@ import AdminLayout from '../views/admin/AdminLayout.vue'
 import AdminLoginView from '../views/auth/AdminLoginView.vue'
 import PortalLoginView from '../views/auth/PortalLoginView.vue'
 import DashboardView from '../views/DashboardView.vue'
+import DashboardOverviewView from '../views/DashboardOverviewView.vue'
 import GatewayView from '../views/GatewayView.vue'
 import IdcView from '../views/IdcView.vue'
 import PortalView from '../views/portal/PortalView.vue'
@@ -78,7 +79,13 @@ const routes: RouteRecordRaw[] = [
         component: AdminLayout,
         meta: { area: 'admin', requiresAuth: true, requiresAdmin: true },
         children: [
-            { path: '', redirect: '/admin/nodes/machines' },
+            { path: '', redirect: '/admin/dashboard' },
+            {
+                path: 'dashboard',
+                name: 'admin-dashboard',
+                component: DashboardOverviewView,
+                meta: { area: 'admin', module: 'dashboard', child: '' },
+            },
             {
                 path: 'nodes',
                 redirect: '/admin/nodes/machines',

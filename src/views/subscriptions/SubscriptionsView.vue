@@ -2,8 +2,10 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import ModalShell from '../../components/layout/ModalShell.vue'
+import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
+import { findModule } from '../../shared/constants/modules'
 import type {
     NodeView,
     SubEndpointView,
@@ -26,6 +28,13 @@ const { hasPermission } = useAuth()
 const { pushToast } = useToast()
 
 const activeTab = computed(() => String(route.meta.child || 'endpoints'))
+
+/** 页面标题跟随当前二级页面 */
+const pageTitle = computed(() => {
+    const mod = findModule('subscriptions')
+    const current = mod?.children.find((c) => c.id === activeTab.value)
+    return current?.label ?? mod?.label ?? '订阅管理'
+})
 const canWrite = computed(() => hasPermission('subscriptions:write'))
 
 const loading = ref(false)
@@ -618,16 +627,10 @@ function nodeOptionLabel(n: NodeView): string {
 </script>
 
 <template>
-    <div class="flex flex-col gap-5">
-        <!-- 顶部概览栏 -->
-        <section class="panel flex flex-wrap items-center justify-between gap-4 px-5 py-4">
-            <div>
-                <h1 class="text-[16px] font-semibold tracking-tight">订阅分发与链式 Relay 编排</h1>
-                <p class="sub mt-0.5">
-                    将物理节点封装为直连或链式 Relay 订阅线路，自动同步订阅凭据（与节点静态用户共存），按客户端官方规范输出配置
-                </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
+    <div class="page-shell flex flex-1 flex-col gap-5 pb-5">
+        <!-- 页头 -->
+        <ModuleHeader :title="pageTitle">
+            <template #actions>
                 <button
                     type="button"
                     class="btn btn-ghost btn-xs h-7 min-h-7 px-2.5 text-[11.5px] font-normal"
@@ -656,8 +659,8 @@ function nodeOptionLabel(n: NodeView): string {
                     @click="openGrantModal">
                     + 发放 / 续期订阅
                 </button>
-            </div>
-        </section>
+            </template>
+        </ModuleHeader>
 
         <!-- TAB 1: 发布线路 / 链式 Relay -->
         <section v-if="activeTab === 'endpoints'" class="panel overflow-hidden">
@@ -828,7 +831,6 @@ function nodeOptionLabel(n: NodeView): string {
                     <span class="micro">用户订阅</span>
                     <span class="num text-[11px] text-base-content/60">{{ userSubs.length }}</span>
                 </div>
-                <span class="sub">有效订阅的代理凭据会自动热推送到所有关联节点（包含 Relay 每一跳）</span>
             </div>
 
             <div v-if="userSubs.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
@@ -916,7 +918,6 @@ function nodeOptionLabel(n: NodeView): string {
                     <span class="micro">订阅订单</span>
                     <span class="num text-[11px] text-base-content/60">{{ orders.length }}</span>
                 </div>
-                <span class="sub">预留支付网关回调（POST /api/v1/payments/webhook/:provider）；人工渠道可直接确认开通</span>
             </div>
 
             <div v-if="orders.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
