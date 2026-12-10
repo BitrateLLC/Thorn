@@ -5,7 +5,9 @@
 //! - Shadowrocket (Base64 URI list with `chain=` relay parameter)
 //! - Generic URI / V2RayN (Base64 or raw newline-separated share URIs)
 
-use crate::modules::subscriptions::projection::{should_use_vless_vision, ss2022_key_for_method};
+use crate::modules::subscriptions::projection::{
+    is_single_user_only, should_use_vless_vision, ss2022_key_for_method,
+};
 use crate::shared::security::{base64_encode, url_encode};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -327,6 +329,11 @@ pub fn resolve_endpoints(
             let is_exit = idx + 1 == hop_ids.len();
             let config: Value = serde_json::from_str(&node.config_json)
                 .unwrap_or_else(|_| Value::Object(Default::default()));
+            // The agent never carries subscription users on this node, so a link would not work.
+            if is_single_user_only(&node.protocol, &config) {
+                valid = false;
+                break;
+            }
 
             // Host/port override applies to entry hop (for single-hop direct, entry == exit).
             let server = if is_entry {
@@ -490,11 +497,13 @@ fn snell_client_psk(sub: &UserSubscriptionEntity) -> String {
     sub.proxy_password.clone()
 }
 
-fn snell_version_num(proto: &str) -> u8 {
+fn snell_version_num(proto: &str, cfg: &Value) -> u8 {
     if proto.eq_ignore_ascii_case("snell-v6") {
-        6
-    } else {
-        5
+        return 6;
+    }
+    match cfg.get("version").and_then(Value::as_u64) {
+        Some(v @ 4..=6) => v as u8,
+        _ => 5,
     }
 }
 
@@ -1382,7 +1391,7 @@ fn build_surge_hop_line(
                 "psk={}",
                 sanitize_surge_value(&snell_client_psk(sub))
             ));
-            parts.push(format!("version={}", snell_version_num(&proto)));
+            parts.push(format!("version={}", snell_version_num(&proto, cfg)));
             parts.push("udp-relay=true".into());
             if let Some(obfs) = cfg
                 .get("obfs")

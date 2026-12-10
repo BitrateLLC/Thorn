@@ -1,3 +1,4 @@
+use crate::shared::rose_protocol::SyncErrorReport;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -13,9 +14,13 @@ pub struct MachineView {
     pub traffic_limit_bytes: Option<u64>,
     pub expires_at: Option<i64>,
     pub online: bool,
+    /// `offline`, `synced`, `pending` (agent behind `desired_revision`) or `failed`
+    /// (the agent reports `sync_errors`).
     pub sync_status: String,
     pub desired_revision: u64,
     pub applied_revision: u64,
+    /// Panel commands the agent last reported it could not apply.
+    pub sync_errors: Vec<SyncErrorReport>,
     pub routing: Option<Value>,
     pub agent_version: Option<String>,
     pub os: Option<String>,

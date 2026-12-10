@@ -2,6 +2,7 @@ use crate::AppState;
 use crate::modules::nodes::contracts::NodeView;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::rose_protocol::{is_integrated_quic_protocol, is_supported_protocol};
+use crate::shared::rose_schema;
 use serde_json::Value;
 use thorn_data::entities::NodeEntity;
 
@@ -90,6 +91,7 @@ pub(super) fn check_listen_conflict(
 pub(super) fn validate_node_fields(
     name: &str,
     protocol: &str,
+    listen: &str,
     port: u16,
     config: &Value,
     users: &[Value],
@@ -105,49 +107,5 @@ pub(super) fn validate_node_fields(
     if port == 0 {
         return Err(AppError::bad_request("port must be between 1 and 65535"));
     }
-    let obj = config
-        .as_object()
-        .ok_or_else(|| AppError::bad_request("config must be a JSON object"))?;
-
-    if let Some(tr_val) = obj.get("transport").filter(|v| !v.is_null()) {
-        if is_integrated_quic_protocol(protocol) {
-            return Err(AppError::bad_request(format!(
-                "protocol '{protocol}' uses built-in QUIC transport and does not accept 'transport'"
-            )));
-        }
-        let tr_obj = tr_val
-            .as_object()
-            .ok_or_else(|| AppError::bad_request("config.transport must be a JSON object"))?;
-        if let Some(ty) = tr_obj.get("type") {
-            if !ty.is_string() {
-                return Err(AppError::bad_request(
-                    "config.transport.type must be a string",
-                ));
-            }
-        }
-    }
-
-    let has_tls = obj.get("tls").is_some_and(|v| !v.is_null());
-    let has_reality = obj.get("reality").is_some_and(|v| !v.is_null());
-    if has_tls && has_reality {
-        return Err(AppError::bad_request(
-            "cannot enable both 'tls' and 'reality' on the same node",
-        ));
-    }
-    if has_tls && !obj["tls"].is_object() {
-        return Err(AppError::bad_request("config.tls must be a JSON object"));
-    }
-    if has_reality && !obj["reality"].is_object() {
-        return Err(AppError::bad_request(
-            "config.reality must be a JSON object",
-        ));
-    }
-    for (i, u) in users.iter().enumerate() {
-        if !u.is_object() {
-            return Err(AppError::bad_request(format!(
-                "users[{i}] must be a JSON object"
-            )));
-        }
-    }
-    Ok(())
+    rose_schema::validate_node(protocol, listen, config, users).map_err(AppError::bad_request)
 }

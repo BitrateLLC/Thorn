@@ -6,5 +6,6 @@ pub mod errors;
 pub mod logging;
 pub mod pbac;
 pub mod rose_protocol;
+pub mod rose_schema;
 pub mod security;
 pub mod startup;

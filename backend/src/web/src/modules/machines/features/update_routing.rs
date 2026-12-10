@@ -2,6 +2,7 @@ use super::dispatch_sync_nodes::dispatch_sync_nodes;
 use crate::AppState;
 use crate::modules::machines::contracts::{DispatchResult, UpdateRoutingReq};
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::rose_schema;
 
 pub async fn update_routing(
     state: &AppState,
@@ -10,9 +11,7 @@ pub async fn update_routing(
 ) -> AppResult<DispatchResult> {
     let _ = state.machines.require(machine_id)?;
     if let Some(ref val) = req.routing {
-        if !val.is_object() {
-            return Err(AppError::bad_request("routing must be a JSON object"));
-        }
+        rose_schema::validate_routing(val).map_err(AppError::bad_request)?;
     }
     let routing_str = req
         .routing

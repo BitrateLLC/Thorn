@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import ModalShell from '../layout/ModalShell.vue'
 import SyncLogPanel from '../nodes/SyncLogPanel.vue'
-import type { MachineView, NodeView, SyncLogView } from '../../shared/api/models'
+import type { MachineView, NodeView, SyncErrorReport, SyncLogView } from '../../shared/api/models'
 import { formatBytes, formatRate, formatTimeAgo, formatUptime } from '../../shared/utils/format'
 
 const props = defineProps<{
@@ -161,6 +161,19 @@ function sparkPath(key: 'up' | 'down'): string {
 
 const upPath = computed(() => sparkPath('up'))
 const downPath = computed(() => sparkPath('down'))
+
+function syncErrorTitle(e: SyncErrorReport): string {
+    switch (e.kind) {
+        case 'sync_nodes':
+            return `sync_nodes #${e.revision ?? '?'} 被拒绝`
+        case 'update_users':
+            return `节点 #${e.node_id ?? '?'} 的用户更新失败`
+        case 'update_routing':
+            return '路由更新失败'
+        default:
+            return e.kind
+    }
+}
 </script>
 
 <template>
@@ -200,6 +213,23 @@ const downPath = computed(() => sparkPath('down'))
         </template>
 
         <template v-if="machine && tab === 'overview'">
+            <!-- Agent 未能应用的指令 -->
+            <section
+                v-if="machine.sync_errors.length > 0"
+                class="rounded-md border border-error/30 bg-error/5 px-3 py-2.5">
+                <div class="mb-1.5 flex items-baseline justify-between gap-2">
+                    <span class="micro text-error">下发失败</span>
+                    <span class="sub">Agent 仍在运行上一次成功的配置；修正后重新下发即可清除</span>
+                </div>
+                <ul class="flex flex-col gap-1.5">
+                    <li v-for="(e, i) in machine.sync_errors" :key="i" class="text-[12.5px]">
+                        <span class="num text-base-content/80">{{ syncErrorTitle(e) }}</span>
+                        <span class="sub ml-1.5">{{ formatTimeAgo(e.at) }}</span>
+                        <div class="num mt-0.5 break-all text-[11.5px] text-error/90">{{ e.error }}</div>
+                    </li>
+                </ul>
+            </section>
+
             <!-- 速度 -->
             <section>
                 <div class="mb-2 flex items-baseline justify-between gap-2">

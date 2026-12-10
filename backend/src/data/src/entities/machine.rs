@@ -50,6 +50,8 @@ pub struct MachineEntity {
     pub last_seen_at: Option<i64>,
     pub archived_up: u64,
     pub archived_down: u64,
+    /// JSON array of the agent's last reported `sync_errors`.
+    pub sync_errors_json: String,
     pub created_at: i64,
     pub updated_at: i64,
 }

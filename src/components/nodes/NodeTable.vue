@@ -1,6 +1,7 @@
 ﻿<script setup lang="ts">
 import type { NodeView } from '../../shared/api/models'
 import { formatBytes } from '../../shared/utils/format'
+import { getProtocolMeta } from '../../shared/constants/protocols'
 import { useDataTable } from '../../composables/useDataTable'
 import Switch from '../ui/Switch.vue'
 import TablePagination from '../common/TablePagination.vue'
@@ -106,9 +107,13 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
             <div v-for="n in rows" :key="`m-${n.id}`" class="border-b border-base-300/50 px-3 py-3 last:border-0">
                 <div class="flex items-center gap-2">
                     <span class="dot" :class="statusMeta(n.runtime_status).dot" />
-                    <span class="truncate text-[13.5px] font-medium" :class="!n.enabled && 'text-base-content/60'">
+                    <button
+                        type="button"
+                        class="truncate text-left text-[13.5px] font-medium"
+                        :class="!n.enabled && 'text-base-content/60'"
+                        @click="emit('edit', n)">
                         {{ n.name }}
-                    </span>
+                    </button>
                     <Switch
                         class="ml-auto"
                         :model-value="n.enabled"
@@ -119,7 +124,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                 </div>
 
                 <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span class="chip">{{ n.protocol }}</span>
+                    <span class="chip" :title="n.protocol">{{ getProtocolMeta(n.protocol).label }}</span>
                     <span class="num text-[12px] text-base-content/70">{{ n.listen }}:{{ n.port }}</span>
                     <span class="num text-[12px] text-base-content/70">{{ n.users.length }} 用户</span>
                     <span v-if="showMachineColumn" class="num text-[12px] text-base-content/70">
@@ -222,11 +227,14 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         :key="n.id"
                         class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-content/[0.05]">
                         <td class="td pl-4">
-                            <div
-                                class="text-[12px] font-medium leading-tight"
-                                :class="!n.enabled && 'text-base-content/60'">
+                            <button
+                                type="button"
+                                class="text-left text-[12px] leading-tight font-medium decoration-base-content/30 underline-offset-2 hover:underline"
+                                :class="!n.enabled && 'text-base-content/60'"
+                                title="编辑节点"
+                                @click="emit('edit', n)">
                                 {{ n.name }}
-                            </div>
+                            </button>
                             <div class="num mt-0.5 whitespace-nowrap text-[12px] text-base-content/70">
                                 #{{ n.id }} · {{ n.tag }}
                                 <span v-if="showMachineColumn">· {{ n.machine_id }}</span>
@@ -235,7 +243,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
 
                         <td class="td whitespace-nowrap">
                             <div class="flex items-center gap-1.5">
-                                <span class="chip">{{ n.protocol }}</span>
+                                <span class="chip" :title="n.protocol">{{ getProtocolMeta(n.protocol).label }}</span>
                                 <span class="num text-[12px] text-base-content/70">{{ transportLabel(n) }}</span>
                                 <span
                                     v-if="securityLabel(n)"

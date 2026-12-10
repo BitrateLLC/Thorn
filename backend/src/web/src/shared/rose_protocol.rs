@@ -109,7 +109,30 @@ pub enum AgentMessage {
         system: SystemStats,
         #[serde(default)]
         nodes: Vec<NodeMetricsDelta>,
+        /// Panel commands the agent could not apply; absent from agents that predate it.
+        #[serde(default)]
+        sync_errors: Vec<SyncErrorReport>,
     },
+}
+
+/// One entry of `report_metrics.sync_errors`: a panel command the agent could not apply.
+/// The agent keeps reporting it until a later command succeeds (an applied `sync_nodes`
+/// clears every entry).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncErrorReport {
+    /// `sync_nodes`, `update_users` or `update_routing`.
+    pub kind: String,
+    /// The rejected `sync_nodes` revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    /// The node of a rejected `update_users`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<u64>,
+    #[serde(default)]
+    pub error: String,
+    /// Unix time of the failure on the agent.
+    #[serde(default)]
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

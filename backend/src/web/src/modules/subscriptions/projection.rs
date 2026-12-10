@@ -46,18 +46,38 @@ pub fn ss2022_key_for_method<'a>(sub: &'a UserSubscriptionEntity, method: &str) 
     }
 }
 
+/// Vision is only offered on REALITY over plain TCP. Rose rejects `xtls-rprx-vision` users
+/// when the TCP transport accepts PROXY protocol, so such nodes get flow-less users.
 pub fn should_use_vless_vision(node_config: &Value) -> bool {
     let has_reality = node_config.get("reality").is_some_and(Value::is_object);
     if !has_reality {
         return false;
     }
-    let tr_type = node_config
-        .get("transport")
+    let transport = node_config.get("transport").filter(|t| !t.is_null());
+    let tr_type = transport
         .and_then(|t| t.get("type"))
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "tcp".to_string());
-    tr_type == "tcp"
+    let proxy_protocol = transport
+        .and_then(|t| t.get("accept_proxy_protocol"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    tr_type == "tcp" && !proxy_protocol
+}
+
+/// Shadowsocks `2022-blake3-chacha20-poly1305` has no multi-user (EIH) mode, so Rose refuses
+/// any user list on it. Such nodes cannot carry subscription users: they are left out of
+/// user projection and of rendered subscriptions.
+pub fn is_single_user_only(protocol: &str, node_config: &Value) -> bool {
+    protocol.trim().eq_ignore_ascii_case("shadowsocks")
+        && node_config
+            .get("method")
+            .and_then(Value::as_str)
+            .is_some_and(|m| {
+                m.trim()
+                    .eq_ignore_ascii_case("2022-blake3-chacha20-poly1305")
+            })
 }
 
 pub fn project_subscription_user(
@@ -65,6 +85,9 @@ pub fn project_subscription_user(
     protocol: &str,
     node_config: &Value,
 ) -> Option<Value> {
+    if is_single_user_only(protocol, node_config) {
+        return None;
+    }
     let tag = format!("sub:{}", sub.user_id);
     let mut map = Map::new();
     match protocol.trim().to_ascii_lowercase().as_str() {
@@ -367,5 +390,69 @@ impl BillingWeightMap {
             .get(&(user_id, node_id))
             .copied()
             .unwrap_or(1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sub() -> UserSubscriptionEntity {
+        UserSubscriptionEntity {
+            id: 1,
+            user_id: 7,
+            plan_id: None,
+            status: "active".into(),
+            sub_token: "t".into(),
+            proxy_uuid: "0f6b9a3c-7c1e-4d6b-9a2f-3c4d5e6f7a8b".into(),
+            proxy_password: "pw".into(),
+            ss2022_key_16: "AAAAAAAAAAAAAAAAAAAAAA==".into(),
+            ss2022_key_32: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+            traffic_limit_bytes: None,
+            used_up: 0,
+            used_down: 0,
+            speed_limit_bps: None,
+            device_limit: None,
+            started_at: 0,
+            expires_at: None,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn vision_is_skipped_when_tcp_accepts_proxy_protocol() {
+        let reality = json!({ "private_key": "k", "dest": "a:443" });
+        assert!(should_use_vless_vision(&json!({ "reality": reality })));
+        assert!(should_use_vless_vision(
+            &json!({ "reality": reality, "transport": { "type": "tcp" } })
+        ));
+        assert!(!should_use_vless_vision(&json!({
+            "reality": reality,
+            "transport": { "type": "tcp", "accept_proxy_protocol": true }
+        })));
+        assert!(!should_use_vless_vision(
+            &json!({ "reality": reality, "transport": { "type": "ws" } })
+        ));
+        let user = project_subscription_user(
+            &sub(),
+            "vless",
+            &json!({ "reality": reality, "transport": { "accept_proxy_protocol": true } }),
+        )
+        .unwrap();
+        assert!(user.get("flow").is_none());
+    }
+
+    #[test]
+    fn single_user_shadowsocks_gets_no_subscription_users() {
+        let chacha = json!({ "method": "2022-blake3-chacha20-poly1305", "password": "x" });
+        assert!(is_single_user_only("shadowsocks", &chacha));
+        assert!(project_subscription_user(&sub(), "shadowsocks", &chacha).is_none());
+
+        let aes = json!({ "method": "2022-blake3-aes-256-gcm", "password": "x" });
+        assert!(!is_single_user_only("shadowsocks", &aes));
+        let user = project_subscription_user(&sub(), "shadowsocks", &aes).unwrap();
+        assert_eq!(user["password"], json!(sub().ss2022_key_32));
     }
 }

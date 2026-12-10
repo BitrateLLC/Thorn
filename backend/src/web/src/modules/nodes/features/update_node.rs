@@ -18,7 +18,14 @@ pub async fn update_node(
     if tag.is_empty() {
         return Err(AppError::bad_request("node tag must not be empty"));
     }
-    validate_node_fields(&req.name, &protocol, req.port, &req.config, &req.users)?;
+    validate_node_fields(
+        &req.name,
+        &protocol,
+        &listen,
+        req.port,
+        &req.config,
+        &req.users,
+    )?;
     if req.enabled {
         check_listen_conflict(
             state,

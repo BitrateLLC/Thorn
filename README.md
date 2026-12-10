@@ -14,6 +14,8 @@ Thorn communicates with `rose` agents over persistent WebSocket connections (`ws
     - Strict compatibility with `rose-agent` headers (`Authorization: Bearer <token>` and `X-Rose-Machine-Id: <machine_id>`).
     - Handles agent `hello` handshakes and immediately pushes the machine's desired `sync_nodes` revision.
     - Persists `report_metrics` deltas (node status/errors, active connections, per-node & per-user traffic, host uptime/load/memory) and replies with `ack` so no traffic is lost or double-counted across reconnects.
+    - Records the commands the agent reports in `report_metrics.sync_errors` (a `sync_nodes` refused for invalid routing, a failed `update_users` or `update_routing`): the machine shows `failed` and the sync log says why, until a later command succeeds.
+    - Checks nodes, users and routing against Rose Agent's rules when they are saved, so a configuration the agent would refuse is a `400`.
     - Supports manual `sync_nodes` and `force_report` commands plus live desired-state JSON inspection.
 - **Full Rose Protocol & Transport Coverage**:
     - Visual editor + live `sync_nodes` JSON preview for all **16 Rose proxy protocols** (`vless`, `vmess`, `trojan`, `shadowsocks`, `snell`, `snell-v6`, `socks`, `http`, `mixed`, `dokodemo`, `anytls`, `naive`, `hysteria`, `hysteria2`, `tuic`, `masque`) and **10 transports** (`tcp`, `ws`, `grpc`, `xhttp`, `httpupgrade`, `h2`, `quic`, `mkcp`, `obfs`, `shadowtls`), plus TLS 1.3 and REALITY settings.

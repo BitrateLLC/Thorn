@@ -19,7 +19,8 @@ const MACHINE_SELECT_COLUMNS: &str = "id, machine_id, name, token, remark,
     disk_total_bytes, disk_used_bytes,
     net_rx_bps, net_tx_bps, net_total_rx_bytes, net_total_tx_bytes,
     tcp_conns, udp_conns,
-    remote_addr, last_seen_at, archived_up, archived_down, created_at, updated_at";
+    remote_addr, last_seen_at, archived_up, archived_down, created_at, updated_at,
+    sync_errors_json";
 
 const METRICS_DEDUP_RETENTION_SECS: i64 = 7 * 24 * 3600;
 const METRICS_DEDUP_PRUNE_INTERVAL_SECS: i64 = 3600;
@@ -294,6 +295,7 @@ impl MachineRepository {
     ///
     /// Returns `Ok(true)` if the batch was newly applied, or `Ok(false)` if `(machine_id, boot_id, batch_id)`
     /// was already committed earlier (duplicate replay after lost ACK).
+    #[allow(clippy::too_many_arguments)]
     pub fn record_metrics_batch(
         &self,
         machine_id: &str,
@@ -302,6 +304,7 @@ impl MachineRepository {
         current_revision: u64,
         system: &SystemStats,
         nodes: &[NodeMetricsDelta],
+        sync_errors_json: &str,
     ) -> AppResult<bool> {
         let now = Utc::now().timestamp();
         self.conn
@@ -333,7 +336,8 @@ impl MachineRepository {
                          os = CASE WHEN ?23 != '' THEN ?23 ELSE os END,
                          arch = CASE WHEN ?24 != '' THEN ?24 ELSE arch END,
                          last_seen_at = ?25,
-                         updated_at = ?25
+                         updated_at = ?25,
+                         sync_errors_json = ?27
                      WHERE machine_id = ?26",
                     &[
                         SqlValue::from(current_revision),
@@ -362,6 +366,7 @@ impl MachineRepository {
                         SqlValue::from(system.arch.as_str()),
                         SqlValue::from(now),
                         SqlValue::from(machine_id),
+                        SqlValue::from(sync_errors_json),
                     ],
                 )?;
 
@@ -513,5 +518,6 @@ fn row_to_entity(r: SqlRow) -> AppResult<MachineEntity> {
         archived_down: r.get_i64(49).map_err(AppError::internal)? as u64,
         created_at: r.get_i64(50).map_err(AppError::internal)?,
         updated_at: r.get_i64(51).map_err(AppError::internal)?,
+        sync_errors_json: r.get_string(52).map_err(AppError::internal)?,
     })
 }

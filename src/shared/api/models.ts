@@ -6,6 +6,18 @@ export interface UserMetricsDelta {
     online_ips: string[]
 }
 
+/** Rose Agent 上报的、未能应用的面板指令（report_metrics.sync_errors） */
+export interface SyncErrorReport {
+    kind: 'sync_nodes' | 'update_users' | 'update_routing' | string
+    /** 被拒绝的 sync_nodes revision */
+    revision?: number
+    /** update_users 失败的节点 */
+    node_id?: number
+    error: string
+    /** Agent 端失败时间（unix 秒） */
+    at: number
+}
+
 export interface MachineView {
     id: number
     machine_id: string
@@ -21,9 +33,11 @@ export interface MachineView {
     /** 到期时间（unix 秒），用于算剩余天数 */
     expires_at: number | null
     online: boolean
-    sync_status: 'synced' | 'pending' | 'offline' | string
+    sync_status: 'synced' | 'pending' | 'failed' | 'offline' | string
     desired_revision: number
     applied_revision: number
+    /** 为空表示 Agent 没有未能应用的指令 */
+    sync_errors: SyncErrorReport[]
     routing: Record<string, unknown> | null
     agent_version: string | null
     os: string | null

@@ -12,7 +12,14 @@ pub async fn create_node(state: &AppState, req: CreateNodeReq) -> AppResult<Node
 
     let protocol = req.protocol.trim().to_ascii_lowercase();
     let listen = normalize_listen(&req.listen);
-    validate_node_fields(&req.name, &protocol, req.port, &req.config, &req.users)?;
+    validate_node_fields(
+        &req.name,
+        &protocol,
+        &listen,
+        req.port,
+        &req.config,
+        &req.users,
+    )?;
     if req.enabled {
         check_listen_conflict(
             state,

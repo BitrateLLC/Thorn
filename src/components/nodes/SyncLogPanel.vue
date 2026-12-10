@@ -35,7 +35,10 @@ function eventMeta(eventType: string): { dot: string; text: string } {
         case 'disconnected':
             return { dot: 'dot-warn', text: 'text-base-content/65' }
         case 'auth_failed':
+        case 'sync_failed':
             return { dot: 'dot-error', text: 'text-error' }
+        case 'sync_recovered':
+            return { dot: 'dot-live', text: 'text-base-content/80' }
         default:
             return { dot: '', text: 'text-base-content/60' }
     }

@@ -173,11 +173,23 @@ function handleClick() {
                 <OsIcon :os="machine.os" :os-name="machine.os_name" :arch="machine.arch" />
                 <span
                     class="num text-[11px]"
-                    :class="machine.sync_status === 'pending' ? 'text-warning' : 'text-[color:var(--card-fg-soft)]'">
+                    :class="
+                        machine.sync_status === 'failed'
+                            ? 'text-error'
+                            : machine.sync_status === 'pending'
+                              ? 'text-warning'
+                              : 'text-[color:var(--card-fg-soft)]'
+                    "
+                    :title="
+                        machine.sync_status === 'failed'
+                            ? `下发失败：${machine.sync_errors.map((e) => e.error).join('；')}`
+                            : undefined
+                    ">
                     {{
-                        machine.sync_status === 'pending'
+                        (machine.sync_status === 'failed' ? '✕ ' : '') +
+                        (machine.online && machine.applied_revision !== machine.desired_revision
                             ? `#${machine.applied_revision}→#${machine.desired_revision}`
-                            : `#${machine.applied_revision}`
+                            : `#${machine.applied_revision}`)
                     }}
                 </span>
             </span>

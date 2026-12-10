@@ -1,7 +1,7 @@
 use crate::AppState;
 use crate::modules::machines::features::dispatch_sync_nodes;
 use crate::modules::subscriptions::projection::{BillingWeightMap, sync_online_node_users};
-use crate::shared::rose_protocol::{AgentMessage, PanelMessage};
+use crate::shared::rose_protocol::{AgentMessage, PanelMessage, SyncErrorReport};
 use std::collections::HashMap;
 
 pub async fn handle_agent_message(
@@ -88,8 +88,17 @@ pub async fn handle_agent_message(
             current_revision,
             system,
             nodes,
+            sync_errors,
         } => {
             let node_count = nodes.len();
+            let previous_errors: Vec<SyncErrorReport> = state
+                .machines
+                .require(machine_id)
+                .ok()
+                .and_then(|m| serde_json::from_str(&m.sync_errors_json).ok())
+                .unwrap_or_default();
+            let sync_errors_json =
+                serde_json::to_string(&sync_errors).unwrap_or_else(|_| "[]".to_string());
             let dedup_boot = boot_id
                 .as_deref()
                 .map(str::trim)
@@ -104,8 +113,10 @@ pub async fn handle_agent_message(
                 current_revision,
                 &system,
                 &nodes,
+                &sync_errors_json,
             ) {
                 Ok(applied) => {
+                    log_sync_error_changes(state, machine_id, &previous_errors, &sync_errors);
                     let _ = state
                         .hub
                         .send_to_session(machine_id, session_id, PanelMessage::Ack { batch_id })
@@ -178,5 +189,47 @@ pub async fn handle_agent_message(
                 }
             }
         }
+    }
+}
+
+/// Records in the sync log each agent failure that was not reported before, and the
+/// moment the agent stops reporting any.
+fn log_sync_error_changes(
+    state: &AppState,
+    machine_id: &str,
+    previous: &[SyncErrorReport],
+    current: &[SyncErrorReport],
+) {
+    for e in current.iter().filter(|e| !previous.contains(e)) {
+        let what = match (e.kind.as_str(), e.revision, e.node_id) {
+            ("sync_nodes", Some(rev), _) => format!("agent refused sync_nodes revision {rev}"),
+            ("update_users", _, Some(node_id)) => {
+                format!("agent could not apply update_users for node #{node_id}")
+            }
+            (kind, _, _) => format!("agent could not apply {kind}"),
+        };
+        tracing::warn!(
+            event = "agent.sync_failed",
+            machine_id = %machine_id,
+            kind = %e.kind,
+            revision = ?e.revision,
+            node_id = ?e.node_id,
+            error = %e.error,
+            "agent reported a panel command it could not apply"
+        );
+        state.logs.append(
+            machine_id,
+            "sync_failed",
+            e.revision,
+            format!("{what}: {}", e.error),
+        );
+    }
+    if current.is_empty() && !previous.is_empty() {
+        state.logs.append(
+            machine_id,
+            "sync_recovered",
+            None,
+            "agent applied a later command; no failures outstanding",
+        );
     }
 }

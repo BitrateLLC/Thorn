@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 7);
+    assert_eq!(first.len(), 8);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[6].version, 7);
+    assert_eq!(first[7].version, 8);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 7);
+    assert_eq!(second.len(), 8);
 }
 
 #[tokio::test]
@@ -1188,7 +1188,10 @@ async fn agent_ws_handshake_sync_nodes_and_metrics_ack() {
             listen: "0.0.0.0".to_string(),
             port: 8443,
             enabled: true,
-            config: json!({ "transport": { "type": "QUIC" } }),
+            config: json!({
+                "transport": { "type": "QUIC" },
+                "tls": { "cert_path": "/cert.pem", "key_path": "/key.pem" }
+            }),
             users: vec![],
         },
     )
@@ -1425,7 +1428,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             enabled: true,
             config: json!({
                 "reality": {
-                    "private_key": "server-priv-key",
+                    "private_key": "SERVERPRIVATEKEYSERVERPRIVATEKEYSERVERPRIV0",
                     "public_key": "ClientPublicKeyBase64Url",
                     "dest": "www.microsoft.com:443",
                     "server_names": ["www.microsoft.com"],
@@ -2039,4 +2042,200 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         .await
         .unwrap();
     assert_eq!(blocked_sub.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn invalid_rose_config_is_rejected_before_dispatch() {
+    use thorn_web::modules::machines::contracts::UpdateRoutingReq;
+    use thorn_web::modules::nodes::contracts::UpdateNodeUsersReq;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::from_connection(conn);
+    machine_features::create_machine(
+        &state,
+        CreateMachineReq {
+            machine_id: "val-01".to_string(),
+            name: "Validation".to_string(),
+            token: None,
+            remark: String::new(),
+            region: None,
+            public_host: None,
+            traffic_limit_bytes: None,
+            expires_at: None,
+        },
+    )
+    .await
+    .expect("create machine");
+    let node_req = |protocol: &str, config: Value, users: Vec<Value>| CreateNodeReq {
+        machine_id: "val-01".to_string(),
+        name: format!("{protocol} node"),
+        tag: None,
+        protocol: protocol.to_string(),
+        listen: "0.0.0.0".to_string(),
+        port: 443,
+        enabled: true,
+        config,
+        users,
+    };
+    let revision = |state: &AppState| state.machines.require("val-01").unwrap().desired_revision;
+
+    // Node configs the agent would refuse never reach the database or bump the revision.
+    for (protocol, config, users) in [
+        ("hysteria2", json!({}), vec![json!({ "password": "p" })]),
+        ("vless", json!({}), vec![json!({ "uuid": "nope" })]),
+        (
+            "shadowsocks",
+            json!({ "method": "2022-blake3-aes-256-gcm", "password": "short" }),
+            vec![],
+        ),
+    ] {
+        let err = node_features::create_node(&state, node_req(protocol, config, users))
+            .await
+            .expect_err(protocol);
+        assert!(
+            format!("{err:?}").contains("BadRequest"),
+            "{protocol}: {err:?}"
+        );
+    }
+    assert_eq!(revision(&state), 0);
+    assert!(state.nodes.list(Some("val-01")).unwrap().is_empty());
+
+    let node = node_features::create_node(
+        &state,
+        node_req(
+            "vless",
+            json!({}),
+            vec![json!({ "uuid": "11111111-1111-1111-1111-111111111111" })],
+        ),
+    )
+    .await
+    .expect("valid vless node");
+    let rev_after_create = revision(&state);
+
+    // A user list for `update_users` is checked against the node's protocol.
+    assert!(
+        node_features::update_node_users(
+            &state,
+            node.node.id,
+            UpdateNodeUsersReq {
+                users: vec![json!({ "password": "vless-needs-uuid" })]
+            },
+        )
+        .await
+        .is_err()
+    );
+    // A routing object `build_router` would refuse would block every later sync.
+    assert!(
+        machine_features::update_routing(
+            &state,
+            "val-01",
+            UpdateRoutingReq {
+                routing: Some(json!({ "rules": [{ "action": "direct", "cidr": "10.0.0.0/8" }] }))
+            },
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(revision(&state), rev_after_create);
+    assert!(
+        state
+            .machines
+            .require("val-01")
+            .unwrap()
+            .routing_json
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn agent_sync_errors_are_stored_logged_and_cleared() {
+    use thorn_web::modules::agent::features::handle_agent_message;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::from_connection(conn);
+    machine_features::create_machine(
+        &state,
+        CreateMachineReq {
+            machine_id: "err-01".to_string(),
+            name: "Errors".to_string(),
+            token: None,
+            remark: String::new(),
+            region: None,
+            public_host: None,
+            traffic_limit_bytes: None,
+            expires_at: None,
+        },
+    )
+    .await
+    .expect("create machine");
+
+    let mut boot = None;
+    let report = |batch: u64, errors: Value| {
+        json!({
+            "type": "report_metrics", "batch_id": batch, "boot_id": "b1",
+            "current_revision": 1, "system": {}, "nodes": [], "sync_errors": errors
+        })
+        .to_string()
+    };
+    let refused = json!([{
+        "kind": "sync_nodes", "revision": 2, "at": 1_700_000_000u64,
+        "error": "configuration error: routing.rules[0].action: unsupported action 'direct'"
+    }]);
+    let failures = |state: &AppState| {
+        state
+            .logs
+            .list(Some("err-01"), 50)
+            .unwrap()
+            .into_iter()
+            .filter(|l| l.event_type == "sync_failed" || l.event_type == "sync_recovered")
+            .map(|l| (l.event_type, l.revision))
+            .collect::<Vec<_>>()
+    };
+
+    handle_agent_message(
+        &state,
+        "err-01",
+        1,
+        &mut boot,
+        "127.0.0.1:1",
+        &report(1, refused.clone()),
+    )
+    .await;
+    let view = machine_features::get_machine(&state, "err-01")
+        .await
+        .expect("machine");
+    assert_eq!(view.sync_errors.len(), 1);
+    assert_eq!(view.sync_errors[0].kind, "sync_nodes");
+    assert_eq!(view.sync_errors[0].revision, Some(2));
+    assert_eq!(failures(&state), vec![("sync_failed".to_string(), Some(2))]);
+
+    // The agent repeats the same failure in every report; it is logged only once.
+    handle_agent_message(
+        &state,
+        "err-01",
+        1,
+        &mut boot,
+        "127.0.0.1:1",
+        &report(2, refused),
+    )
+    .await;
+    assert_eq!(failures(&state).len(), 1);
+
+    // An empty list (or none, from an older agent) clears it.
+    handle_agent_message(
+        &state,
+        "err-01",
+        1,
+        &mut boot,
+        "127.0.0.1:1",
+        &report(3, json!([])),
+    )
+    .await;
+    let view = machine_features::get_machine(&state, "err-01")
+        .await
+        .expect("machine");
+    assert!(view.sync_errors.is_empty());
+    assert_eq!(failures(&state)[0], ("sync_recovered".to_string(), None));
 }

@@ -1,5 +1,6 @@
 use crate::modules::machines::contracts::MachineView;
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::rose_protocol::SyncErrorReport;
 use serde_json::Value;
 use std::collections::HashSet;
 use thorn_data::entities::{MachineEntity, NodeEntity};
@@ -75,8 +76,12 @@ pub(super) fn to_view(
     online_set: &HashSet<String>,
 ) -> MachineView {
     let online = online_set.contains(&m.machine_id);
+    let sync_errors: Vec<SyncErrorReport> =
+        serde_json::from_str(&m.sync_errors_json).unwrap_or_default();
     let sync_status = if !online {
         "offline".to_string()
+    } else if !sync_errors.is_empty() {
+        "failed".to_string()
     } else if m.applied_revision == m.desired_revision {
         "synced".to_string()
     } else {
@@ -138,6 +143,7 @@ pub(super) fn to_view(
         sync_status,
         desired_revision: m.desired_revision,
         applied_revision: m.applied_revision,
+        sync_errors,
         routing,
         agent_version: m.agent_version,
         os: m.os,

@@ -14,6 +14,8 @@ Thorn 通过持久化 WebSocket（`ws://` / `wss://`）与 `rose` Agent 对接�
     - 严格校验 `Authorization: Bearer <token>` 与 `X-Rose-Machine-Id: <machine_id>` 认证头。
     - 处理 Agent `hello` 握手并立即自动下发该机器最新的 `sync_nodes` 期望状态。
     - 持久化 `report_metrics` 增量数据（节点状态/错误、活跃连接、节点与用户流量、宿主机运行时长/负载/内存）并回复 `ack`，断线重连不丢不重。
+    - 记录 Agent 在 `report_metrics.sync_errors` 中上报的下发失败（路由无效被拒的 `sync_nodes`、失败的 `update_users` / `update_routing`），机器状态显示为 `failed` 并写入同步日志，直到后续下发成功。
+    - 保存节点、用户与路由时按 Rose Agent 的规则校验，Agent 会拒绝的配置直接返回 `400`。
     - 支持手动触发 `sync_nodes`、`force_report` 及实时预览完整下发 JSON 载荷。
 - **完整覆盖 Rose 协议与传输层**：
     - 可视化配置表单 + 实时 `sync_nodes` JSON 预览，完整覆盖 Rose **16 种代理协议**（`vless`、`vmess`、`trojan`、`shadowsocks`、`snell`、`snell-v6`、`socks`、`http`、`mixed`、`dokodemo`、`anytls`、`naive`、`hysteria`、`hysteria2`、`tuic`、`masque`）与 **10 种传输层**（`tcp`、`ws`、`grpc`、`xhttp`、`httpupgrade`、`h2`、`quic`、`mkcp`、`obfs`、`shadowtls`），支持 TLS 1.3 与 REALITY 配置。
