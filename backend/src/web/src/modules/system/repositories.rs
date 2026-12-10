@@ -96,3 +96,95 @@ impl SyncLogRepository {
         Ok(out)
     }
 }
+
+/// Read-only aggregate queries behind the admin dashboard.
+#[derive(Clone)]
+pub struct DashboardRepository {
+    conn: SqliteConnection,
+}
+
+impl DashboardRepository {
+    pub fn new(conn: SqliteConnection) -> Self {
+        Self { conn }
+    }
+
+    fn scalar(&self, sql: &str, params: &[SqlValue]) -> AppResult<i64> {
+        let row = self
+            .conn
+            .query_one(sql, params)
+            .map_err(AppError::internal)?;
+        Ok(row.and_then(|r| r.get_i64(0).ok()).unwrap_or(0))
+    }
+
+    /// `(paid_at, amount_cents)` of every paid order paid at or after `since`.
+    pub fn paid_orders_since(&self, since: i64) -> AppResult<Vec<(i64, i64)>> {
+        self.conn
+            .query(
+                "SELECT paid_at, amount_cents FROM sub_orders
+                 WHERE status = 'paid' AND paid_at IS NOT NULL AND paid_at >= ?1",
+                &[SqlValue::from(since)],
+            )
+            .map_err(AppError::internal)?
+            .into_iter()
+            .map(|r| {
+                Ok((
+                    r.get_i64(0).map_err(AppError::internal)?,
+                    r.get_i64(1).map_err(AppError::internal)?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Creation times of customer accounts (not in an admin group) created at or after `since`.
+    pub fn customer_created_since(&self, since: i64) -> AppResult<Vec<i64>> {
+        self.conn
+            .query(
+                "SELECT u.created_at FROM users u
+                 JOIN permission_groups g ON g.id = u.group_id
+                 WHERE g.is_admin = 0 AND u.created_at >= ?1",
+                &[SqlValue::from(since)],
+            )
+            .map_err(AppError::internal)?
+            .into_iter()
+            .map(|r| r.get_i64(0).map_err(AppError::internal))
+            .collect()
+    }
+
+    pub fn count_customers(&self) -> AppResult<u64> {
+        Ok(self.scalar(
+            "SELECT COUNT(*) FROM users u
+             JOIN permission_groups g ON g.id = u.group_id
+             WHERE g.is_admin = 0",
+            &[],
+        )? as u64)
+    }
+
+    /// Subscriptions that are active and not past their expiry at `now`.
+    pub fn count_active_subscriptions(&self, now: i64) -> AppResult<u64> {
+        Ok(self.scalar(
+            "SELECT COUNT(*) FROM user_subscriptions
+             WHERE status = 'active' AND (expires_at IS NULL OR expires_at > ?1)",
+            &[SqlValue::from(now)],
+        )? as u64)
+    }
+
+    /// Total `(up, down)` bytes recorded for local days `from..=to` (YYYY-MM-DD).
+    pub fn traffic_between(&self, from: &str, to: &str) -> AppResult<(u64, u64)> {
+        let row = self
+            .conn
+            .query_one(
+                "SELECT COALESCE(SUM(up), 0), COALESCE(SUM(down), 0) FROM traffic_daily
+                 WHERE day >= ?1 AND day <= ?2",
+                &[SqlValue::from(from), SqlValue::from(to)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(row
+            .map(|r| {
+                (
+                    r.get_i64(0).unwrap_or(0).max(0) as u64,
+                    r.get_i64(1).unwrap_or(0).max(0) as u64,
+                )
+            })
+            .unwrap_or((0, 0)))
+    }
+}

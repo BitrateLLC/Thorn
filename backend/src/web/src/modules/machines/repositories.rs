@@ -1,6 +1,6 @@
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::rose_protocol::{HostInfo, NodeMetricsDelta, SystemStats};
-use chrono::Utc;
+use chrono::{Local, Utc};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use thorn_data::entities::MachineEntity;
@@ -403,7 +403,10 @@ impl MachineRepository {
                     return Ok(false);
                 }
 
+                let (mut day_up, mut day_down) = (0u64, 0u64);
                 for node in nodes {
+                    day_up = day_up.saturating_add(node.total_up);
+                    day_down = day_down.saturating_add(node.total_down);
                     let online_users_json =
                         serde_json::to_string(&node.users).unwrap_or_else(|_| "[]".to_string());
                     let (changes, _) = tx.execute(
@@ -445,6 +448,20 @@ impl MachineRepository {
                             ],
                         )?;
                     }
+                }
+                // Same transaction as the per-node totals, so a replayed batch is never counted twice.
+                if day_up > 0 || day_down > 0 {
+                    tx.execute(
+                        "INSERT INTO traffic_daily (day, machine_id, up, down) VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(day, machine_id)
+                         DO UPDATE SET up = up + excluded.up, down = down + excluded.down",
+                        &[
+                            SqlValue::from(Local::now().format("%Y-%m-%d").to_string()),
+                            SqlValue::from(machine_id),
+                            SqlValue::from(day_up),
+                            SqlValue::from(day_down),
+                        ],
+                    )?;
                 }
                 Ok(true)
             })

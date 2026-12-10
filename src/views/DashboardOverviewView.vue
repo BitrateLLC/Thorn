@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import ModuleHeader from '../components/layout/ModuleHeader.vue'
 import DateRangePicker from '../components/common/DateRangePicker.vue'
 import { useTimeRange } from '../composables/useTimeRange'
@@ -17,11 +17,8 @@ const data = ref<DashboardView | null>(null)
 /** 全局时间范围（页面间共享） */
 const { startDate, endDate } = useTimeRange()
 
-/** 区间内的每日收入点 */
-const points = computed(() => {
-    const list = data.value?.daily_revenue ?? []
-    return list.filter((p) => p.date >= startDate.value && p.date <= endDate.value)
-})
+/** 区间内的每日收入点（后端按所选区间返回） */
+const points = computed(() => data.value?.daily_revenue ?? [])
 
 function money(cents: number | null | undefined) {
     if (cents === null || cents === undefined) return '¥0.00'
@@ -33,19 +30,36 @@ function pct(v: number | null | undefined) {
     return `${Math.abs(v).toFixed(1)}%`
 }
 
-onMounted(async () => {
+let loadSeq = 0
+async function load() {
+    const seq = ++loadSeq
     try {
-        data.value = await systemApi.getDashboard()
+        const res = await systemApi.getDashboard(startDate.value, endDate.value)
+        // 快速切换区间时只保留最后一次请求的结果
+        if (seq === loadSeq) data.value = res
     } catch (err) {
+        if (seq !== loadSeq) return
         pushToast('error', t('dashboard.loadFailed', { msg: err instanceof Error ? err.message : String(err) }))
     }
-})
+}
 
-/** 收入概览柱状图：按自定义区间 */
+onMounted(load)
+watch([startDate, endDate], load)
+
+/** 柱状图指标：按金额或按订单数 */
+const metric = ref<'amount' | 'count'>('amount')
+
+/** 收入概览柱状图：按自定义区间；没有数据的日子只画一条细线 */
 const bars = computed(() => {
-    const list = points.value
-    const max = Math.max(1, ...list.map((p) => p.cents))
-    return list.map((p, i) => ({ i, h: Math.max(4, Math.round((p.cents / max) * 100)), v: p.cents }))
+    const list = points.value.map((p) => ({ date: p.date, v: metric.value === 'amount' ? p.cents : p.orders }))
+    const max = Math.max(1, ...list.map((p) => p.v))
+    return list.map((p, i) => ({
+        i,
+        date: p.date,
+        v: p.v,
+        h: p.v > 0 ? Math.max(4, Math.round((p.v / max) * 100)) : 1,
+        label: metric.value === 'amount' ? money(p.v) : t('dashboard.ordersCount', { n: p.v }),
+    }))
 })
 
 const rangeLabel = computed(() => `${startDate.value} 至 ${endDate.value}`)
@@ -269,11 +283,21 @@ const rangeLabel = computed(() => `${startDate.value} 至 ${endDate.value}`)
                     </div>
                     <div class="flex items-center gap-2">
                         <DateRangePicker v-model:start="startDate" v-model:end="endDate" />
-                        <div class="glass-soft flex gap-1 rounded-md p-0.5 text-[11px]">
-                            <span class="rounded bg-base-content/[0.08] px-2 py-1 font-medium">
-                                {{ t('dashboard.amount') }}
-                            </span>
-                            <span class="px-2 py-1 text-base-content/60">{{ t('dashboard.count') }}</span>
+                        <div class="glass-soft flex gap-1 rounded-md p-0.5 text-[11px]" role="group">
+                            <button
+                                v-for="m in ['amount', 'count'] as const"
+                                :key="m"
+                                type="button"
+                                class="rounded px-2 py-1 transition-colors"
+                                :class="
+                                    metric === m
+                                        ? 'bg-base-content/[0.08] font-medium'
+                                        : 'text-base-content/60 hover:text-base-content'
+                                "
+                                :aria-pressed="metric === m"
+                                @click="metric = m">
+                                {{ t(m === 'amount' ? 'dashboard.amount' : 'dashboard.count') }}
+                            </button>
                         </div>
                     </div>
                 </div>
@@ -314,12 +338,13 @@ const rangeLabel = computed(() => `${startDate.value} 至 ${endDate.value}`)
                             <div
                                 v-for="b in bars"
                                 :key="b.i"
-                                class="group relative flex-1 rounded-t-[2px] bg-primary/25 transition-colors hover:bg-primary/55"
+                                class="group relative flex-1 rounded-t-[2px] transition-colors"
+                                :class="b.v > 0 ? 'bg-primary/25 hover:bg-primary/55' : 'bg-base-content/10'"
                                 :style="{ height: `${b.h}%` }"
-                                :title="money(b.v)">
+                                :title="`${b.date} · ${b.label}`">
                                 <span
                                     class="pointer-events-none absolute -top-4 left-1/2 hidden -translate-x-1/2 text-[10px] whitespace-nowrap text-base-content/70 group-hover:block">
-                                    {{ money(b.v) }}
+                                    {{ b.label }}
                                 </span>
                             </div>
                         </div>

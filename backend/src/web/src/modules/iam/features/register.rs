@@ -19,6 +19,9 @@ pub fn register(
             "当前已关闭公开注册，请联系管理员创建账户",
         ));
     }
+    if super::needs_setup(state)? {
+        return Err(AppError::forbidden("面板尚未初始化，请先创建管理员账户"));
+    }
     let username = validate_username(&req.username)?;
     validate_password(&req.password)?;
     let display_name = if req.display_name.trim().is_empty() {

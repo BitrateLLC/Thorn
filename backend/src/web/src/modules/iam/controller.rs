@@ -2,7 +2,8 @@ use crate::AppState;
 use crate::modules::iam::contracts::{
     AuthConfigView, AuthSessionView, AuthUserView, CreateGroupReq, CreatePermissionReq,
     CreateUserReq, EvaluatePbacReq, LoginReq, PermissionGroupView, PermissionView,
-    PortalSummaryView, RegisterReq, UpdateGroupReq, UpdateProfileReq, UpdateUserReq, UserView,
+    PortalSummaryView, RegisterReq, SetupReq, UpdateGroupReq, UpdateProfileReq, UpdateUserReq,
+    UserView,
 };
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
 use crate::modules::iam::features;
@@ -21,6 +22,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/auth/config", get(auth_config))
         .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/register", post(register))
+        .route("/api/v1/auth/setup", post(setup))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/profile", put(update_profile))
@@ -45,7 +47,27 @@ pub fn routes() -> Router<AppState> {
 }
 
 async fn auth_config(State(state): State<AppState>) -> AppResult<Json<AuthConfigView>> {
-    Ok(Json(features::get_auth_config(&state)))
+    Ok(Json(features::get_auth_config(&state)?))
+}
+
+async fn setup(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    Json(req): Json<SetupReq>,
+) -> AppResult<(StatusCode, Json<AuthSessionView>)> {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let ip = extract_client_ip(&headers, peer, state.trust_proxy);
+    let ua = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok())
+        .map(ToOwned::to_owned);
+    let session = tokio::task::spawn_blocking(move || {
+        features::setup_admin(&state, req, ip.as_deref(), ua.as_deref())
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
+    Ok((StatusCode::CREATED, Json(session)))
 }
 
 async fn login(

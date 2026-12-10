@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import type { AuthUserView } from '../shared/api/models'
+import type { AuthConfigView, AuthUserView, SetupReq } from '../shared/api/models'
 import { authApi } from '../shared/api/modules/auth'
 import { getStoredToken, setStoredToken, setUnauthorizedHandler } from '../shared/http/client'
 import { resetPanelTrafficCache } from './usePanelStore'
@@ -8,6 +8,26 @@ const user = ref<AuthUserView | null>(null)
 const token = ref<string | null>(getStoredToken())
 const initialized = ref(false)
 let inflightLoad: Promise<AuthUserView | null> | null = null
+
+/** 面板是否还在等待首次初始化；null 表示尚未查询。初始化完成后不会再变回 true。 */
+const setupPending = ref<boolean | null>(null)
+let authConfig: AuthConfigView | null = null
+
+/** 查询（并缓存）面板是否需要首次初始化。查询失败时不拦截导航。 */
+export async function ensureSetupState(): Promise<boolean> {
+    if (setupPending.value === false) return false
+    try {
+        authConfig = await authApi.getConfig()
+        setupPending.value = authConfig.needs_setup
+    } catch {
+        return false
+    }
+    return setupPending.value
+}
+
+export function getCachedAuthConfig(): AuthConfigView | null {
+    return authConfig
+}
 
 export function clearAuthState() {
     token.value = null
@@ -74,6 +94,17 @@ export function useAuth() {
         return res
     }
 
+    async function setup(payload: SetupReq) {
+        const res = await authApi.setup(payload)
+        resetPanelTrafficCache()
+        token.value = res.token
+        user.value = res.user
+        initialized.value = true
+        setupPending.value = false
+        setStoredToken(res.token)
+        return res
+    }
+
     async function logout() {
         try {
             if (token.value) await authApi.logout()
@@ -107,6 +138,7 @@ export function useAuth() {
         ensureAuthLoaded,
         login,
         register,
+        setup,
         logout,
         updateProfile,
         clearAuthState,

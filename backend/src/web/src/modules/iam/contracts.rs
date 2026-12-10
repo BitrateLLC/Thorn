@@ -147,6 +147,20 @@ pub struct RegisterReq {
     pub password: String,
 }
 
+/// First-run setup: creates the first administrator of an uninitialized panel.
+#[derive(Debug, Deserialize)]
+pub struct SetupReq {
+    pub username: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub email: String,
+    pub password: String,
+    /// Required only when the server sets `THORN_SETUP_TOKEN`.
+    #[serde(default)]
+    pub setup_token: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpdateProfileReq {
     pub display_name: String,
@@ -161,6 +175,11 @@ pub struct UpdateProfileReq {
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthConfigView {
     pub allow_register: bool,
+    /// No account exists yet: the UI must run first-run setup before anything else.
+    pub needs_setup: bool,
+    /// First-run setup must present `THORN_SETUP_TOKEN`.
+    pub setup_token_required: bool,
+    pub setup_min_password_len: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]

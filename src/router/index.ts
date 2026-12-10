@@ -1,11 +1,12 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { ensureAuthLoaded } from '../composables/useAuth'
+import { ensureAuthLoaded, ensureSetupState } from '../composables/useAuth'
 import { useToast } from '../composables/useToast'
 import type { AuthUserView } from '../shared/api/models'
 import { MODULES } from '../shared/constants/modules'
 import AdminLayout from '../views/admin/AdminLayout.vue'
 import AdminLoginView from '../views/auth/AdminLoginView.vue'
 import PortalLoginView from '../views/auth/PortalLoginView.vue'
+import SetupView from '../views/auth/SetupView.vue'
 import DashboardView from '../views/DashboardView.vue'
 import DashboardOverviewView from '../views/DashboardOverviewView.vue'
 import GatewayView from '../views/GatewayView.vue'
@@ -69,6 +70,12 @@ const routes: RouteRecordRaw[] = [
         name: 'portal-home',
         component: PortalView,
         meta: { area: 'portal', requiresAuth: true },
+    },
+    // 首次启动：创建第一个管理员
+    {
+        path: '/setup',
+        name: 'setup',
+        component: SetupView,
     },
     // 后台管理员专用登录页
     {
@@ -199,6 +206,11 @@ export const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
+    // 面板还没有任何账户时，所有页面都先进入初始化向导；初始化完成后向导页不再可达。
+    const needsSetup = await ensureSetupState()
+    if (needsSetup) return to.name === 'setup' ? true : { name: 'setup' }
+    if (to.name === 'setup') return { name: 'admin-login' }
+
     const user = await ensureAuthLoaded()
     const { pushToast } = useToast()
 

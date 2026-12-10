@@ -15,12 +15,120 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 8);
+    assert_eq!(first.len(), 9);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[7].version, 8);
+    assert_eq!(first[8].version, 9);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 8);
+    assert_eq!(second.len(), 9);
+}
+
+async fn json_call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Value,
+) -> (http::StatusCode, Value) {
+    use tower::ServiceExt;
+    let resp = app
+        .clone()
+        .oneshot(
+            http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+/// Runs first-run setup as user `admin` and returns its admin-scope session token.
+async fn setup_first_admin(app: &axum::Router, password: &str) -> String {
+    let (status, body) = json_call(
+        app,
+        "POST",
+        "/api/v1/auth/setup",
+        json!({ "username": "admin", "password": password }),
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::CREATED, "setup failed: {body}");
+    body["token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn first_run_setup_creates_the_only_administrator() {
+    use http::StatusCode;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+
+    let (_, cfg) = json_call(&app, "GET", "/api/v1/auth/config", Value::Null).await;
+    assert_eq!(cfg["needs_setup"], true);
+
+    // Nobody can grab the panel through public registration before setup.
+    let (status, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        json!({ "username": "early", "password": "password123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/setup",
+        json!({ "username": "root", "password": "short" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/setup",
+        json!({ "username": "Root", "display_name": "Owner", "password": "correct-horse" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["scope"], "admin");
+    assert_eq!(body["user"]["username"], "root");
+    assert_eq!(body["user"]["group_slug"], "administrators");
+    assert_eq!(body["user"]["can_access_admin"], true);
+
+    let (_, cfg) = json_call(&app, "GET", "/api/v1/auth/config", Value::Null).await;
+    assert_eq!(cfg["needs_setup"], false);
+
+    // Setup is one-shot.
+    let (status, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/setup",
+        json!({ "username": "intruder", "password": "intruder-pw" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "root", "password": "correct-horse", "target": "admin" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -51,14 +159,14 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
     assert_eq!(reg_disabled.status(), StatusCode::FORBIDDEN);
 
     let state = AppState::with_options(conn, false, true);
-    let initial_pw = thorn_web::modules::iam::features::bootstrap_default_admin(&state)
-        .expect("bootstrap default admin")
-        .expect("initial password generated");
-    assert_ne!(
-        initial_pw, "admin123",
-        "default admin password must be random when THORN_ADMIN_PASSWORD is unset"
+    assert_eq!(
+        thorn_web::modules::iam::features::bootstrap_default_admin(&state).unwrap(),
+        None,
+        "without THORN_ADMIN_PASSWORD no administrator is created at startup"
     );
     let app = build_router(state.clone(), None);
+    let initial_pw = "first-admin-pw";
+    let _ = setup_first_admin(&app, initial_pw).await;
 
     // 1. Unauthenticated request to admin API is rejected with 401
     let unauth = app
@@ -1309,8 +1417,8 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
     let conn = SqliteConnection::open(":memory:").expect("open sqlite");
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn, false, true);
-    let _ = thorn_web::modules::iam::features::bootstrap_default_admin(&state).unwrap();
     let app = build_router(state.clone(), None);
+    let _ = setup_first_admin(&app, "first-admin-pw").await;
 
     // Register a normal portal customer
     let reg = app
@@ -2238,4 +2346,192 @@ async fn agent_sync_errors_are_stored_logged_and_cleared() {
         .expect("machine");
     assert!(view.sync_errors.is_empty());
     assert_eq!(failures(&state)[0], ("sync_recovered".to_string(), None));
+}
+
+#[tokio::test]
+async fn admin_dashboard_aggregates_orders_users_and_traffic() {
+    use http::{Request, StatusCode};
+    use thorn_web::modules::subscriptions::contracts::{
+        ConfirmOrderReq, CreateOrderReq, UpsertPlanReq,
+    };
+    use thorn_web::modules::subscriptions::features as sub_features;
+    use thorn_web::shared::rose_protocol::{NodeMetricsDelta, SystemStats};
+    use tower::ServiceExt;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin_token = setup_first_admin(&app, "first-admin-pw").await;
+
+    let mut buyers = Vec::new();
+    for name in ["buyer-a", "buyer-b"] {
+        let (status, body) = json_call(
+            &app,
+            "POST",
+            "/api/v1/auth/register",
+            json!({ "username": name, "password": "password123" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        buyers.push(body["user"]["id"].as_i64().unwrap());
+    }
+
+    let plan = sub_features::create_plan(
+        &state,
+        UpsertPlanReq {
+            slug: "basic".into(),
+            name: "Basic".into(),
+            description: String::new(),
+            price_cents: 2900,
+            currency: "CNY".into(),
+            duration_days: 30,
+            traffic_limit_bytes: None,
+            speed_limit_bps: None,
+            device_limit: None,
+            endpoint_ids: vec![],
+            visible: true,
+            enabled: true,
+            sort_order: 0,
+        },
+    )
+    .await
+    .unwrap();
+    let mut orders = Vec::new();
+    for &buyer in &buyers {
+        let order = sub_features::create_order(
+            &state,
+            buyer,
+            CreateOrderReq {
+                plan_id: plan.id,
+                payment_provider: "manual".into(),
+            },
+        )
+        .await
+        .unwrap();
+        orders.push(order.order_no);
+    }
+    // Only the first order is paid; the pending one must not count as revenue.
+    sub_features::confirm_order_paid(
+        &state,
+        &orders[0],
+        ConfirmOrderReq {
+            provider_trade_no: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    machine_features::create_machine(
+        &state,
+        CreateMachineReq {
+            machine_id: "dash-01".into(),
+            name: "Dash".into(),
+            token: None,
+            remark: String::new(),
+            region: None,
+            public_host: None,
+            traffic_limit_bytes: None,
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let delta = NodeMetricsDelta {
+        node_id: 4242,
+        total_up: 100,
+        total_down: 250,
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        // The second call replays the same batch and must not be counted again.
+        state
+            .machines
+            .record_metrics_batch(
+                "dash-01",
+                "boot-1",
+                1,
+                0,
+                &SystemStats::default(),
+                &[delta.clone()],
+                "[]",
+            )
+            .unwrap();
+    }
+
+    let get = |uri: &str, token: &str| {
+        Request::builder()
+            .uri(uri)
+            .header("authorization", format!("Bearer {token}"))
+            .body(axum::body::Body::empty())
+            .unwrap()
+    };
+    let resp = app
+        .clone()
+        .oneshot(get("/api/v1/dashboard", &admin_token))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let d: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(d["today_revenue_cents"], 2900);
+    assert_eq!(d["month_revenue_cents"], 2900);
+    assert_eq!(d["total_revenue_cents"], 2900);
+    assert_eq!(d["revenue_orders"], 1);
+    assert_eq!(d["avg_order_cents"], 2900);
+    let daily = d["daily_revenue"].as_array().unwrap();
+    assert_eq!(daily.len(), 30, "default range is the last 30 days");
+    assert_eq!(daily.last().unwrap()["cents"], 2900);
+    assert_eq!(daily.last().unwrap()["orders"], 1);
+    assert_eq!(d["total_users"], 2, "the administrator is not a customer");
+    assert_eq!(d["month_new_users"], 2);
+    assert_eq!(d["active_users"], 1);
+    assert_eq!(d["today_upload_bytes"], 100);
+    assert_eq!(d["today_download_bytes"], 250);
+    assert_eq!(d["month_upload_bytes"], 100);
+    assert_eq!(d["month_download_bytes"], 250);
+    assert_eq!(d["pending_tickets"], 0);
+
+    let resp = app
+        .clone()
+        .oneshot(get(
+            "/api/v1/dashboard?start=2026-01-01&end=2026-01-03",
+            &admin_token,
+        ))
+        .await
+        .unwrap();
+    let d: Value = serde_json::from_slice(
+        &axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(d["daily_revenue"].as_array().unwrap().len(), 3);
+    assert_eq!(d["daily_revenue"][0]["date"], "2026-01-01");
+
+    let resp = app
+        .clone()
+        .oneshot(get("/api/v1/dashboard?start=yesterday", &admin_token))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // A portal session has no admin access.
+    let (_, login) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "buyer-a", "password": "password123" }),
+    )
+    .await;
+    let resp = app
+        .clone()
+        .oneshot(get("/api/v1/dashboard", login["token"].as_str().unwrap()))
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 }

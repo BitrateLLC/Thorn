@@ -8,7 +8,7 @@ use modules::machines::repositories::MachineRepository;
 use modules::nodes::repositories::NodeRepository;
 use modules::subscriptions::payment::PaymentRegistry;
 use modules::subscriptions::repositories::SubscriptionRepository;
-use modules::system::repositories::SyncLogRepository;
+use modules::system::repositories::{DashboardRepository, SyncLogRepository};
 use shared::agent_hub::AgentHub;
 use shared::security::LoginRateLimiter;
 use shared::startup::env_bool;
@@ -23,6 +23,7 @@ pub struct AppState {
     pub machines: MachineRepository,
     pub nodes: NodeRepository,
     pub logs: SyncLogRepository,
+    pub dashboard: DashboardRepository,
     pub iam: IamRepository,
     pub subscriptions: SubscriptionRepository,
     pub payments: PaymentRegistry,
@@ -46,6 +47,7 @@ impl AppState {
             machines: MachineRepository::new(conn.clone()),
             nodes: NodeRepository::new(conn.clone()),
             logs: SyncLogRepository::new(conn.clone()),
+            dashboard: DashboardRepository::new(conn.clone()),
             iam: IamRepository::new(conn.clone()),
             subscriptions: SubscriptionRepository::new(conn),
             payments: PaymentRegistry::default(),

@@ -1,5 +1,5 @@
 import { httpRequest } from '../../http/client'
-import type { AuthConfigView, AuthSessionView, AuthUserView, PortalSummaryView } from '../models'
+import type { AuthConfigView, AuthSessionView, AuthUserView, PortalSummaryView, SetupReq } from '../models'
 
 export const authApi = {
     getConfig: () => httpRequest<AuthConfigView>('/api/v1/auth/config', { skipAuth: true }),
@@ -11,6 +11,12 @@ export const authApi = {
         }),
     register: (body: { username: string; display_name: string; email: string; password: string }) =>
         httpRequest<AuthSessionView>('/api/v1/auth/register', {
+            method: 'POST',
+            body: JSON.stringify(body),
+            skipAuth: true,
+        }),
+    setup: (body: SetupReq) =>
+        httpRequest<AuthSessionView>('/api/v1/auth/setup', {
             method: 'POST',
             body: JSON.stringify(body),
             skipAuth: true,

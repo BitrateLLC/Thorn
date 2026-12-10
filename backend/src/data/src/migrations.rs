@@ -61,6 +61,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0008_agent_sync_errors",
         sql: include_str!("../../../migrations/0008_agent_sync_errors.sql"),
     },
+    Migration {
+        version: 9,
+        name: "0009_traffic_daily",
+        sql: include_str!("../../../migrations/0009_traffic_daily.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {

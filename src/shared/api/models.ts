@@ -156,7 +156,8 @@ export interface DashboardView {
     total_commission_cents: number
     commission_orders: number
     commission_ratio: number
-    daily_revenue: { date: string; cents: number }[]
+    /** 所选区间内每天一项（含无收入的日子）；total_revenue_cents 等区间合计与之对应。 */
+    daily_revenue: { date: string; cents: number; orders: number }[]
 }
 
 export interface DispatchResult {
@@ -332,6 +333,19 @@ export interface UpdateUserReq {
 
 export interface AuthConfigView {
     allow_register: boolean
+    /** 还没有任何账户，必须先完成首次初始化。 */
+    needs_setup: boolean
+    /** 服务端设置了 THORN_SETUP_TOKEN，初始化时需要提供。 */
+    setup_token_required: boolean
+    setup_min_password_len: number
+}
+
+export interface SetupReq {
+    username: string
+    display_name: string
+    email: string
+    password: string
+    setup_token: string
 }
 
 export interface AuthUserView {
