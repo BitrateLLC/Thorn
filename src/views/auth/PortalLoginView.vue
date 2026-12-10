@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import AuthShell from '../../components/auth/AuthShell.vue'
+import PasswordInput from '../../components/auth/PasswordInput.vue'
+import FormField from '../../components/ui/FormField.vue'
+import Segmented from '../../components/ui/Segmented.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { isSafeInternalPath } from '../../router'
@@ -17,15 +21,18 @@ const username = ref('')
 const displayName = ref('')
 const email = ref('')
 const password = ref('')
+const confirm = ref('')
 const submitting = ref(false)
+const attempted = ref(false)
 const error = ref('')
+
+const isRegister = computed(() => allowRegister.value && mode.value === 'register')
 
 onMounted(async () => {
     try {
         const cfg = await authApi.getConfig()
         allowRegister.value = cfg.allow_register
-        if (!allowRegister.value) mode.value = 'login'
-        else if (route.query.mode === 'register') mode.value = 'register'
+        if (allowRegister.value && route.query.mode === 'register') mode.value = 'register'
     } catch {
         allowRegister.value = false
     }
@@ -34,17 +41,41 @@ onMounted(async () => {
 function switchMode(next: 'login' | 'register') {
     mode.value = next
     error.value = ''
+    attempted.value = false
 }
 
+// 注册时的前端校验与后端规则一致；登录时只要求非空
+const usernameError = computed(() => {
+    if (!isRegister.value) return ''
+    const u = username.value.trim().toLowerCase()
+    if (u.length < 3 || u.length > 48) return '长度需在 3~48 个字符之间'
+    if (!/^[a-z0-9_.-]+$/.test(u)) return '仅支持字母、数字、下划线、连字符和点号'
+    return ''
+})
+const emailError = computed(() =>
+    isRegister.value && email.value.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())
+        ? '邮箱格式不正确'
+        : '',
+)
+const passwordError = computed(() =>
+    isRegister.value && (password.value.length < 6 || password.value.length > 128) ? '长度需在 6~128 个字符之间' : '',
+)
+const confirmError = computed(() =>
+    isRegister.value && confirm.value !== password.value ? '两次输入的密码不一致' : '',
+)
+const show = (msg: string) => (attempted.value ? msg : '')
+
 async function handleSubmit() {
+    attempted.value = true
     error.value = ''
     if (!username.value.trim() || !password.value) {
         error.value = '请输入用户名和密码'
         return
     }
+    if (usernameError.value || emailError.value || passwordError.value || confirmError.value) return
     submitting.value = true
     try {
-        if (mode.value === 'login') {
+        if (!isRegister.value) {
             const res = await login(username.value.trim(), password.value, 'portal')
             pushToast('success', `欢迎回来，${res.user.display_name}`)
         } else {
@@ -62,6 +93,7 @@ async function handleSubmit() {
         void router.replace(target)
     } catch (err) {
         error.value = err instanceof Error ? err.message : String(err)
+        if (!isRegister.value) password.value = ''
     } finally {
         submitting.value = false
     }
@@ -69,124 +101,103 @@ async function handleSubmit() {
 </script>
 
 <template>
-    <div class="flex min-h-screen items-center justify-center px-4 py-10">
-        <div class="panel rise w-full max-w-md px-6 py-7">
-            <div class="flex items-center gap-2.5">
-                <svg viewBox="0 0 24 24" class="h-6 w-6 shrink-0" aria-hidden="true">
-                    <defs>
-                        <linearGradient
-                            id="thorn-portal-mark"
-                            x1="3.5"
-                            y1="2.5"
-                            x2="20.5"
-                            y2="21.5"
-                            gradientUnits="userSpaceOnUse">
-                            <stop stop-color="#ffd79a" />
-                            <stop offset="1" stop-color="#df7c1e" />
-                        </linearGradient>
-                    </defs>
-                    <path d="M12 1.6 22.4 12 12 22.4 1.6 12Z" fill="url(#thorn-portal-mark)" />
-                    <path d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="#0c0f14" fill-opacity="0.62" />
-                </svg>
-                <div>
-                    <h1 class="text-[16px] font-semibold tracking-tight">Thorn 用户门户</h1>
-                    <p class="sub">前台账户登录与服务状态查询</p>
-                </div>
-            </div>
+    <AuthShell
+        variant="portal"
+        :title="isRegister ? '创建账户' : '登录 Thorn'"
+        :subtitle="isRegister ? '注册后即可在门户中选购套餐、获取订阅链接。' : '登录后查看订阅、流量与到期时间。'">
+        <Segmented
+            v-if="allowRegister"
+            :model-value="mode"
+            class="mt-6"
+            block
+            label="登录或注册"
+            :options="[
+                { value: 'login', label: '登录' },
+                { value: 'register', label: '注册' },
+            ]"
+            @update:model-value="switchMode" />
 
-            <div v-if="allowRegister" class="glass-soft mt-5 flex gap-1 rounded-lg p-1">
-                <button
-                    type="button"
-                    class="flex-1 rounded-md py-1.5 text-[12px] transition-colors"
-                    :class="
-                        mode === 'login'
-                            ? 'bg-base-content/[0.1] font-medium text-base-content'
-                            : 'text-base-content/60 hover:text-base-content'
-                    "
-                    @click="switchMode('login')">
-                    账户登录
-                </button>
-                <button
-                    type="button"
-                    class="flex-1 rounded-md py-1.5 text-[12px] transition-colors"
-                    :class="
-                        mode === 'register'
-                            ? 'bg-base-content/[0.1] font-medium text-base-content'
-                            : 'text-base-content/60 hover:text-base-content'
-                    "
-                    @click="switchMode('register')">
-                    注册新账户
-                </button>
-            </div>
-
-            <div
-                v-if="error"
-                class="mt-4 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2 text-[12px] text-error">
-                <span class="dot dot-error mt-1.5" />
-                <span>{{ error }}</span>
-            </div>
-
-            <form class="mt-4 flex flex-col gap-3.5" @submit.prevent="handleSubmit">
-                <div>
-                    <label class="field-label" for="portal-username">用户名</label>
-                    <input
-                        id="portal-username"
-                        v-model="username"
-                        type="text"
-                        autocomplete="username"
-                        class="input input-sm num w-full"
-                        placeholder="请输入用户名"
-                        required />
-                </div>
-
-                <template v-if="allowRegister && mode === 'register'">
-                    <div>
-                        <label class="field-label" for="portal-display-name">显示名称</label>
-                        <input
-                            id="portal-display-name"
-                            v-model="displayName"
-                            type="text"
-                            class="input input-sm w-full"
-                            placeholder="留空默认与用户名一致" />
-                    </div>
-                    <div>
-                        <label class="field-label" for="portal-email">邮箱（可选）</label>
-                        <input
-                            id="portal-email"
-                            v-model="email"
-                            type="email"
-                            class="input input-sm num w-full"
-                            placeholder="user@example.com" />
-                    </div>
-                </template>
-
-                <div>
-                    <label class="field-label" for="portal-password">密码</label>
-                    <input
-                        id="portal-password"
-                        v-model="password"
-                        type="password"
-                        :autocomplete="mode === 'login' ? 'current-password' : 'new-password'"
-                        class="input input-sm w-full"
-                        :placeholder="mode === 'register' ? '至少 6 位字符' : '请输入密码'"
-                        required />
-                </div>
-
-                <button
-                    type="submit"
-                    class="btn btn-primary btn-sm mt-1 h-9 min-h-9 w-full text-[13px]"
-                    :disabled="submitting">
-                    <span v-if="submitting" class="loading loading-spinner loading-xs" />
-                    {{ allowRegister && mode === 'register' ? '注册并进入门户' : '登录前台门户' }}
-                </button>
-            </form>
-
-            <div class="mt-5 flex items-center justify-between border-t border-base-300/60 pt-4 text-[11.5px]">
-                <span class="text-base-content/55">管理员请从后台入口登录</span>
-                <RouterLink to="/admin/login" class="font-medium text-primary hover:underline">
-                    前往后台登录 →
-                </RouterLink>
-            </div>
+        <div
+            v-if="error"
+            role="alert"
+            class="mt-5 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2.5 text-[12.5px] text-error">
+            <span class="dot dot-error mt-1.5" />
+            <span>{{ error }}</span>
         </div>
-    </div>
+
+        <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
+            <FormField
+                label="用户名"
+                for="portal-username"
+                :error="show(usernameError)"
+                :hint="isRegister ? '小写字母、数字、_ - .，3~48 位' : undefined">
+                <input
+                    id="portal-username"
+                    v-model="username"
+                    type="text"
+                    autocomplete="username"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    class="input auth-input w-full"
+                    :class="show(usernameError) && 'border-error/70'"
+                    placeholder="请输入用户名"
+                    autofocus />
+            </FormField>
+
+            <div v-if="isRegister" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <FormField label="显示名称" for="portal-display-name">
+                    <input
+                        id="portal-display-name"
+                        v-model="displayName"
+                        type="text"
+                        autocomplete="nickname"
+                        class="input auth-input w-full"
+                        placeholder="默认同用户名" />
+                </FormField>
+                <FormField label="邮箱（可选）" for="portal-email" :error="show(emailError)">
+                    <input
+                        id="portal-email"
+                        v-model="email"
+                        type="email"
+                        autocomplete="email"
+                        class="input auth-input w-full"
+                        :class="show(emailError) && 'border-error/70'"
+                        placeholder="you@example.com" />
+                </FormField>
+            </div>
+
+            <FormField label="密码" for="portal-password" :error="show(passwordError)">
+                <PasswordInput
+                    id="portal-password"
+                    v-model="password"
+                    :autocomplete="isRegister ? 'new-password' : 'current-password'"
+                    :placeholder="isRegister ? '至少 6 个字符' : '请输入密码'"
+                    :invalid="Boolean(show(passwordError))" />
+            </FormField>
+
+            <FormField v-if="isRegister" label="确认密码" for="portal-confirm" :error="show(confirmError)">
+                <PasswordInput
+                    id="portal-confirm"
+                    v-model="confirm"
+                    autocomplete="new-password"
+                    placeholder="再输入一次"
+                    :invalid="Boolean(show(confirmError))" />
+            </FormField>
+
+            <button
+                type="submit"
+                class="btn btn-primary mt-2 h-10 min-h-10 w-full text-[13.5px]"
+                :disabled="submitting">
+                <span v-if="submitting" class="loading loading-spinner loading-xs" />
+                {{ isRegister ? '注册并进入门户' : submitting ? '正在登录…' : '登录' }}
+            </button>
+        </form>
+
+        <template #footer>
+            管理员？
+            <RouterLink to="/admin/login" class="font-medium text-base-content hover:text-primary hover:underline">
+                前往管理后台登录
+            </RouterLink>
+        </template>
+    </AuthShell>
 </template>

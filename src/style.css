@@ -346,6 +346,13 @@
         color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
     }
 
+    /* 登录 / 注册 / 初始化页的输入框：比后台表单略大，便于点按 */
+    .auth-input {
+        height: 2.5rem;
+        font-size: 13.5px;
+        border-radius: 8px;
+    }
+
     .field-label {
         margin-bottom: 5px;
         display: block;
