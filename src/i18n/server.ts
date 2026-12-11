@@ -1,0 +1,67 @@
+import { locale } from './index'
+
+/**
+ * 后端固定返回中文的错误提示和内置名称，在英文界面下的对应写法。
+ * 只收录登录、注册、初始化和用户中心会遇到的；没有收录的原样显示。
+ */
+const EXACT: Record<string, string> = {
+    请输入用户名和密码: 'Enter your username and password',
+    '登录失败次数过多，请稍后再试': 'Too many failed attempts. Try again later',
+    用户名或密码错误: 'Wrong username or password',
+    '该账户已被禁用，请联系管理员': 'This account is disabled. Please contact the administrator',
+    '所属权限组已被禁用，请联系管理员': 'Your group is disabled. Please contact the administrator',
+    仅管理员权限组且具备后台登录策略的账户可登录管理后台: 'This account is not allowed to sign in to the admin console',
+    当前权限组未授权访问前台门户: 'Your group cannot access the user center',
+    '当前已关闭公开注册，请联系管理员创建账户': 'Sign-up is closed. Ask the administrator for an account',
+    '面板尚未初始化，请先创建管理员账户': 'This panel is not set up yet. Create the administrator first',
+    '尝试次数过多，请稍后再试': 'Too many attempts. Try again later',
+    '面板已完成初始化，请直接登录': 'This panel is already set up. Please sign in',
+    初始化令牌不正确: 'Wrong setup token',
+    '用户名长度需在 3~48 个字符之间': 'The username must be 3–48 characters',
+    '用户名仅支持字母、数字、下划线、连字符和点号':
+        'The username can contain only letters, digits, underscores, hyphens and dots',
+    '密码长度需在 6~128 个字符之间': 'The password must be 6–128 characters',
+    显示名称不能为空: 'Enter a display name',
+    修改密码必须提供当前密码: 'Enter your current password',
+    当前密码不正确: 'The current password is wrong',
+    该套餐当前不可购买: 'This plan is not available right now',
+    该用户尚未开通订阅: 'You have no subscription yet',
+    无权操作他人订单: 'This order belongs to another account',
+    '当前已有生效中的订阅，无法重复自助领取免费套餐（防止覆盖付费套餐或重复刷取）':
+        'You already have an active subscription, so you cannot claim a free plan',
+    每个账号仅限自助领取一次该免费套餐: 'Each account can claim this free plan only once',
+
+    '人工审核 / 预留支付渠道': 'Manual confirmation',
+    '通用 URI (Base64)': 'Generic URI (Base64)',
+    超级管理员组: 'Super administrators',
+    运维管理员组: 'Operators',
+    普通用户组: 'Members',
+}
+
+/** 带变量的提示：$1、$2 对应正则里的分组 */
+const PATTERNS: [RegExp, string][] = [
+    [/^用户名 '(.+)' 已被占用$/, "The username '$1' is already taken"],
+    [/^管理员密码长度需在 (\d+)~(\d+) 个字符之间$/, 'The administrator password must be $1–$2 characters'],
+    [
+        /^待支付订单数量已达上限（最多 (\d+) 笔），请先支付或取消已有订单$/,
+        'You have reached the limit of $1 unpaid orders. Pay or cancel one first',
+    ],
+    [/^未注册的支付渠道: (.+)$/, 'Unknown payment method: $1'],
+    [/^免费套餐「(.+)」已自动开通$/, 'The free plan $1 is active'],
+    [
+        /^订单 (\S+) 已创建（(.+)），请联系管理员确认收款或在支付网关接入后自动结算。$/,
+        'Order $1 created ($2). Please contact the administrator to confirm the payment.',
+    ],
+]
+
+/** 把后端返回的文字转成当前界面语言 */
+export function serverText(text: string): string {
+    if (locale.value === 'zh') return text
+    if (EXACT[text]) return EXACT[text]
+    const hit = PATTERNS.find(([re]) => re.test(text))
+    return hit ? text.replace(hit[0], hit[1]) : text
+}
+
+export function errorText(err: unknown): string {
+    return serverText(err instanceof Error ? err.message : String(err))
+}

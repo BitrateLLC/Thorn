@@ -6,12 +6,15 @@ import PasswordInput from '../../components/auth/PasswordInput.vue'
 import FormField from '../../components/ui/FormField.vue'
 import { getCachedAuthConfig, useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
+import { useI18n } from '../../i18n'
+import { serverText } from '../../i18n/server'
 import { firstAllowedAdminPath } from '../../router'
 import { authApi } from '../../shared/api/modules/auth'
 
 const router = useRouter()
 const { setup } = useAuth()
 const { pushToast } = useToast()
+const { t } = useI18n()
 
 const INPUT = 'input auth-input w-full'
 
@@ -43,17 +46,17 @@ const normalizedUsername = computed(() => username.value.trim().toLowerCase())
 
 const usernameError = computed(() => {
     const u = normalizedUsername.value
-    if (u.length < 3 || u.length > 48) return '长度需在 3~48 个字符之间'
-    if (!/^[a-z0-9_.-]+$/.test(u)) return '仅支持字母、数字、下划线、连字符和点号'
+    if (u.length < 3 || u.length > 48) return t('auth.err.length', { min: 3, max: 48 })
+    if (!/^[a-z0-9_.-]+$/.test(u)) return t('auth.err.usernameChars')
     return ''
 })
 const passwordError = computed(() => {
-    if (password.value.length < minLen.value) return `至少 ${minLen.value} 个字符`
-    if (password.value.length > 128) return '最多 128 个字符'
+    if (password.value.length < minLen.value) return t('auth.err.min', { n: minLen.value })
+    if (password.value.length > 128) return t('auth.err.max', { n: 128 })
     return ''
 })
-const confirmError = computed(() => (confirm.value !== password.value ? '两次输入的密码不一致' : ''))
-const tokenError = computed(() => (tokenRequired.value && !setupToken.value.trim() ? '请输入初始化令牌' : ''))
+const confirmError = computed(() => (confirm.value !== password.value ? t('auth.err.mismatch') : ''))
+const tokenError = computed(() => (tokenRequired.value && !setupToken.value.trim() ? t('auth.err.token') : ''))
 
 /** 0–4 的粗略强度：长度 + 字符种类，只用于提示，不做拦截。 */
 const strength = computed(() => {
@@ -66,7 +69,6 @@ const strength = computed(() => {
     if (kinds >= 3 && pw.length >= 10) score++
     return Math.min(score, 4)
 })
-const STRENGTH_LABELS = ['', '弱', '一般', '良好', '强']
 const STRENGTH_COLORS = ['', 'bg-error', 'bg-warning', 'bg-info', 'bg-success']
 
 const show = (msg: string) => (attempted.value ? msg : '')
@@ -84,14 +86,14 @@ async function handleSubmit() {
             password: password.value,
             setup_token: setupToken.value.trim(),
         })
-        pushToast('success', `管理员 ${res.user.username} 已创建，欢迎使用 Thorn`)
+        pushToast('success', t('auth.setup.done', { name: res.user.username }))
         void router.replace(firstAllowedAdminPath(res.user))
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        error.value = msg
+        error.value = serverText(msg)
         // 别人抢先完成了初始化：直接去登录页
         if (msg.includes('已完成初始化')) {
-            pushToast('info', msg)
+            pushToast('info', serverText(msg))
             void router.replace({ name: 'admin-login' })
         }
     } finally {
@@ -101,10 +103,7 @@ async function handleSubmit() {
 </script>
 
 <template>
-    <AuthShell
-        variant="setup"
-        title="创建管理员账户"
-        subtitle="面板还没有任何账户。这里创建的账户属于内置「管理员」权限组，创建后此页面将不再开放。">
+    <AuthShell variant="setup" :title="t('auth.setup.title')" :subtitle="t('auth.setup.sub')">
         <div
             v-if="error"
             role="alert"
@@ -115,7 +114,12 @@ async function handleSubmit() {
 
         <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField size="md" label="用户名" for="setup-username" required :error="show(usernameError)">
+                <FormField
+                    size="md"
+                    :label="t('auth.username')"
+                    for="setup-username"
+                    required
+                    :error="show(usernameError)">
                     <input
                         id="setup-username"
                         v-model="username"
@@ -125,7 +129,7 @@ async function handleSubmit() {
                         spellcheck="false"
                         :class="[INPUT, show(usernameError) && 'border-error/70']" />
                 </FormField>
-                <FormField size="md" label="显示名称" for="setup-display">
+                <FormField size="md" :label="t('auth.displayName')" for="setup-display">
                     <input
                         id="setup-display"
                         v-model="displayName"
@@ -136,12 +140,12 @@ async function handleSubmit() {
                 </FormField>
             </div>
 
-            <FormField size="md" label="密码" for="setup-password" required :error="show(passwordError)">
+            <FormField size="md" :label="t('auth.password')" for="setup-password" required :error="show(passwordError)">
                 <PasswordInput
                     id="setup-password"
                     v-model="password"
                     autocomplete="new-password"
-                    :placeholder="`至少 ${minLen} 个字符`"
+                    :placeholder="t('auth.err.min', { n: minLen })"
                     :invalid="Boolean(show(passwordError))" />
                 <div v-if="password" class="mt-2 flex items-center gap-2" aria-live="polite">
                     <div class="flex flex-1 gap-1">
@@ -152,28 +156,28 @@ async function handleSubmit() {
                             :class="i <= strength ? STRENGTH_COLORS[strength] : 'bg-base-content/10'" />
                     </div>
                     <span class="w-10 text-right text-[11px] text-base-content/55">
-                        {{ STRENGTH_LABELS[strength] }}
+                        {{ strength > 0 ? t(`auth.strength.${strength}`) : '' }}
                     </span>
                 </div>
             </FormField>
 
-            <FormField size="md" label="确认密码" for="setup-confirm" required :error="show(confirmError)">
+            <FormField size="md" :label="t('auth.confirm')" for="setup-confirm" required :error="show(confirmError)">
                 <PasswordInput
                     id="setup-confirm"
                     v-model="confirm"
                     autocomplete="new-password"
-                    placeholder="再输入一次"
+                    :placeholder="t('auth.confirmPh')"
                     :invalid="Boolean(show(confirmError))" />
             </FormField>
 
             <FormField
                 size="md"
                 v-if="tokenRequired"
-                label="初始化令牌"
+                :label="t('auth.setup.token')"
                 for="setup-token"
                 required
                 :error="show(tokenError)"
-                hint="服务端环境变量 THORN_SETUP_TOKEN 的值">
+                :hint="t('auth.setup.tokenHint')">
                 <input
                     id="setup-token"
                     v-model="setupToken"
@@ -187,13 +191,12 @@ async function handleSubmit() {
                 class="btn btn-primary mt-2 h-11 min-h-11 w-full rounded-xl text-[15px]"
                 :disabled="submitting">
                 <span v-if="submitting" class="loading loading-spinner loading-xs" />
-                创建管理员并进入后台
+                {{ t('auth.setup.submit') }}
             </button>
         </form>
 
         <p class="mt-6 text-[11.5px] leading-relaxed text-base-content/50">
-            无人值守部署时，也可以用 THORN_ADMIN_USERNAME / THORN_ADMIN_PASSWORD
-            环境变量在首次启动时预置管理员，跳过此页面。
+            {{ t('auth.setup.unattended') }}
         </p>
     </AuthShell>
 </template>

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 /** 密码输入框：内置显示 / 隐藏切换和大写锁定提示。 */
 import { ref } from 'vue'
+import { useI18n } from '../../i18n'
 
 const model = defineModel<string>({ required: true })
 
@@ -16,6 +17,7 @@ withDefaults(
     { autocomplete: 'current-password', placeholder: undefined, invalid: false, autofocus: false },
 )
 
+const { t } = useI18n()
 const visible = ref(false)
 const capsLock = ref(false)
 
@@ -43,7 +45,7 @@ function syncCapsLock(e: KeyboardEvent) {
             <button
                 type="button"
                 class="absolute top-1/2 right-1.5 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-base-content/[0.06] hover:text-base-content"
-                :aria-label="visible ? '隐藏密码' : '显示密码'"
+                :aria-label="t(visible ? 'auth.hidePassword' : 'auth.showPassword')"
                 :aria-pressed="visible"
                 @click="visible = !visible">
                 <svg
@@ -72,7 +74,7 @@ function syncCapsLock(e: KeyboardEvent) {
                 <path d="M12 4 4 12h4v4h8v-4h4z" stroke-linejoin="round" />
                 <path d="M8 20h8" stroke-linecap="round" />
             </svg>
-            大写锁定已开启
+            {{ t('auth.capsLock') }}
         </p>
     </div>
 </template>

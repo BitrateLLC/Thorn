@@ -3,6 +3,8 @@ import { ref, watch } from 'vue'
 import { useToast } from '../../composables/useToast'
 import type { PaymentProviderInfo, SubPlanView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
+import { useI18n } from '../../i18n'
+import { errorText, serverText } from '../../i18n/server'
 import { formatBytes } from '../../shared/utils/format'
 import { formatPrice } from '../../shared/utils/price'
 import Select from '../ui/Select.vue'
@@ -18,6 +20,7 @@ const emit = defineEmits<{
 }>()
 
 const { pushToast } = useToast()
+const { t, tn } = useI18n()
 const provider = ref('manual')
 const orderingId = ref<number | null>(null)
 
@@ -34,11 +37,17 @@ async function buy(plan: SubPlanView) {
     try {
         const order = await subscriptionApi.createMyOrder(plan.id, provider.value)
         const paid = order.status === 'paid'
-        if (paid) pushToast('success', `套餐「${plan.name}」已开通，现在可以导入订阅链接！`)
-        else pushToast('info', order.payment_instructions || `订单 ${order.order_no} 已创建，等待支付确认`)
+        if (paid) pushToast('success', t('portal.plan.activated', { name: plan.name }))
+        else
+            pushToast(
+                'info',
+                order.payment_instructions
+                    ? serverText(order.payment_instructions)
+                    : t('portal.plan.ordered', { no: order.order_no }),
+            )
         emit('ordered', paid)
     } catch (err) {
-        pushToast('error', err instanceof Error ? err.message : String(err))
+        pushToast('error', errorText(err))
     } finally {
         orderingId.value = null
     }
@@ -47,18 +56,18 @@ async function buy(plan: SubPlanView) {
 
 <template>
     <section v-if="plans.length === 0" class="portal-card px-6 py-20 text-center">
-        <h2 class="text-[18px] font-semibold">暂未上架套餐</h2>
-        <p class="mt-2 text-[14.5px] text-base-content/60">管理员上架后，这里会展示可购买的套餐。</p>
+        <h2 class="text-[18px] font-semibold">{{ t('portal.plan.empty') }}</h2>
+        <p class="mt-2 text-[14.5px] text-base-content/60">{{ t('portal.plan.emptyHint') }}</p>
     </section>
 
     <div v-else class="flex flex-col gap-5">
         <div v-if="providers.length > 1" class="flex flex-wrap items-center gap-3 text-[14px]">
-            <span class="text-base-content/60">支付方式</span>
+            <span class="text-base-content/60">{{ t('portal.plan.payment') }}</span>
             <Select
                 v-model="provider"
                 size="md"
                 class="w-64"
-                :options="providers.map((p) => ({ value: p.code, label: p.name }))" />
+                :options="providers.map((p) => ({ value: p.code, label: serverText(p.name) }))" />
         </div>
         <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
             <div
@@ -75,11 +84,11 @@ async function buy(plan: SubPlanView) {
                     <span
                         v-if="currentPlanId === plan.id"
                         class="shrink-0 rounded-md bg-primary/10 px-2 py-0.5 text-[11.5px] font-medium text-primary">
-                        当前套餐
+                        {{ t('portal.plan.current') }}
                     </span>
                 </div>
                 <p class="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-base-content/55">
-                    {{ plan.description || '多客户端订阅 · 支持链式 Relay' }}
+                    {{ plan.description || t('portal.plan.defaultDesc') }}
                 </p>
 
                 <div class="mt-4 flex items-baseline gap-1">
@@ -87,16 +96,27 @@ async function buy(plan: SubPlanView) {
                         {{ formatPrice(plan.price_cents, plan.currency) }}
                     </span>
                     <span class="text-[13px] text-base-content/50">
-                        / {{ plan.duration_days === 0 ? '永久' : `${plan.duration_days} 天` }}
+                        /
+                        {{
+                            plan.duration_days === 0
+                                ? t('portal.plan.forever')
+                                : tn('portal.plan.days', plan.duration_days)
+                        }}
                     </span>
                 </div>
 
                 <ul class="mt-4 flex flex-col gap-2 text-[13.5px] text-base-content/75">
                     <li
                         v-for="line in [
-                            `流量 ${plan.traffic_limit_bytes ? formatBytes(plan.traffic_limit_bytes) : '不限'}`,
-                            `${plan.endpoint_count} 条可用线路`,
-                            plan.device_limit ? `同时 ${plan.device_limit} 台设备` : '设备数量不限',
+                            t('portal.plan.traffic', {
+                                n: plan.traffic_limit_bytes
+                                    ? formatBytes(plan.traffic_limit_bytes)
+                                    : t('common.unlimited'),
+                            }),
+                            tn('portal.plan.routes', plan.endpoint_count),
+                            plan.device_limit
+                                ? tn('portal.plan.devices', plan.device_limit)
+                                : t('portal.plan.anyDevices'),
                         ]"
                         :key="line"
                         class="flex items-center gap-2">
@@ -126,7 +146,15 @@ async function buy(plan: SubPlanView) {
                     :disabled="orderingId === plan.id"
                     @click="buy(plan)">
                     <span v-if="orderingId === plan.id" class="loading loading-spinner loading-xs" />
-                    {{ currentPlanId === plan.id ? '续费此套餐' : plan.price_cents <= 0 ? '免费开通' : '立即购买' }}
+                    {{
+                        t(
+                            currentPlanId === plan.id
+                                ? 'portal.plan.renew'
+                                : plan.price_cents <= 0
+                                  ? 'portal.plan.getFree'
+                                  : 'portal.plan.buy',
+                        )
+                    }}
                 </button>
             </div>
         </div>

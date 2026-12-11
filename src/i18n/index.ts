@@ -1,4 +1,7 @@
 import { ref } from 'vue'
+import { authEn, authZh } from './auth'
+import { homeEn, homeZh } from './home'
+import { portalEn, portalZh } from './portal'
 
 export type Locale = 'zh' | 'en'
 
@@ -217,12 +220,15 @@ const en: Dict = {
     'idc.missing': 'The IDC module has no data source yet: racks, bandwidth and hosting resources are not wired up.',
 }
 
-const messages: Record<Locale, Dict> = { zh, en }
+const messages: Record<Locale, Dict> = {
+    zh: { ...zh, ...homeZh, ...authZh, ...portalZh },
+    en: { ...en, ...homeEn, ...authEn, ...portalEn },
+}
 
 /** 翻译：读取 locale.value，模板中使用会建立响应式依赖 */
 export function t(key: string, params?: Record<string, string | number>): string {
     const dict = messages[locale.value]
-    let text = dict[key] ?? zh[key] ?? key
+    let text = dict[key] ?? messages.zh[key] ?? key
     if (params) {
         for (const [k, v] of Object.entries(params)) {
             text = text.split(`{${k}}`).join(String(v))
@@ -231,8 +237,14 @@ export function t(key: string, params?: Record<string, string | number>): string
     return text
 }
 
+/** 带数量的翻译：n 为 1 且有 `key.one` 时用单数写法，数量填入 {n} */
+export function tn(key: string, n: number): string {
+    const one = `${key}.one`
+    return t(n === 1 && one in messages[locale.value] ? one : key, { n })
+}
+
 export function useI18n() {
-    return { t, locale, setLocale }
+    return { t, tn, locale, setLocale }
 }
 
 /** 应用启动时同步 <html lang> */

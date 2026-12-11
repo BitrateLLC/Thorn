@@ -5,6 +5,7 @@ import { useAuth } from '../../composables/useAuth'
 import { usePanelStore } from '../../composables/usePanelStore'
 import { useTheme } from '../../composables/useTheme'
 import { useToast } from '../../composables/useToast'
+import LocaleMenu from '../common/LocaleMenu.vue'
 import Switch from '../ui/Switch.vue'
 import Tooltip from '../ui/Tooltip.vue'
 import {
@@ -15,7 +16,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from 'reka-ui'
-import { locale, setLocale, useI18n } from '../../i18n'
+import { useI18n } from '../../i18n'
 
 const { t } = useI18n()
 const router = useRouter()
@@ -27,13 +28,6 @@ const { theme, setTheme } = useTheme()
 // ---- 主题 ----
 function toggleTheme() {
     setTheme(theme.value === 'thorn' ? 'thorn-light' : 'thorn')
-}
-
-// ---- 语言 ----
-function setLang(next: 'zh' | 'en') {
-    if (next === locale.value) return
-    setLocale(next)
-    pushToast('info', t('topbar.langSwitched'))
 }
 
 // ---- 用户 ----
@@ -86,90 +80,7 @@ function goPortal() {
 
                 <span class="mx-1 h-5 w-px bg-base-300" />
 
-                <!-- 语言切换 -->
-                <DropdownMenuRoot>
-                    <DropdownMenuTrigger as-child>
-                        <button
-                            type="button"
-                            class="flex h-8 items-center gap-1 rounded-md px-2 transition-colors hover:bg-base-200"
-                            :title="t('topbar.langTitle')">
-                            <span
-                                v-if="locale === 'zh'"
-                                class="h-3 w-[18px] overflow-hidden rounded-[2px] ring-1 ring-black/10">
-                                <svg viewBox="0 0 18 12" class="h-full w-full" aria-hidden="true">
-                                    <rect width="18" height="12" fill="#DE2910" />
-                                    <path
-                                        d="m4 2.6.62 1.56 1.68.09-1.3 1.07.45 1.62L4 6.06 2.55 6.94l.45-1.62-1.3-1.07 1.68-.09z"
-                                        fill="#FFDE00" />
-                                    <circle cx="7.2" cy="2.6" r=".5" fill="#FFDE00" />
-                                    <circle cx="8.1" cy="3.9" r=".5" fill="#FFDE00" />
-                                    <circle cx="8.1" cy="5.5" r=".5" fill="#FFDE00" />
-                                    <circle cx="7.2" cy="6.8" r=".5" fill="#FFDE00" />
-                                </svg>
-                            </span>
-                            <span v-else class="h-3 w-[18px] overflow-hidden rounded-[2px] ring-1 ring-black/10">
-                                <svg viewBox="0 0 18 12" class="h-full w-full" aria-hidden="true">
-                                    <rect width="18" height="12" fill="#012169" />
-                                    <path d="M0 0l18 12M18 0L0 12" stroke="#ffffff" stroke-width="2.4" />
-                                    <path d="M0 0l18 12M18 0L0 12" stroke="#C8102E" stroke-width="1.1" />
-                                    <path d="M9 0v12M0 6h18" stroke="#ffffff" stroke-width="4" />
-                                    <path d="M9 0v12M0 6h18" stroke="#C8102E" stroke-width="2.2" />
-                                </svg>
-                            </span>
-                            <svg
-                                viewBox="0 0 24 24"
-                                class="h-3 w-3 text-base-content/45"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="2.2"
-                                stroke-linecap="round"
-                                stroke-linejoin="round"
-                                aria-hidden="true">
-                                <path d="m6 9 6 6 6-6" />
-                            </svg>
-                        </button>
-                    </DropdownMenuTrigger>
-                    <DropdownMenuPortal>
-                        <DropdownMenuContent
-                            align="end"
-                            :side-offset="4"
-                            class="z-50 w-40 rounded-lg border border-base-300 bg-base-100 p-1 text-[12.5px] shadow-lg">
-                            <DropdownMenuItem
-                                class="ui-menu-item"
-                                :class="locale === 'zh' ? 'font-medium text-primary' : ''"
-                                @select="setLang('zh')">
-                                <span class="h-3 w-[18px] overflow-hidden rounded-[2px] ring-1 ring-black/10">
-                                    <svg viewBox="0 0 18 12" class="h-full w-full" aria-hidden="true">
-                                        <rect width="18" height="12" fill="#DE2910" />
-                                        <path
-                                            d="m4 2.6.62 1.56 1.68.09-1.3 1.07.45 1.62L4 6.06 2.55 6.94l.45-1.62-1.3-1.07 1.68-.09z"
-                                            fill="#FFDE00" />
-                                        <circle cx="7.2" cy="2.6" r=".5" fill="#FFDE00" />
-                                        <circle cx="8.1" cy="3.9" r=".5" fill="#FFDE00" />
-                                        <circle cx="8.1" cy="5.5" r=".5" fill="#FFDE00" />
-                                        <circle cx="7.2" cy="6.8" r=".5" fill="#FFDE00" />
-                                    </svg>
-                                </span>
-                                {{ t('topbar.langZh') }}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                                class="ui-menu-item"
-                                :class="locale === 'en' ? 'font-medium text-primary' : ''"
-                                @select="setLang('en')">
-                                <span class="h-3 w-[18px] overflow-hidden rounded-[2px] ring-1 ring-black/10">
-                                    <svg viewBox="0 0 18 12" class="h-full w-full" aria-hidden="true">
-                                        <rect width="18" height="12" fill="#012169" />
-                                        <path d="M0 0l18 12M18 0L0 12" stroke="#ffffff" stroke-width="2.4" />
-                                        <path d="M0 0l18 12M18 0L0 12" stroke="#C8102E" stroke-width="1.1" />
-                                        <path d="M9 0v12M0 6h18" stroke="#ffffff" stroke-width="4" />
-                                        <path d="M9 0v12M0 6h18" stroke="#C8102E" stroke-width="2.2" />
-                                    </svg>
-                                </span>
-                                {{ t('topbar.langEn') }}
-                            </DropdownMenuItem>
-                        </DropdownMenuContent>
-                    </DropdownMenuPortal>
-                </DropdownMenuRoot>
+                <LocaleMenu />
 
                 <!-- 主题切换 -->
                 <Tooltip :content="theme === 'thorn' ? t('topbar.themeToLight') : t('topbar.themeToDark')">

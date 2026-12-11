@@ -2,6 +2,8 @@
 import { useToast } from '../../composables/useToast'
 import type { SubOrderView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
+import { useI18n } from '../../i18n'
+import { errorText, serverText } from '../../i18n/server'
 import { formatClock, formatDay } from '../../shared/utils/format'
 import { formatPrice } from '../../shared/utils/price'
 
@@ -12,32 +14,38 @@ const emit = defineEmits<{
 }>()
 
 const { pushToast } = useToast()
+const { t } = useI18n()
 
-const STATUS: Record<string, { label: string; tone: string }> = {
-    paid: { label: '已支付', tone: 'bg-success/10 text-success' },
-    pending: { label: '待支付', tone: 'bg-warning/10 text-warning' },
-    cancelled: { label: '已取消', tone: 'bg-base-200 text-base-content/60' },
-    refunded: { label: '已退款', tone: 'bg-base-200 text-base-content/60' },
+const STATUS_TONE: Record<string, string> = {
+    paid: 'bg-success/10 text-success',
+    pending: 'bg-warning/10 text-warning',
+    cancelled: 'bg-base-200 text-base-content/60',
+    refunded: 'bg-base-200 text-base-content/60',
 }
-const statusOf = (s: string) => STATUS[s] ?? { label: s, tone: 'bg-base-200 text-base-content/60' }
+const statusOf = (s: string) => ({
+    label: s in STATUS_TONE ? t(`portal.order.${s}`) : s,
+    tone: STATUS_TONE[s] ?? 'bg-base-200 text-base-content/60',
+})
 
 async function cancel(order: SubOrderView) {
-    if (!window.confirm(`确定取消待支付订单 ${order.order_no}？`)) return
+    if (!window.confirm(t('portal.order.cancelConfirm', { no: order.order_no }))) return
     try {
         await subscriptionApi.cancelMyOrder(order.order_no)
-        pushToast('info', `已取消订单 ${order.order_no}`)
+        pushToast('info', t('portal.order.cancelDone', { no: order.order_no }))
         emit('changed')
     } catch (err) {
-        pushToast('error', err instanceof Error ? err.message : String(err))
+        pushToast('error', errorText(err))
     }
 }
 </script>
 
 <template>
     <section v-if="orders.length === 0" class="portal-card px-6 py-20 text-center">
-        <h2 class="text-[18px] font-semibold">还没有订单</h2>
-        <p class="mt-2 text-[14.5px] text-base-content/60">购买套餐后，可以在这里查看支付状态。</p>
-        <button type="button" class="portal-btn-primary mt-6" @click="emit('browsePlans')">选购套餐</button>
+        <h2 class="text-[18px] font-semibold">{{ t('portal.order.empty') }}</h2>
+        <p class="mt-2 text-[14.5px] text-base-content/60">{{ t('portal.order.emptyHint') }}</p>
+        <button type="button" class="portal-btn-primary mt-6" @click="emit('browsePlans')">
+            {{ t('portal.title.plans') }}
+        </button>
     </section>
 
     <ul v-else class="portal-card divide-y divide-base-300/60">
@@ -55,7 +63,7 @@ async function cancel(order: SubOrderView) {
                     {{ formatDay(o.created_at) }} {{ formatClock(o.created_at) }} · {{ o.order_no }}
                 </div>
                 <p v-if="o.payment_instructions && o.status === 'pending'" class="mt-1.5 text-[13.5px] text-warning">
-                    {{ o.payment_instructions }}
+                    {{ serverText(o.payment_instructions) }}
                 </p>
             </div>
             <span class="num text-[16px] font-semibold">{{ formatPrice(o.amount_cents, o.currency) }}</span>
@@ -64,7 +72,7 @@ async function cancel(order: SubOrderView) {
                 type="button"
                 class="portal-btn-ghost !text-error hover:!bg-error/10"
                 @click="cancel(o)">
-                取消订单
+                {{ t('portal.order.cancel') }}
             </button>
         </li>
     </ul>

@@ -6,12 +6,15 @@ import PasswordInput from '../../components/auth/PasswordInput.vue'
 import FormField from '../../components/ui/FormField.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
+import { useI18n } from '../../i18n'
+import { errorText, serverText } from '../../i18n/server'
 import { firstAllowedAdminPath, isSafeInternalPath } from '../../router'
 
 const route = useRoute()
 const router = useRouter()
 const { login } = useAuth()
 const { pushToast } = useToast()
+const { t } = useI18n()
 
 const username = ref('')
 const password = ref('')
@@ -21,13 +24,13 @@ const error = ref('')
 async function handleSubmit() {
     error.value = ''
     if (!username.value.trim() || !password.value) {
-        error.value = '请输入管理员用户名和密码'
+        error.value = t('auth.err.credentials')
         return
     }
     submitting.value = true
     try {
         const res = await login(username.value.trim(), password.value, 'admin')
-        pushToast('success', `已登录管理后台（${res.user.group_name}）`)
+        pushToast('success', t('auth.admin.done', { group: serverText(res.user.group_name) }))
         const raw = route.query.redirect
         const target =
             isSafeInternalPath(raw) && raw.startsWith('/admin') && !raw.startsWith('/admin/login')
@@ -35,7 +38,7 @@ async function handleSubmit() {
                 : firstAllowedAdminPath(res.user)
         void router.replace(target)
     } catch (err) {
-        error.value = err instanceof Error ? err.message : String(err)
+        error.value = errorText(err)
         password.value = ''
     } finally {
         submitting.value = false
@@ -44,7 +47,7 @@ async function handleSubmit() {
 </script>
 
 <template>
-    <AuthShell variant="admin" title="登录管理后台" subtitle="仅限具备后台访问权限（PBAC admin:access）的管理员账户。">
+    <AuthShell variant="admin" :title="t('auth.admin.title')" :subtitle="t('auth.admin.sub')">
         <div
             v-if="error"
             role="alert"
@@ -54,7 +57,7 @@ async function handleSubmit() {
         </div>
 
         <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
-            <FormField size="md" label="用户名" for="admin-username">
+            <FormField size="md" :label="t('auth.username')" for="admin-username">
                 <input
                     id="admin-username"
                     v-model="username"
@@ -67,8 +70,8 @@ async function handleSubmit() {
                     autofocus />
             </FormField>
 
-            <FormField size="md" label="密码" for="admin-password">
-                <PasswordInput id="admin-password" v-model="password" placeholder="请输入密码" />
+            <FormField size="md" :label="t('auth.password')" for="admin-password">
+                <PasswordInput id="admin-password" v-model="password" :placeholder="t('auth.passwordPh')" />
             </FormField>
 
             <button
@@ -76,14 +79,14 @@ async function handleSubmit() {
                 class="btn btn-primary mt-2 h-11 min-h-11 w-full rounded-xl text-[15px]"
                 :disabled="submitting">
                 <span v-if="submitting" class="loading loading-spinner loading-xs" />
-                {{ submitting ? '正在验证…' : '登录' }}
+                {{ t(submitting ? 'auth.verifying' : 'auth.login') }}
             </button>
         </form>
 
         <template #footer>
-            不是管理员？
+            {{ t('auth.admin.notAdmin') }}
             <RouterLink to="/login" class="font-medium text-base-content hover:text-primary hover:underline">
-                前往用户门户登录
+                {{ t('auth.admin.toPortal') }}
             </RouterLink>
         </template>
     </AuthShell>

@@ -1,3 +1,5 @@
+import { locale, t } from '../../i18n'
+
 function fillCryptoRandom(buf: Uint8Array): Uint8Array {
     if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
         throw new Error('当前浏览器环境不支持安全随机源 (Web Crypto)，请使用 HTTPS 或现代浏览器')
@@ -52,24 +54,27 @@ export function formatRate(bytesPerSec: number): string {
 }
 
 export function formatTimeAgo(unixSecs: number | null): string {
-    if (!unixSecs) return '从未连接'
+    if (!unixSecs) return t('time.never')
     const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSecs)
-    if (diff < 5) return '刚刚'
-    if (diff < 60) return `${diff}s 前`
-    if (diff < 3600) return `${Math.floor(diff / 60)}m 前`
-    if (diff < 86400) return `${Math.floor(diff / 3600)}h 前`
-    return `${Math.floor(diff / 86400)}d 前`
+    if (diff < 5) return t('time.now')
+    if (diff < 60) return t('time.s', { n: diff })
+    if (diff < 3600) return t('time.m', { n: Math.floor(diff / 60) })
+    if (diff < 86400) return t('time.h', { n: Math.floor(diff / 3600) })
+    return t('time.d', { n: Math.floor(diff / 86400) })
 }
 
-/** 今天 / 昨天 / 12月10日；跨年时带年份 */
+/** 今天 / 昨天 / 12月10日（英文 Dec 10）；跨年时带年份 */
 export function formatDay(unixSecs: number): string {
     const d = new Date(unixSecs * 1000)
     const now = new Date()
-    if (d.toDateString() === now.toDateString()) return '今天'
+    if (d.toDateString() === now.toDateString()) return t('time.today')
     const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
-    if (d.toDateString() === yesterday.toDateString()) return '昨天'
-    const day = `${d.getMonth() + 1}月${d.getDate()}日`
-    return d.getFullYear() === now.getFullYear() ? day : `${d.getFullYear()}年${day}`
+    if (d.toDateString() === yesterday.toDateString()) return t('time.yesterday')
+    return d.toLocaleDateString(locale.value === 'zh' ? 'zh-CN' : 'en-US', {
+        year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+        month: locale.value === 'zh' ? 'long' : 'short',
+        day: 'numeric',
+    })
 }
 
 export function formatClock(unixSecs: number): string {

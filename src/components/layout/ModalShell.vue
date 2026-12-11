@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { useI18n } from '../../i18n'
 
 withDefaults(
     defineProps<{
@@ -15,6 +16,8 @@ withDefaults(
         bodyClass: 'px-4 py-3.5',
     },
 )
+
+const { t } = useI18n()
 
 const emit = defineEmits<{
     (e: 'close'): void
@@ -54,7 +57,7 @@ function handleOpenChange(next: boolean) {
                         <slot name="head-actions" />
                         <button
                             class="-mr-1 flex h-7 w-7 items-center justify-center rounded-md text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
-                            aria-label="关闭"
+                            :aria-label="t('common.close')"
                             @click="emit('close')">
                             <svg
                                 viewBox="0 0 24 24"

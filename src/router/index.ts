@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { ensureAuthLoaded, ensureSetupState } from '../composables/useAuth'
 import { useToast } from '../composables/useToast'
+import { t } from '../i18n'
 import type { AuthUserView } from '../shared/api/models'
 import { MODULES } from '../shared/constants/modules'
 import AdminLayout from '../views/admin/AdminLayout.vue'
@@ -237,18 +238,18 @@ router.beforeEach(async (to) => {
             return { name: 'admin-login', query: { redirect: to.fullPath } }
         }
         if (!user.can_access_admin) {
-            pushToast('error', '仅管理员权限组可进入后台管理控制台')
+            pushToast('error', t('auth.route.adminOnly'))
             return user.can_access_portal ? { name: 'portal-home' } : { name: 'portal-login' }
         }
         if (user.session_scope !== 'admin') {
-            pushToast('info', '请通过后台管理入口验证管理员会话')
+            pushToast('info', t('auth.route.needAdminLogin'))
             return { name: 'admin-login', query: { redirect: to.fullPath } }
         }
         const neededPerm = to.meta.permission
         if (neededPerm && !user.effective_permissions.includes(neededPerm)) {
             const fallback = firstAllowedAdminPath(user)
             if (fallback !== to.path) {
-                pushToast('warning', `当前权限组缺少 ${neededPerm} 权限，已跳转至可用页面`)
+                pushToast('warning', t('auth.route.missingPerm', { perm: neededPerm }))
                 return fallback
             }
         }
@@ -258,10 +259,10 @@ router.beforeEach(async (to) => {
         }
         if (to.name === 'portal-home' && !user.can_access_portal) {
             if (hasAdminSession) {
-                pushToast('warning', '当前权限组未授权访问前台门户')
+                pushToast('warning', t('auth.route.noPortal'))
                 return firstAllowedAdminPath(user)
             }
-            pushToast('error', '当前权限组未授权访问前台门户')
+            pushToast('error', t('auth.route.noPortal'))
             return { name: 'admin-login' }
         }
     }
