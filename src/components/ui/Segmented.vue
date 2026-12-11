@@ -13,7 +13,7 @@ export interface SegmentedOption<V> {
 withDefaults(
     defineProps<{
         options: SegmentedOption<T>[]
-        size?: 'xs' | 'sm'
+        size?: 'xs' | 'sm' | 'md'
         block?: boolean
         label?: string
     }>(),
@@ -39,7 +39,11 @@ const model = defineModel<T>({ required: true })
             :title="opt.title"
             class="rounded-[5px] whitespace-nowrap transition-colors disabled:cursor-not-allowed disabled:opacity-35"
             :class="[
-                size === 'xs' ? 'px-2 py-0.5 text-[11px]' : 'px-3 py-1 text-[12px]',
+                size === 'xs'
+                    ? 'px-2 py-0.5 text-[11px]'
+                    : size === 'md'
+                      ? 'px-3.5 py-1.5 text-[13.5px]'
+                      : 'px-3 py-1 text-[12px]',
                 block && 'flex-1',
                 model === opt.value
                     ? 'bg-base-300 font-medium text-base-content shadow-[0_1px_2px_rgb(0_0_0/0.2)]'

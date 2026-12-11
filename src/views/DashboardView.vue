@@ -184,14 +184,14 @@ async function handleUpdateNode(id: number, payload: UpdateNodeReq) {
                     v-for="c in children"
                     :key="c.id"
                     type="button"
-                    class="flex-1 rounded-md py-1.5 text-[12px] transition-colors"
+                    class="flex-1 rounded-md py-1.5 text-[13px] transition-colors"
                     :class="
                         childId === c.id
                             ? 'bg-base-content/[0.08] text-base-content'
                             : 'text-base-content/60 hover:text-base-content'
                     "
                     @click="navigateChild(c.path)">
-                    {{ c.label }}
+                    {{ t(c.label) }}
                 </button>
             </div>
         </div>

@@ -148,7 +148,7 @@ async fn pull_subscription(
     );
     let raw_uri = matches!(q.raw.as_deref().map(str::trim), Some("1" | "true" | "yes"));
 
-    let (target, content_type, userinfo, body) = features::render_for_token(
+    let output = features::render_for_token(
         &state,
         &token,
         q.target.as_deref(),
@@ -158,13 +158,14 @@ async fn pull_subscription(
         raw_uri,
     )?;
 
-    let mut resp = Response::new(axum::body::Body::from(body));
+    let target = output.target;
+    let mut resp = Response::new(axum::body::Body::from(output.body));
     *resp.status_mut() = StatusCode::OK;
     let h = resp.headers_mut();
-    if let Ok(ct) = HeaderValue::from_str(&content_type) {
+    if let Ok(ct) = HeaderValue::from_str(&output.content_type) {
         h.insert(header::CONTENT_TYPE, ct);
     }
-    if let Ok(ui) = HeaderValue::from_str(&userinfo) {
+    if let Ok(ui) = HeaderValue::from_str(&output.userinfo) {
         h.insert("subscription-userinfo", ui);
     }
     h.insert("profile-update-interval", HeaderValue::from_static("12"));

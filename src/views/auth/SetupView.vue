@@ -108,14 +108,14 @@ async function handleSubmit() {
         <div
             v-if="error"
             role="alert"
-            class="mt-6 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2.5 text-[12.5px] text-error">
+            class="mt-6 flex items-start gap-2 rounded-xl bg-error/10 px-3.5 py-3 text-[13.5px] text-error">
             <span class="dot dot-error mt-1.5" />
             <span>{{ error }}</span>
         </div>
 
         <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField label="用户名" for="setup-username" required :error="show(usernameError)">
+                <FormField size="md" label="用户名" for="setup-username" required :error="show(usernameError)">
                     <input
                         id="setup-username"
                         v-model="username"
@@ -125,7 +125,7 @@ async function handleSubmit() {
                         spellcheck="false"
                         :class="[INPUT, show(usernameError) && 'border-error/70']" />
                 </FormField>
-                <FormField label="显示名称" for="setup-display">
+                <FormField size="md" label="显示名称" for="setup-display">
                     <input
                         id="setup-display"
                         v-model="displayName"
@@ -136,7 +136,7 @@ async function handleSubmit() {
                 </FormField>
             </div>
 
-            <FormField label="密码" for="setup-password" required :error="show(passwordError)">
+            <FormField size="md" label="密码" for="setup-password" required :error="show(passwordError)">
                 <PasswordInput
                     id="setup-password"
                     v-model="password"
@@ -157,7 +157,7 @@ async function handleSubmit() {
                 </div>
             </FormField>
 
-            <FormField label="确认密码" for="setup-confirm" required :error="show(confirmError)">
+            <FormField size="md" label="确认密码" for="setup-confirm" required :error="show(confirmError)">
                 <PasswordInput
                     id="setup-confirm"
                     v-model="confirm"
@@ -167,6 +167,7 @@ async function handleSubmit() {
             </FormField>
 
             <FormField
+                size="md"
                 v-if="tokenRequired"
                 label="初始化令牌"
                 for="setup-token"
@@ -183,7 +184,7 @@ async function handleSubmit() {
 
             <button
                 type="submit"
-                class="btn btn-primary mt-2 h-10 min-h-10 w-full text-[13.5px]"
+                class="btn btn-primary mt-2 h-11 min-h-11 w-full rounded-xl text-[15px]"
                 :disabled="submitting">
                 <span v-if="submitting" class="loading loading-spinner loading-xs" />
                 创建管理员并进入后台

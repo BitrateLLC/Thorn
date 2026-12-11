@@ -264,6 +264,8 @@ pub struct SubscriptionPreviewResponse {
     pub content_type: String,
     pub userinfo_header: String,
     pub body: String,
+    pub node_count: usize,
+    pub issues: Vec<String>,
 }
 
 fn default_mode() -> String {

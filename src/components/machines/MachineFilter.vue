@@ -15,7 +15,7 @@ const emit = defineEmits<{
     <div class="flex min-w-0 items-center gap-1 overflow-x-auto">
         <button
             type="button"
-            class="flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] whitespace-nowrap transition-colors"
+            class="flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-[13.5px] whitespace-nowrap transition-colors"
             :class="
                 selectedId === null
                     ? 'glass-soft text-base-content'
@@ -23,14 +23,16 @@ const emit = defineEmits<{
             "
             @click="emit('select', null)">
             全部机器
-            <span class="num text-[10.5px] text-base-content/60">{{ machines.length }}</span>
+            <span class="num text-[12.5px] text-base-content/60">
+                {{ machines.length }}
+            </span>
         </button>
 
         <button
             v-for="m in machines"
             :key="m.machine_id"
             type="button"
-            class="flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1 text-[11.5px] whitespace-nowrap transition-colors"
+            class="flex shrink-0 items-center gap-2 rounded-md px-3 py-1.5 text-[13.5px] whitespace-nowrap transition-colors"
             :class="
                 selectedId === m.machine_id
                     ? 'glass-soft text-base-content'

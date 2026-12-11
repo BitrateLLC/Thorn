@@ -7,7 +7,8 @@ use crate::modules::subscriptions::projection::{
     endpoint_hop_ids, is_subscription_effectively_active, plan_endpoint_ids, sync_online_node_users,
 };
 use crate::modules::subscriptions::renderer::{
-    ClientTarget, RenderMode, build_userinfo_header, render_subscription, resolve_endpoints,
+    ClientTarget, LEGACY_SINGBOX_TEMPLATE, RenderMode, build_userinfo_header, is_legacy_singbox,
+    render_subscription, resolve_endpoint, unsupported_protocol,
 };
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{
@@ -16,6 +17,7 @@ use crate::shared::security::{
 use chrono::Utc;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use thorn_data::entities::{
     MachineEntity, NodeEntity, SubEndpointEntity, SubOrderEntity, SubPlanEntity,
     UserSubscriptionEntity,
@@ -442,6 +444,46 @@ pub(super) fn to_order_view(
     }
 }
 
+pub struct SubscriptionOutput {
+    pub target: ClientTarget,
+    pub content_type: String,
+    pub userinfo: String,
+    pub body: String,
+    /// Lines that made it into `body`.
+    pub node_count: usize,
+    /// Why lines are missing or unreachable, worded for the administrator.
+    pub issues: Vec<String>,
+}
+
+/// Addresses that only work inside the machine's own network.
+fn is_private_host(host: &str) -> bool {
+    match host.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ip)) => {
+            let [a, b, ..] = ip.octets();
+            ip.is_private()
+                || ip.is_loopback()
+                || ip.is_link_local()
+                || (a == 100 && (64..128).contains(&b))
+        }
+        Ok(IpAddr::V6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Err(_) => false,
+    }
+}
+
+/// Legacy DNS servers were removed in sing-box 1.14 and `block` outbounds in 1.13.
+fn singbox_profile_is_refused(body: &str) -> bool {
+    let Ok(profile) = serde_json::from_str::<Value>(body) else {
+        return true;
+    };
+    let any = |list: &Value, test: fn(&Value) -> bool| {
+        list.as_array().is_some_and(|items| items.iter().any(test))
+    };
+    any(&profile["dns"]["servers"], |s| s.get("address").is_some())
+        || any(&profile["outbounds"], |o| o["type"] == "block")
+}
+
 pub(super) fn render_for_subscription(
     state: &AppState,
     sub: &UserSubscriptionEntity,
@@ -450,7 +492,7 @@ pub(super) fn render_for_subscription(
     user_agent: Option<&str>,
     sub_url: &str,
     raw_uri: bool,
-) -> AppResult<(ClientTarget, String, String, String)> {
+) -> AppResult<SubscriptionOutput> {
     let target = ClientTarget::parse(target_param, user_agent);
     let plan = match sub.plan_id {
         Some(pid) => state.subscriptions.get_plan(pid)?,
@@ -479,12 +521,44 @@ pub(super) fn render_for_subscription(
         .map(|m| (m.machine_id.clone(), m))
         .collect();
 
-    let resolved = resolve_endpoints(&ordered_eps, &nodes_by_id, &machines_by_id);
+    let legacy_singbox = target == ClientTarget::SingBox && is_legacy_singbox(user_agent);
+    let mut issues = Vec::new();
+    if plan.is_none() {
+        issues.push("订阅没有关联有效套餐".to_string());
+    } else if ordered_eps.is_empty() {
+        issues.push("套餐没有包含任何发布线路，请在「订阅套餐」中勾选线路".to_string());
+    }
+    let mut resolved = Vec::with_capacity(ordered_eps.len());
+    for ep in &ordered_eps {
+        let line = match resolve_endpoint(ep, &nodes_by_id, &machines_by_id) {
+            Ok(line) => line,
+            Err(reason) => {
+                issues.push(format!("线路「{}」未下发：{reason}", ep.name));
+                continue;
+            }
+        };
+        if let Some(protocol) = unsupported_protocol(target, legacy_singbox, sub, &line) {
+            issues.push(format!(
+                "线路「{}」未下发：该客户端不支持 {protocol} 协议",
+                ep.name
+            ));
+            continue;
+        }
+        // Later hops are dialled from the previous hop, so only the entry must be public.
+        if let Some(entry) = line.hops.first().filter(|h| is_private_host(&h.server)) {
+            issues.push(format!(
+                "线路「{}」的地址 {} 是内网地址，外网客户端无法连接，请在机器资料中填写公网地址",
+                ep.name, entry.server
+            ));
+        }
+        resolved.push(line);
+    }
     let custom_tpl = match mode {
         RenderMode::Full => state
             .subscriptions
             .get_template(target.as_str())?
-            .map(|t| t.content),
+            .map(|t| t.content)
+            .or_else(|| legacy_singbox.then(|| LEGACY_SINGBOX_TEMPLATE.to_string())),
         RenderMode::Provider => None,
     };
     let rendered = render_subscription(
@@ -496,11 +570,24 @@ pub(super) fn render_for_subscription(
         sub_url,
         raw_uri,
     );
+    if target == ClientTarget::SingBox
+        && mode == RenderMode::Full
+        && !legacy_singbox
+        && singbox_profile_is_refused(&rendered.body)
+    {
+        issues.push(
+            "自定义 sing-box 模板不是有效 JSON，或使用了新版已移除的写法（DNS address / block 出站），\
+             客户端会拒绝整份配置，请在「系统设置」中修改或重置模板"
+                .to_string(),
+        );
+    }
     let userinfo = build_userinfo_header(sub);
-    Ok((
+    Ok(SubscriptionOutput {
         target,
-        rendered.content_type.to_string(),
+        content_type: rendered.content_type.to_string(),
         userinfo,
-        rendered.body,
-    ))
+        body: rendered.body,
+        node_count: resolved.len(),
+        issues,
+    })
 }

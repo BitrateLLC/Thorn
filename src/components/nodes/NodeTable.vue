@@ -4,6 +4,7 @@ import { formatBytes } from '../../shared/utils/format'
 import { getProtocolMeta } from '../../shared/constants/protocols'
 import { useDataTable } from '../../composables/useDataTable'
 import Switch from '../ui/Switch.vue'
+import SortableTh from '../common/SortableTh.vue'
 import TablePagination from '../common/TablePagination.vue'
 
 const props = defineProps<{
@@ -94,9 +95,11 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
             <rect x="6" y="24" width="36" height="10" rx="2" stroke-dasharray="3 3" />
             <path d="M14 33v6M24 33v6M34 33v6" stroke-linecap="round" />
         </svg>
-        <p class="mt-3 text-[13px] text-base-content/75">当前范围内还没有节点</p>
-        <p class="sub mt-1 max-w-sm">创建节点后，Thorn 会通过 WebSocket 把配置实时推给在线的 Rose Agent。</p>
-        <button class="btn btn-primary btn-sm mt-4 h-8 min-h-8 px-3 text-[12px]" @click="emit('create')">
+        <p class="mt-3 text-[15px] font-medium text-base-content/85">当前范围内还没有节点</p>
+        <p class="mt-1.5 max-w-md text-[13.5px] text-base-content/60">
+            创建节点后，Thorn 会通过 WebSocket 把配置实时推给在线的 Rose Agent。
+        </p>
+        <button class="btn btn-primary btn-sm mt-4 h-9 min-h-9 px-3.5 text-[13.5px]" @click="emit('create')">
             新增第一个节点
         </button>
     </div>
@@ -104,12 +107,12 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
     <template v-else>
         <!-- 窄屏：卡片列表 -->
         <div class="flex flex-col sm:hidden">
-            <div v-for="n in rows" :key="`m-${n.id}`" class="border-b border-base-300/50 px-3 py-3 last:border-0">
+            <div v-for="n in rows" :key="`m-${n.id}`" class="border-b border-base-300/50 px-4 py-3.5 last:border-0">
                 <div class="flex items-center gap-2">
                     <span class="dot" :class="statusMeta(n.runtime_status).dot" />
                     <button
                         type="button"
-                        class="truncate text-left text-[13.5px] font-medium"
+                        class="truncate text-left text-[15px] font-medium"
                         :class="!n.enabled && 'text-base-content/60'"
                         @click="emit('edit', n)">
                         {{ n.name }}
@@ -117,41 +120,43 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                     <Switch
                         class="ml-auto"
                         :model-value="n.enabled"
-                        size="xs"
+                        size="sm"
                         :disabled="togglingNodeId === n.id"
                         :label="`启用节点 ${n.name}`"
                         @update:model-value="emit('toggle', n)" />
                 </div>
 
                 <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <span class="chip" :title="n.protocol">{{ getProtocolMeta(n.protocol).label }}</span>
-                    <span class="num text-[12px] text-base-content/70">{{ n.listen }}:{{ n.port }}</span>
-                    <span class="num text-[12px] text-base-content/70">{{ n.users.length }} 用户</span>
-                    <span v-if="showMachineColumn" class="num text-[12px] text-base-content/70">
+                    <span class="chip text-[12.5px]" :title="n.protocol">{{ getProtocolMeta(n.protocol).label }}</span>
+                    <span class="num text-[13px] text-base-content/70">{{ n.listen }}:{{ n.port }}</span>
+                    <span class="num text-[13px] text-base-content/70">{{ n.users.length }} 用户</span>
+                    <span v-if="showMachineColumn" class="num text-[13px] text-base-content/70">
                         {{ n.machine_id }}
                     </span>
                 </div>
 
                 <div class="mt-2 flex items-end justify-between gap-2">
                     <div class="min-w-0">
-                        <div class="text-[12px]" :class="statusMeta(n.runtime_status).text">
+                        <div class="text-[13px]" :class="statusMeta(n.runtime_status).text">
                             {{ statusMeta(n.runtime_status).label }}
                         </div>
-                        <div class="num mt-0.5 truncate text-[12px] text-base-content/70">
+                        <div class="num mt-1 truncate text-[13px] text-base-content/70">
                             ↑{{ formatBytes(n.total_up) }} / ↓{{ formatBytes(n.total_down) }} ·
                             {{ n.active_conns }} 活跃
                         </div>
                         <div
                             v-if="n.runtime_error"
-                            class="mt-0.5 truncate text-[12px] text-error"
+                            class="mt-1 truncate text-[13px] text-error"
                             :title="n.runtime_error">
                             {{ n.runtime_error }}
                         </div>
                     </div>
                     <div class="flex shrink-0 items-center gap-1">
-                        <button class="act border border-base-300/70" @click="emit('edit', n)">编辑</button>
+                        <button class="act border border-base-300/70 px-3 py-1.5 text-[13px]" @click="emit('edit', n)">
+                            编辑
+                        </button>
                         <button
-                            class="act border border-base-300/70 text-error hover:!bg-error/10 hover:!text-error"
+                            class="act border border-base-300/70 px-3 py-1.5 text-[13px] text-error hover:!bg-error/10 hover:!text-error"
                             @click="emit('delete', n)">
                             删除
                         </button>
@@ -162,63 +167,19 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
 
         <!-- 桌面：表格 -->
         <div class="hidden overflow-x-auto sm:block">
-            <table class="w-full border-collapse text-[13px]">
-                <thead class="bg-base-content/[0.035]">
+            <table class="w-full border-collapse text-[14px]">
+                <thead>
                     <tr>
-                        <th class="th pl-4">
-                            <button
-                                type="button"
-                                class="flex items-center gap-1 transition-colors hover:text-base-content"
-                                @click="toggleSort('name')">
-                                节点
-                                <span
-                                    class="text-[9px]"
-                                    :class="sortDir('name') ? 'text-primary' : 'text-base-content/30'">
-                                    {{ sortDir('name') === 'desc' ? '▼' : '▲' }}
-                                </span>
-                            </button>
-                        </th>
-                        <th class="th">
-                            <button
-                                type="button"
-                                class="flex items-center gap-1 transition-colors hover:text-base-content"
-                                @click="toggleSort('protocol')">
-                                协议 / 监听
-                                <span
-                                    class="text-[9px]"
-                                    :class="sortDir('protocol') ? 'text-primary' : 'text-base-content/30'">
-                                    {{ sortDir('protocol') === 'desc' ? '▼' : '▲' }}
-                                </span>
-                            </button>
-                        </th>
-                        <th class="th">
-                            <button
-                                type="button"
-                                class="flex items-center gap-1 transition-colors hover:text-base-content"
-                                @click="toggleSort('status')">
-                                状态
-                                <span
-                                    class="text-[9px]"
-                                    :class="sortDir('status') ? 'text-primary' : 'text-base-content/30'">
-                                    {{ sortDir('status') === 'desc' ? '▼' : '▲' }}
-                                </span>
-                            </button>
-                        </th>
-                        <th class="th hidden lg:table-cell">
-                            <button
-                                type="button"
-                                class="flex items-center gap-1 transition-colors hover:text-base-content"
-                                @click="toggleSort('traffic')">
-                                流量
-                                <span
-                                    class="text-[9px]"
-                                    :class="sortDir('traffic') ? 'text-primary' : 'text-base-content/30'">
-                                    {{ sortDir('traffic') === 'desc' ? '▼' : '▲' }}
-                                </span>
-                            </button>
-                        </th>
+                        <SortableTh label="节点" :dir="sortDir('name')" @toggle="toggleSort('name')" />
+                        <SortableTh label="协议 / 监听" :dir="sortDir('protocol')" @toggle="toggleSort('protocol')" />
+                        <SortableTh label="状态" :dir="sortDir('status')" @toggle="toggleSort('status')" />
+                        <SortableTh
+                            class="hidden lg:table-cell"
+                            label="流量"
+                            :dir="sortDir('traffic')"
+                            @toggle="toggleSort('traffic')" />
                         <th class="th text-center">启用</th>
-                        <th class="th pr-4 text-right">操作</th>
+                        <th class="th text-right">操作</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -226,16 +187,16 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         v-for="n in rows"
                         :key="n.id"
                         class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-content/[0.05]">
-                        <td class="td pl-4">
+                        <td class="td">
                             <button
                                 type="button"
-                                class="text-left text-[12px] leading-tight font-medium decoration-base-content/30 underline-offset-2 hover:underline"
+                                class="text-left text-[14.5px] leading-tight font-medium decoration-base-content/30 underline-offset-2 hover:underline"
                                 :class="!n.enabled && 'text-base-content/60'"
                                 title="编辑节点"
                                 @click="emit('edit', n)">
                                 {{ n.name }}
                             </button>
-                            <div class="num mt-0.5 whitespace-nowrap text-[12px] text-base-content/70">
+                            <div class="num mt-1 whitespace-nowrap text-[13px] text-base-content/70">
                                 #{{ n.id }} · {{ n.tag }}
                                 <span v-if="showMachineColumn">· {{ n.machine_id }}</span>
                             </div>
@@ -243,16 +204,18 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
 
                         <td class="td whitespace-nowrap">
                             <div class="flex items-center gap-1.5">
-                                <span class="chip" :title="n.protocol">{{ getProtocolMeta(n.protocol).label }}</span>
-                                <span class="num text-[12px] text-base-content/70">{{ transportLabel(n) }}</span>
+                                <span class="chip text-[12.5px]" :title="n.protocol">
+                                    {{ getProtocolMeta(n.protocol).label }}
+                                </span>
+                                <span class="num text-[13px] text-base-content/70">{{ transportLabel(n) }}</span>
                                 <span
                                     v-if="securityLabel(n)"
-                                    class="num text-[12px]"
+                                    class="num text-[13px]"
                                     :class="n.config?.reality ? 'text-secondary' : 'text-info'">
                                     {{ securityLabel(n) }}
                                 </span>
                             </div>
-                            <div class="num mt-0.5 text-[12px] text-base-content/70">
+                            <div class="num mt-1 text-[13px] text-base-content/70">
                                 {{ n.listen }}:{{ n.port }} · {{ n.users.length }} 用户
                             </div>
                         </td>
@@ -260,45 +223,45 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         <td class="td">
                             <div class="flex items-center gap-1.5">
                                 <span class="dot" :class="statusMeta(n.runtime_status).dot" />
-                                <span class="text-[12px]" :class="statusMeta(n.runtime_status).text">
+                                <span class="text-[13px]" :class="statusMeta(n.runtime_status).text">
                                     {{ statusMeta(n.runtime_status).label }}
                                 </span>
                             </div>
                             <div
                                 v-if="n.runtime_error"
-                                class="mt-0.5 max-w-[170px] truncate text-[12px] text-error"
+                                class="mt-1 max-w-[240px] truncate text-[13px] text-error"
                                 :title="n.runtime_error">
                                 {{ n.runtime_error }}
                             </div>
                         </td>
 
                         <td class="td hidden whitespace-nowrap lg:table-cell">
-                            <div class="num text-[12px] leading-tight">
+                            <div class="num text-[13px] leading-tight">
                                 <span class="text-accent">↑ {{ formatBytes(n.total_up) }}</span>
                                 <span class="ml-2.5 text-secondary">↓ {{ formatBytes(n.total_down) }}</span>
                             </div>
-                            <div class="num mt-0.5 text-[12px] text-base-content/70">{{ n.active_conns }} 活跃</div>
+                            <div class="num mt-1 text-[13px] text-base-content/70">{{ n.active_conns }} 活跃</div>
                         </td>
 
                         <td class="td text-center">
                             <Switch
                                 :model-value="n.enabled"
-                                size="xs"
+                                size="sm"
                                 :disabled="togglingNodeId === n.id"
                                 :label="`启用节点 ${n.name}`"
                                 @update:model-value="emit('toggle', n)" />
                         </td>
 
-                        <td class="td pr-4 text-right">
+                        <td class="td text-right">
                             <div class="flex items-center justify-end gap-0.5">
                                 <button
-                                    class="act !px-1.5"
+                                    class="act p-1.5"
                                     title="编辑节点"
                                     aria-label="编辑节点"
                                     @click="emit('edit', n)">
                                     <svg
                                         viewBox="0 0 24 24"
-                                        class="h-4 w-4"
+                                        class="h-[18px] w-[18px]"
                                         fill="none"
                                         stroke="currentColor"
                                         stroke-width="1.6"
@@ -310,13 +273,13 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                                     </svg>
                                 </button>
                                 <button
-                                    class="act !px-1.5 text-error hover:!bg-error/10 hover:!text-error"
+                                    class="act p-1.5 text-error hover:!bg-error/10 hover:!text-error"
                                     title="删除节点"
                                     aria-label="删除节点"
                                     @click="emit('delete', n)">
                                     <svg
                                         viewBox="0 0 24 24"
-                                        class="h-4 w-4"
+                                        class="h-[18px] w-[18px]"
                                         fill="none"
                                         stroke="currentColor"
                                         stroke-width="1.6"
@@ -331,17 +294,17 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                     </tr>
                 </tbody>
             </table>
-
-            <TablePagination
-                :total="total"
-                :page-index="pageIndex"
-                :page-count="pageCount"
-                :page-size="pageSize"
-                :can-prev="table.getCanPreviousPage()"
-                :can-next="table.getCanNextPage()"
-                @update:page-size="pageSize = $event"
-                @prev="table.previousPage()"
-                @next="table.nextPage()" />
         </div>
+
+        <TablePagination
+            :total="total"
+            :page-index="pageIndex"
+            :page-count="pageCount"
+            :page-size="pageSize"
+            :can-prev="table.getCanPreviousPage()"
+            :can-next="table.getCanNextPage()"
+            @update:page-size="pageSize = $event"
+            @prev="table.previousPage()"
+            @next="table.nextPage()" />
     </template>
 </template>

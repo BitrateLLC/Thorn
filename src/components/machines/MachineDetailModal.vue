@@ -487,7 +487,7 @@ function syncErrorTitle(e: SyncErrorReport): string {
         </template>
 
         <div v-if="machine && tab === 'logs'" class="-mx-4 -my-3.5">
-            <SyncLogPanel :logs="logs" />
+            <SyncLogPanel :logs="logs" :show-machine="false" />
         </div>
 
         <template #footer>

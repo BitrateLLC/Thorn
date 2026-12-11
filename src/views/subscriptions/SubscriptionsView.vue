@@ -1412,6 +1412,22 @@ function nodeOptionLabel(n: NodeView): string {
                     Subscription-Userinfo: {{ previewData.userinfo_header }}
                 </div>
 
+                <div
+                    v-if="previewData && previewData.issues.length > 0"
+                    class="rounded-lg px-3.5 py-2.5 text-[13px] leading-relaxed"
+                    :class="previewData.node_count === 0 ? 'bg-error/10 text-error' : 'bg-warning/10 text-warning'">
+                    <div class="font-semibold">
+                        {{
+                            previewData.node_count === 0
+                                ? '客户端获取不到任何节点'
+                                : `已下发 ${previewData.node_count} 条线路，另有问题需要处理`
+                        }}
+                    </div>
+                    <ul class="mt-1 list-disc pl-5">
+                        <li v-for="issue in previewData.issues" :key="issue">{{ issue }}</li>
+                    </ul>
+                </div>
+
                 <div class="code-surface overflow-hidden">
                     <div v-if="previewLoading" class="py-12 text-center text-[12px] text-base-content/55">
                         编译中...

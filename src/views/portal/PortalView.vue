@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 import RegionFlag from '../../components/machines/RegionFlag.vue'
+import PasswordInput from '../../components/auth/PasswordInput.vue'
+import FormField from '../../components/ui/FormField.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useTheme } from '../../composables/useTheme'
 import { useToast } from '../../composables/useToast'
@@ -234,12 +236,17 @@ onMounted(() => {
 </script>
 
 <template>
-    <div class="flex min-h-screen flex-col">
-        <!-- 顶部导航 -->
-        <header class="sticky top-0 z-30 border-b border-base-300/80 bg-base-100/95 backdrop-blur-sm">
-            <div class="mx-auto flex h-14 max-w-[1180px] items-center gap-3 px-4 sm:px-6">
-                <RouterLink to="/portal" class="flex items-center gap-2">
-                    <svg viewBox="0 0 24 24" class="h-6 w-6 shrink-0" aria-hidden="true">
+    <div class="brand-tint-bg relative flex min-h-screen flex-col overflow-x-hidden">
+        <!-- 背景：与首页 Hero 相同的网格与蓝 / 紫光晕，只铺在页面顶部 -->
+        <div class="portal-grid pointer-events-none absolute inset-x-0 top-0 h-[620px]" aria-hidden="true" />
+        <div class="portal-blob portal-blob-a" aria-hidden="true" />
+        <div class="portal-blob portal-blob-b" aria-hidden="true" />
+
+        <!-- 顶部导航：尺寸与首页一致 -->
+        <header class="sticky top-0 z-30 border-b border-base-300/60 bg-base-100/70 backdrop-blur-md">
+            <div class="portal-container flex h-[72px] items-center gap-3">
+                <RouterLink to="/" class="flex items-center gap-2.5" aria-label="返回 Thorn 首页">
+                    <svg viewBox="0 0 24 24" class="h-8 w-8 shrink-0" aria-hidden="true">
                         <defs>
                             <linearGradient
                                 id="thorn-portal-nav"
@@ -255,19 +262,20 @@ onMounted(() => {
                         <path d="M12 1.6 22.4 12 12 22.4 1.6 12Z" fill="url(#thorn-portal-nav)" />
                         <path d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="#0c0f14" fill-opacity="0.62" />
                     </svg>
-                    <span class="text-[15px] font-semibold tracking-tight">Thorn</span>
-                    <span class="hidden text-[12px] text-base-content/45 sm:inline">用户中心</span>
+                    <span class="text-[20px] font-bold tracking-tight">Thorn</span>
                 </RouterLink>
+                <span class="hidden h-5 w-px bg-base-300 sm:block" aria-hidden="true" />
+                <span class="hidden text-[14.5px] text-base-content/55 sm:inline">用户中心</span>
 
-                <div class="ml-auto flex items-center gap-1.5">
+                <div class="ml-auto flex items-center gap-1.5 sm:gap-2">
                     <RouterLink
                         v-if="canAccessAdmin"
                         :to="adminEntryPath"
-                        class="hidden h-8 items-center gap-1.5 rounded-lg px-3 text-[12.5px] text-base-content/70 transition-colors hover:bg-base-200 hover:text-base-content sm:flex">
+                        class="hidden h-10 items-center gap-1.5 rounded-xl px-4 text-[14.5px] font-medium text-base-content/75 transition-colors hover:bg-base-content/[0.06] hover:text-base-content md:inline-flex">
                         管理后台
                         <svg
                             viewBox="0 0 24 24"
-                            class="h-3.5 w-3.5"
+                            class="h-4 w-4"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="1.8"
@@ -277,13 +285,14 @@ onMounted(() => {
                     </RouterLink>
                     <button
                         type="button"
-                        class="flex h-8 w-8 items-center justify-center rounded-lg text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content"
+                        class="flex h-10 w-10 items-center justify-center rounded-xl text-base-content/60 transition-colors hover:bg-base-content/[0.06] hover:text-base-content"
                         :title="theme === 'thorn' ? '切换到浅色' : '切换到深色'"
+                        :aria-label="theme === 'thorn' ? '切换到浅色主题' : '切换到深色主题'"
                         @click="toggleTheme">
                         <svg
                             v-if="theme === 'thorn'"
                             viewBox="0 0 24 24"
-                            class="h-4 w-4"
+                            class="h-[18px] w-[18px]"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="1.6"
@@ -296,7 +305,7 @@ onMounted(() => {
                         <svg
                             v-else
                             viewBox="0 0 24 24"
-                            class="h-4 w-4"
+                            class="h-[18px] w-[18px]"
                             fill="none"
                             stroke="currentColor"
                             stroke-width="1.6"
@@ -306,54 +315,71 @@ onMounted(() => {
                             <path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
                         </svg>
                     </button>
-                    <span class="mx-1 hidden h-5 w-px bg-base-300 sm:block" />
-                    <button
-                        type="button"
-                        class="flex items-center gap-2 rounded-lg py-1 pr-2 pl-1 transition-colors hover:bg-base-200"
-                        title="退出登录"
-                        @click="handleLogout">
+                    <span class="mx-1 hidden h-6 w-px bg-base-300 sm:block" aria-hidden="true" />
+                    <div class="flex items-center gap-2.5">
                         <span
-                            class="flex h-7 w-7 items-center justify-center rounded-full bg-primary/12 text-[12px] font-semibold text-primary">
+                            class="flex h-9 w-9 items-center justify-center rounded-full bg-primary/12 text-[14px] font-semibold text-primary">
                             {{ avatarChar }}
                         </span>
-                        <span class="hidden max-w-[120px] truncate text-[12.5px] text-base-content/80 sm:inline">
+                        <span class="hidden max-w-[140px] truncate text-[14.5px] font-medium sm:inline">
                             {{ user?.display_name }}
                         </span>
+                    </div>
+                    <button
+                        type="button"
+                        class="inline-flex h-10 items-center gap-1.5 rounded-xl px-3 text-[14px] text-base-content/60 transition-colors hover:bg-error/10 hover:text-error"
+                        title="退出登录"
+                        @click="handleLogout">
+                        <svg
+                            viewBox="0 0 24 24"
+                            class="h-[18px] w-[18px]"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.7"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true">
+                            <path
+                                d="M14.5 4.5H18A1.5 1.5 0 0 1 19.5 6v12a1.5 1.5 0 0 1-1.5 1.5h-3.5M10 8.5 5.5 12 10 15.5M5.5 12h9" />
+                        </svg>
+                        <span class="hidden sm:inline">退出</span>
                     </button>
                 </div>
             </div>
         </header>
 
-        <main class="mx-auto flex w-full max-w-[1180px] flex-1 flex-col gap-5 px-4 py-5 sm:px-6 sm:py-6">
-            <!-- Hero -->
+        <main class="portal-container relative z-10 flex flex-1 flex-col gap-6 py-7 sm:py-9">
+            <!-- 欢迎区 -->
             <section
                 v-reveal="{ y: 10 }"
-                class="relative overflow-hidden rounded-2xl px-5 py-6 text-white sm:px-8 sm:py-8"
-                style="background-image: linear-gradient(135deg, #3b82f6 0%, #2563eb 52%, #1d4ed8 100%)">
+                class="portal-hero relative overflow-hidden rounded-3xl px-6 py-7 text-white sm:px-9 sm:py-9">
+                <div class="portal-hero-grid pointer-events-none absolute inset-0" aria-hidden="true" />
                 <div
-                    class="pointer-events-none absolute -top-24 -right-16 h-64 w-64 rounded-full border border-white/15" />
+                    class="pointer-events-none absolute -top-28 -right-20 h-72 w-72 rounded-full border border-white/15"
+                    aria-hidden="true" />
                 <div
-                    class="pointer-events-none absolute -right-6 -bottom-28 h-72 w-72 rounded-full border border-white/10" />
+                    class="pointer-events-none absolute -right-8 -bottom-32 h-80 w-80 rounded-full border border-white/10"
+                    aria-hidden="true" />
 
-                <div class="relative flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+                <div class="relative flex flex-col gap-7 lg:flex-row lg:items-center lg:justify-between">
                     <div class="min-w-0">
                         <span
-                            class="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-2.5 py-1 text-[11.5px] font-medium">
+                            class="inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-[13px] font-medium">
                             <span class="h-1.5 w-1.5 rounded-full bg-white" />
                             {{ user?.group_name ?? '用户' }}
                         </span>
-                        <h1 class="mt-3 text-[24px] leading-tight font-semibold tracking-tight sm:text-[28px]">
+                        <h1 class="mt-4 text-[28px] leading-tight font-semibold tracking-tight sm:text-[34px]">
                             {{ user?.display_name ?? '-' }}，欢迎回来
                         </h1>
-                        <p class="mt-2 text-[12.5px] text-white/75">
+                        <p class="mt-2.5 text-[14.5px] text-white/80">
                             账号
-                            <span class="font-medium text-white/90">{{ user?.username }}</span>
+                            <span class="font-medium text-white">{{ user?.username }}</span>
                             <span v-if="user?.last_login_at">· 最近登录 {{ formatTimeAgo(user.last_login_at) }}</span>
                         </p>
-                        <div class="mt-5 flex flex-wrap items-center gap-2.5">
+                        <div class="mt-6 flex flex-wrap items-center gap-3">
                             <button
                                 type="button"
-                                class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-white px-4 text-[13px] font-medium text-[#1d4ed8] transition-transform hover:-translate-y-px"
+                                class="inline-flex h-11 items-center gap-2 rounded-xl bg-white px-5 text-[14.5px] font-medium text-[#1d4ed8] shadow-[0_10px_30px_-12px_rgba(15,23,42,0.45)] transition-transform hover:-translate-y-0.5"
                                 @click="
                                     genericSubPath
                                         ? copyUrl(
@@ -364,7 +390,7 @@ onMounted(() => {
                                 ">
                                 <svg
                                     viewBox="0 0 24 24"
-                                    class="h-4 w-4"
+                                    class="h-[18px] w-[18px]"
                                     fill="none"
                                     stroke="currentColor"
                                     stroke-width="1.8"
@@ -377,12 +403,12 @@ onMounted(() => {
                             </button>
                             <button
                                 type="button"
-                                class="inline-flex h-9 items-center rounded-lg bg-white/12 px-4 text-[13px] font-medium text-white ring-1 ring-white/25 ring-inset transition-colors hover:bg-white/20"
+                                class="inline-flex h-11 items-center rounded-xl bg-white/12 px-5 text-[14.5px] font-medium text-white ring-1 ring-white/30 ring-inset transition-colors hover:bg-white/20"
                                 @click="scrollToPlans">
                                 查看套餐商店
                             </button>
                         </div>
-                        <div class="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-white/65">
+                        <div class="mt-5 flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-white/70">
                             <template v-if="mySub">
                                 <span>可用线路 {{ subView?.endpoints.length ?? 0 }} 条</span>
                                 <span>支持 {{ subView?.clients.length ?? 0 }} 个客户端</span>
@@ -398,25 +424,25 @@ onMounted(() => {
 
                     <!-- 状态概览 -->
                     <div
-                        class="grid w-full shrink-0 grid-cols-3 gap-px overflow-hidden rounded-xl bg-white/15 ring-1 ring-white/20 lg:w-[380px]">
-                        <div class="bg-black/15 px-3.5 py-3">
-                            <div class="text-[10.5px] tracking-wide text-white/65">当前套餐</div>
-                            <div class="mt-1.5 truncate text-[14px] font-semibold">
+                        class="grid w-full shrink-0 grid-cols-3 gap-px overflow-hidden rounded-2xl bg-white/15 ring-1 ring-white/20 backdrop-blur-sm lg:w-[460px]">
+                        <div class="bg-black/10 px-4 py-4">
+                            <div class="text-[12.5px] text-white/70">当前套餐</div>
+                            <div class="mt-2 truncate text-[19px] leading-tight font-semibold">
                                 {{ mySub?.plan_name ?? '未订阅' }}
                             </div>
                         </div>
-                        <div class="bg-black/15 px-3.5 py-3">
-                            <div class="text-[10.5px] tracking-wide text-white/65">到期时间</div>
-                            <div class="mt-1.5 text-[13px] font-medium">
+                        <div class="bg-black/10 px-4 py-4">
+                            <div class="text-[12.5px] text-white/70">到期时间</div>
+                            <div class="num mt-2 text-[17px] leading-tight font-semibold">
                                 {{ mySub ? formatExpiry(mySub.expires_at) : '—' }}
                             </div>
                         </div>
-                        <div class="bg-black/15 px-3.5 py-3">
-                            <div class="text-[10.5px] tracking-wide text-white/65">已用流量</div>
-                            <div class="mt-1.5 text-[13px] font-medium">
+                        <div class="bg-black/10 px-4 py-4">
+                            <div class="text-[12.5px] text-white/70">已用流量</div>
+                            <div class="num mt-2 text-[19px] leading-tight font-semibold">
                                 {{ mySub ? `${usagePercent}%` : '—' }}
                             </div>
-                            <div class="mt-1.5 h-1 overflow-hidden rounded-full bg-white/20">
+                            <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-white/20">
                                 <div
                                     class="h-full rounded-full bg-white transition-all"
                                     :style="{ width: `${usagePercent}%` }" />
@@ -426,29 +452,28 @@ onMounted(() => {
                 </div>
             </section>
 
-            <div v-if="!ready" class="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
-                <div class="flex flex-col gap-5">
-                    <div class="h-[320px] animate-pulse rounded-xl border border-base-300 bg-base-100" />
-                    <div class="h-[360px] animate-pulse rounded-xl border border-base-300 bg-base-100" />
+            <div v-if="!ready" class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
+                <div class="flex flex-col gap-6">
+                    <div class="portal-card h-[320px] animate-pulse" />
+                    <div class="portal-card h-[360px] animate-pulse" />
                 </div>
-                <div class="flex flex-col gap-5">
-                    <div class="h-[240px] animate-pulse rounded-xl border border-base-300 bg-base-100" />
-                    <div class="h-[360px] animate-pulse rounded-xl border border-base-300 bg-base-100" />
+                <div class="flex flex-col gap-6">
+                    <div class="portal-card h-[260px] animate-pulse" />
+                    <div class="portal-card h-[380px] animate-pulse" />
                 </div>
             </div>
 
-            <div v-else class="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_340px]">
+            <div v-else class="grid grid-cols-1 gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
                 <!-- 左栏 -->
-                <div class="flex min-w-0 flex-col gap-5">
+                <div class="flex min-w-0 flex-col gap-6">
                     <!-- 我的订阅 -->
-                    <section v-reveal class="rounded-xl border border-base-300 bg-base-100">
-                        <div
-                            class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/70 px-5 py-3.5">
-                            <div class="flex items-center gap-2.5">
-                                <h2 class="text-[15px] font-semibold">我的订阅</h2>
+                    <section v-reveal class="portal-card">
+                        <div class="portal-card-head">
+                            <div class="flex items-center gap-3">
+                                <h2 class="portal-card-title">我的订阅</h2>
                                 <span
                                     v-if="mySub"
-                                    class="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                    class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12.5px] font-medium"
                                     :class="
                                         mySub.effective_active ? 'bg-success/10 text-success' : 'bg-error/10 text-error'
                                     ">
@@ -461,14 +486,14 @@ onMounted(() => {
                             <div v-if="mySub" class="flex items-center gap-1">
                                 <button
                                     type="button"
-                                    class="rounded-md px-2.5 py-1 text-[11.5px] text-base-content/60 transition-colors hover:bg-base-200 hover:text-base-content disabled:opacity-40"
+                                    class="rounded-lg px-3 py-1.5 text-[13px] text-base-content/65 transition-colors hover:bg-base-content/[0.06] hover:text-base-content disabled:opacity-40"
                                     :disabled="resettingToken"
                                     @click="handleResetToken(false)">
                                     重置链接
                                 </button>
                                 <button
                                     type="button"
-                                    class="rounded-md px-2.5 py-1 text-[11.5px] text-warning transition-colors hover:bg-warning/10 disabled:opacity-40"
+                                    class="rounded-lg px-3 py-1.5 text-[13px] text-warning transition-colors hover:bg-warning/10 disabled:opacity-40"
                                     :disabled="resettingToken"
                                     @click="handleResetToken(true)">
                                     重置链接与密钥
@@ -477,12 +502,12 @@ onMounted(() => {
                         </div>
 
                         <!-- 未订阅 -->
-                        <div v-if="!mySub" class="flex flex-col items-center gap-3 px-6 py-12 text-center">
+                        <div v-if="!mySub" class="flex flex-col items-center gap-4 px-6 py-14 text-center">
                             <span
-                                class="flex h-12 w-12 items-center justify-center rounded-full bg-primary/10 text-primary">
+                                class="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/10 text-primary">
                                 <svg
                                     viewBox="0 0 24 24"
-                                    class="h-6 w-6"
+                                    class="h-7 w-7"
                                     fill="none"
                                     stroke="currentColor"
                                     stroke-width="1.6"
@@ -494,58 +519,47 @@ onMounted(() => {
                                 </svg>
                             </span>
                             <div>
-                                <div class="text-[14px] font-medium">还没有开通订阅</div>
-                                <p class="mt-1 text-[12.5px] text-base-content/55">
+                                <div class="text-[16.5px] font-semibold">还没有开通订阅</div>
+                                <p class="mt-1.5 text-[14px] text-base-content/60">
                                     选择一款套餐后，这里会出现你的专属订阅链接和可用线路。
                                 </p>
                             </div>
-                            <button
-                                type="button"
-                                class="mt-1 inline-flex h-8 items-center rounded-lg bg-primary px-4 text-[12.5px] font-medium text-primary-content transition-opacity hover:opacity-90"
-                                @click="scrollToPlans">
+                            <button type="button" class="portal-btn-primary mt-1" @click="scrollToPlans">
                                 去选购套餐
                             </button>
                         </div>
 
                         <!-- 已订阅 -->
-                        <div v-else class="flex flex-col gap-4 px-5 py-4">
-                            <div v-if="genericSubPath && subView" class="flex flex-col gap-2.5">
+                        <div v-else class="flex flex-col gap-6 px-6 py-5">
+                            <div v-if="genericSubPath && subView" class="flex flex-col gap-3">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <span class="text-[12px] font-medium text-base-content/70">订阅链接</span>
-                                    <div class="flex rounded-lg bg-base-200 p-0.5 text-[11px]">
+                                    <span class="portal-label">订阅链接</span>
+                                    <div class="flex rounded-xl bg-base-200 p-1 text-[13px]" role="group">
                                         <button
+                                            v-for="m in ['full', 'provider'] as const"
+                                            :key="m"
                                             type="button"
-                                            class="rounded-md px-2.5 py-1 transition-colors"
+                                            class="rounded-lg px-3 py-1 transition-colors"
                                             :class="
-                                                copyMode === 'full'
+                                                copyMode === m
                                                     ? 'bg-base-100 font-medium text-base-content shadow-sm'
                                                     : 'text-base-content/55 hover:text-base-content'
                                             "
-                                            @click="copyMode = 'full'">
-                                            完整配置
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="rounded-md px-2.5 py-1 transition-colors"
-                                            :class="
-                                                copyMode === 'provider'
-                                                    ? 'bg-base-100 font-medium text-base-content shadow-sm'
-                                                    : 'text-base-content/55 hover:text-base-content'
-                                            "
-                                            @click="copyMode = 'provider'">
-                                            纯节点
+                                            :aria-pressed="copyMode === m"
+                                            @click="copyMode = m">
+                                            {{ m === 'full' ? '完整配置' : '纯节点' }}
                                         </button>
                                     </div>
                                 </div>
 
                                 <div
-                                    class="flex items-center gap-2 rounded-lg border border-base-300 bg-base-200/50 py-1 pr-1 pl-3">
-                                    <code class="num min-w-0 flex-1 truncate text-[12px] text-base-content/80">
+                                    class="flex items-center gap-2 rounded-xl border border-base-300 bg-base-200/50 py-1.5 pr-1.5 pl-4">
+                                    <code class="num min-w-0 flex-1 truncate text-[13.5px] text-base-content/85">
                                         {{ fullUrl(genericSubPath) }}
                                     </code>
                                     <button
                                         type="button"
-                                        class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-[11.5px] font-medium text-primary-content transition-opacity hover:opacity-90"
+                                        class="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-primary px-4 text-[13.5px] font-medium text-primary-content transition-opacity hover:opacity-90"
                                         @click="
                                             copyUrl(
                                                 genericSubPath,
@@ -556,7 +570,7 @@ onMounted(() => {
                                     </button>
                                 </div>
 
-                                <p class="text-[11.5px] leading-relaxed text-base-content/50">
+                                <p class="text-[13px] leading-relaxed text-base-content/55">
                                     {{
                                         copyMode === 'provider'
                                             ? '纯节点格式，只提供节点列表，规则与策略组需你自己维护。'
@@ -564,20 +578,20 @@ onMounted(() => {
                                     }}
                                 </p>
 
-                                <div class="mt-1 flex flex-col gap-2">
-                                    <span class="text-[12px] font-medium text-base-content/70">按客户端导入</span>
-                                    <div class="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                                <div class="mt-2 flex flex-col gap-2.5">
+                                    <span class="portal-label">按客户端导入</span>
+                                    <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                                         <button
                                             v-for="client in subView.clients"
                                             :key="client.target"
                                             type="button"
-                                            class="group flex items-center justify-between gap-2 rounded-lg border border-base-300 bg-base-100 px-3 py-2 text-left transition-colors hover:border-primary/40 hover:bg-primary/[0.03]"
+                                            class="group flex items-center justify-between gap-2 rounded-xl border border-base-300 bg-base-100 px-3.5 py-3 text-left transition-colors hover:border-primary/40 hover:bg-primary/[0.03]"
                                             @click="copyUrl(clientCopyPath(client), clientCopyLabel(client))">
                                             <span class="min-w-0">
-                                                <span class="block text-[12.5px] leading-snug font-medium">
+                                                <span class="block text-[14px] leading-snug font-medium">
                                                     {{ client.label }}
                                                 </span>
-                                                <span class="mt-0.5 block text-[10.5px] text-base-content/45">
+                                                <span class="mt-0.5 block text-[12px] text-base-content/50">
                                                     {{
                                                         copyMode === 'provider' && client.provider_path
                                                             ? 'Provider 格式'
@@ -589,7 +603,7 @@ onMounted(() => {
                                             </span>
                                             <svg
                                                 viewBox="0 0 24 24"
-                                                class="h-3.5 w-3.5 shrink-0 text-base-content/30 transition-colors group-hover:text-primary"
+                                                class="h-4 w-4 shrink-0 text-base-content/30 transition-colors group-hover:text-primary"
                                                 fill="none"
                                                 stroke="currentColor"
                                                 stroke-width="1.8"
@@ -604,15 +618,15 @@ onMounted(() => {
 
                                 <details
                                     v-if="copyMode === 'provider'"
-                                    class="group rounded-lg border border-base-300 bg-base-200/40 px-3 py-2">
+                                    class="group rounded-xl border border-base-300 bg-base-200/40 px-4 py-3">
                                     <summary
-                                        class="cursor-pointer text-[11.5px] font-medium text-base-content/70 select-none">
+                                        class="cursor-pointer text-[13px] font-medium text-base-content/75 select-none">
                                         各客户端 Provider 接入说明
                                     </summary>
                                     <div
-                                        class="mt-2 flex flex-col gap-1.5 text-[11px] leading-relaxed text-base-content/65">
+                                        class="mt-2.5 flex flex-col gap-2 text-[12.5px] leading-relaxed text-base-content/70">
                                         <p>
-                                            <strong class="text-base-content/85">Mihomo：</strong>
+                                            <strong class="text-base-content/90">Mihomo：</strong>
                                             填入
                                             <code class="num">proxy-providers</code>
                                             ；如需隐藏中转跳，把
@@ -622,7 +636,7 @@ onMounted(() => {
                                             上（不要写在 provider 上）。
                                         </p>
                                         <p>
-                                            <strong class="text-base-content/85">Surge：</strong>
+                                            <strong class="text-base-content/90">Surge：</strong>
                                             填入
                                             <code class="num">policy-path=</code>
                                             ；含链式 Relay 时不要在同一策略组用
@@ -630,7 +644,7 @@ onMounted(() => {
                                             过滤中转。
                                         </p>
                                         <p>
-                                            <strong class="text-base-content/85">sing-box：</strong>
+                                            <strong class="text-base-content/90">sing-box：</strong>
                                             仅输出
                                             <code class="num">{"outbounds":[...]}</code>
                                             片段，官方客户端请改用完整配置。
@@ -639,25 +653,23 @@ onMounted(() => {
                                 </details>
                             </div>
 
-                            <div v-if="subView && subView.endpoints.length > 0" class="flex flex-col gap-2">
-                                <span class="text-[12px] font-medium text-base-content/70">
+                            <div v-if="subView && subView.endpoints.length > 0" class="flex flex-col gap-2.5">
+                                <span class="portal-label">
                                     可用线路
-                                    <span class="num ml-1 text-[11px] text-base-content/45">
+                                    <span class="num ml-1 font-normal text-base-content/45">
                                         {{ subView.endpoints.length }}
                                     </span>
                                 </span>
-                                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                                     <div
                                         v-for="ep in subView.endpoints"
                                         :key="ep.id"
-                                        class="flex items-center gap-2.5 rounded-lg border border-base-300 bg-base-100 px-3 py-2.5">
-                                        <span
-                                            class="h-1.5 w-1.5 shrink-0 rounded-full"
-                                            :class="ep.online ? 'bg-success' : 'bg-error'" />
+                                        class="flex items-center gap-3 rounded-xl border border-base-300 bg-base-100 px-4 py-3">
+                                        <RegionFlag :code="ep.exit_region" />
                                         <div class="min-w-0 flex-1">
-                                            <div class="truncate text-[12.5px] font-medium">{{ ep.name }}</div>
+                                            <div class="truncate text-[14px] font-medium">{{ ep.name }}</div>
                                             <div
-                                                class="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-base-content/45">
+                                                class="mt-0.5 flex items-center gap-1.5 text-[12px] text-base-content/50">
                                                 <span class="uppercase">{{ ep.exit_protocol ?? '-' }}</span>
                                                 <span>·</span>
                                                 <span>
@@ -666,49 +678,60 @@ onMounted(() => {
                                                 <span v-if="ep.rate_multiplier !== 1">· {{ ep.rate_multiplier }}x</span>
                                             </div>
                                         </div>
-                                        <RegionFlag :code="ep.exit_region" />
+                                        <span
+                                            class="h-2 w-2 shrink-0 rounded-full"
+                                            :class="ep.online ? 'bg-success' : 'bg-error'"
+                                            :title="ep.online ? '在线' : '离线'" />
                                     </div>
                                 </div>
                             </div>
 
-                            <div
-                                class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-base-200/50 px-3.5 py-2.5 text-[11.5px] text-base-content/60">
-                                <span>
-                                    流量
-                                    <span class="num ml-1 text-base-content/85">{{ formatBytes(usedTraffic) }}</span>
-                                    <span class="mx-0.5">/</span>
-                                    <span class="num">
-                                        {{
-                                            mySub.traffic_limit_bytes ? formatBytes(mySub.traffic_limit_bytes) : '不限'
-                                        }}
+                            <div class="rounded-xl bg-base-200/60 px-4 py-3.5">
+                                <div class="flex flex-wrap items-center justify-between gap-2 text-[13.5px]">
+                                    <span class="text-base-content/60">
+                                        已用流量
+                                        <span class="num ml-1.5 font-medium text-base-content">
+                                            {{ formatBytes(usedTraffic) }}
+                                        </span>
+                                        <span class="mx-1 text-base-content/40">/</span>
+                                        <span class="num">
+                                            {{
+                                                mySub.traffic_limit_bytes
+                                                    ? formatBytes(mySub.traffic_limit_bytes)
+                                                    : '不限'
+                                            }}
+                                        </span>
                                     </span>
-                                </span>
-                                <span>
-                                    可用设备
-                                    <span class="num ml-1 text-base-content/85">
-                                        {{ mySub.device_limit ?? '不限' }}
+                                    <span class="text-base-content/60">
+                                        可用设备
+                                        <span class="num ml-1.5 font-medium text-base-content">
+                                            {{ mySub.device_limit ?? '不限' }}
+                                        </span>
                                     </span>
-                                </span>
+                                </div>
+                                <div
+                                    v-if="mySub.traffic_limit_bytes"
+                                    class="mt-2.5 h-1.5 overflow-hidden rounded-full bg-base-content/10">
+                                    <div
+                                        class="h-full rounded-full bg-primary transition-all"
+                                        :style="{ width: `${usagePercent}%` }" />
+                                </div>
                             </div>
                         </div>
                     </section>
 
                     <!-- 套餐商店 -->
-                    <section
-                        id="plans"
-                        v-reveal="{ delay: 60 }"
-                        class="scroll-mt-20 rounded-xl border border-base-300 bg-base-100">
-                        <div
-                            class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/70 px-5 py-3.5">
+                    <section id="plans" v-reveal="{ delay: 60 }" class="portal-card scroll-mt-24">
+                        <div class="portal-card-head">
                             <div>
-                                <h2 class="text-[15px] font-semibold">套餐商店</h2>
-                                <p class="mt-0.5 text-[11.5px] text-base-content/50">下单开通后即可获取订阅链接</p>
+                                <h2 class="portal-card-title">套餐商店</h2>
+                                <p class="portal-card-sub">下单开通后即可获取订阅链接</p>
                             </div>
-                            <label v-if="paymentProviders.length > 0" class="flex items-center gap-2 text-[11.5px]">
-                                <span class="text-base-content/50">支付方式</span>
+                            <label v-if="paymentProviders.length > 0" class="flex items-center gap-2 text-[13px]">
+                                <span class="text-base-content/55">支付方式</span>
                                 <select
                                     v-model="selectedProvider"
-                                    class="h-7 rounded-md border border-base-300 bg-base-100 px-2 text-[11.5px] outline-none">
+                                    class="h-9 rounded-lg border border-base-300 bg-base-100 px-2.5 text-[13px] outline-none focus:border-primary/50">
                                     <option v-for="p in paymentProviders" :key="p.code" :value="p.code">
                                         {{ p.name }}
                                     </option>
@@ -716,99 +739,75 @@ onMounted(() => {
                             </label>
                         </div>
 
-                        <div v-if="storePlans.length === 0" class="px-6 py-12 text-center">
-                            <div class="text-[13px] font-medium">暂未上架套餐</div>
-                            <p class="mt-1 text-[12px] text-base-content/50">管理员上架后，这里会展示可购买的套餐。</p>
+                        <div v-if="storePlans.length === 0" class="px-6 py-14 text-center">
+                            <div class="text-[15.5px] font-semibold">暂未上架套餐</div>
+                            <p class="mt-1.5 text-[14px] text-base-content/55">
+                                管理员上架后，这里会展示可购买的套餐。
+                            </p>
                         </div>
 
-                        <div v-else class="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3">
+                        <div v-else class="grid grid-cols-1 gap-4 p-5 sm:grid-cols-2 xl:grid-cols-3">
                             <div
                                 v-for="(plan, idx) in storePlans"
                                 :key="plan.id"
                                 v-reveal="{ delay: idx * 70, y: 10 }"
-                                class="flex flex-col rounded-xl border p-4 transition-all hover:-translate-y-0.5 hover:shadow-md"
+                                class="flex flex-col rounded-2xl border p-5 transition-all hover:-translate-y-0.5 hover:shadow-[0_18px_40px_-24px_rgba(30,64,175,0.45)]"
                                 :class="
                                     mySub?.plan_id === plan.id
                                         ? 'border-primary/50 bg-primary/[0.03] ring-1 ring-primary/20'
                                         : 'border-base-300 bg-base-100'
                                 ">
-                                <div class="flex items-start justify-between gap-2">
-                                    <div class="min-w-0">
-                                        <div class="flex items-center gap-1.5">
-                                            <span class="truncate text-[14px] font-semibold">{{ plan.name }}</span>
-                                            <span
-                                                v-if="mySub?.plan_id === plan.id"
-                                                class="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
-                                                当前套餐
-                                            </span>
-                                        </div>
-                                        <p class="mt-1 line-clamp-2 text-[11.5px] leading-relaxed text-base-content/50">
-                                            {{ plan.description || '多客户端订阅 · 支持链式 Relay' }}
-                                        </p>
-                                    </div>
+                                <div class="flex items-center gap-2">
+                                    <span class="truncate text-[16.5px] font-semibold">{{ plan.name }}</span>
+                                    <span
+                                        v-if="mySub?.plan_id === plan.id"
+                                        class="shrink-0 rounded-md bg-primary/10 px-2 py-0.5 text-[11.5px] font-medium text-primary">
+                                        当前套餐
+                                    </span>
                                 </div>
+                                <p class="mt-1.5 line-clamp-2 text-[13px] leading-relaxed text-base-content/55">
+                                    {{ plan.description || '多客户端订阅 · 支持链式 Relay' }}
+                                </p>
 
-                                <div class="mt-3 flex items-baseline gap-1">
-                                    <span class="text-[24px] leading-none font-semibold tracking-tight">
+                                <div class="mt-4 flex items-baseline gap-1">
+                                    <span class="num text-[30px] leading-none font-semibold tracking-tight">
                                         {{ formatPrice(plan.price_cents, plan.currency) }}
                                     </span>
-                                    <span class="text-[11.5px] text-base-content/45">
+                                    <span class="text-[13px] text-base-content/50">
                                         / {{ plan.duration_days === 0 ? '永久' : `${plan.duration_days} 天` }}
                                     </span>
                                 </div>
 
-                                <ul class="mt-3 flex flex-col gap-1.5 text-[11.5px] text-base-content/70">
-                                    <li class="flex items-center gap-1.5">
+                                <ul class="mt-4 flex flex-col gap-2 text-[13.5px] text-base-content/75">
+                                    <li
+                                        v-for="line in [
+                                            `流量 ${plan.traffic_limit_bytes ? formatBytes(plan.traffic_limit_bytes) : '不限'}`,
+                                            `${plan.endpoint_count} 条可用线路`,
+                                            plan.device_limit ? `同时 ${plan.device_limit} 台设备` : '设备数量不限',
+                                        ]"
+                                        :key="line"
+                                        class="flex items-center gap-2">
                                         <svg
                                             viewBox="0 0 24 24"
-                                            class="h-3.5 w-3.5 shrink-0 text-success"
+                                            class="h-4 w-4 shrink-0 text-primary"
                                             fill="none"
                                             stroke="currentColor"
-                                            stroke-width="2"
+                                            stroke-width="2.2"
                                             stroke-linecap="round"
                                             stroke-linejoin="round"
                                             aria-hidden="true">
                                             <path d="m5 12.5 4.5 4.5L19 7.5" />
                                         </svg>
-                                        流量
-                                        {{ plan.traffic_limit_bytes ? formatBytes(plan.traffic_limit_bytes) : '不限' }}
-                                    </li>
-                                    <li class="flex items-center gap-1.5">
-                                        <svg
-                                            viewBox="0 0 24 24"
-                                            class="h-3.5 w-3.5 shrink-0 text-success"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                            stroke-linecap="round"
-                                            stroke-linejoin="round"
-                                            aria-hidden="true">
-                                            <path d="m5 12.5 4.5 4.5L19 7.5" />
-                                        </svg>
-                                        {{ plan.endpoint_count }} 条可用线路
-                                    </li>
-                                    <li class="flex items-center gap-1.5">
-                                        <svg
-                                            viewBox="0 0 24 24"
-                                            class="h-3.5 w-3.5 shrink-0 text-success"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                            stroke-linecap="round"
-                                            stroke-linejoin="round"
-                                            aria-hidden="true">
-                                            <path d="m5 12.5 4.5 4.5L19 7.5" />
-                                        </svg>
-                                        {{ plan.device_limit ? `同时 ${plan.device_limit} 台设备` : '设备数量不限' }}
+                                        {{ line }}
                                     </li>
                                 </ul>
 
                                 <button
                                     type="button"
-                                    class="mt-4 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg text-[12.5px] font-medium transition-all"
+                                    class="mt-5 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl text-[14.5px] font-medium transition-all"
                                     :class="
                                         mySub?.plan_id === plan.id
-                                            ? 'border border-base-300 bg-base-100 text-base-content/70 hover:border-primary/40 hover:text-primary'
+                                            ? 'border border-base-300 bg-base-100 text-base-content/75 hover:border-primary/40 hover:text-primary'
                                             : 'bg-primary text-primary-content hover:opacity-90'
                                     "
                                     :disabled="orderingPlanId === plan.id"
@@ -829,30 +828,27 @@ onMounted(() => {
                     </section>
 
                     <!-- 我的订单 -->
-                    <section
-                        v-if="myOrders.length > 0"
-                        v-reveal="{ delay: 120 }"
-                        class="rounded-xl border border-base-300 bg-base-100">
-                        <div class="flex items-center justify-between border-b border-base-300/70 px-5 py-3.5">
-                            <h2 class="text-[15px] font-semibold">我的订单</h2>
-                            <span class="num text-[11.5px] text-base-content/45">{{ myOrders.length }}</span>
+                    <section v-if="myOrders.length > 0" v-reveal="{ delay: 120 }" class="portal-card">
+                        <div class="portal-card-head">
+                            <h2 class="portal-card-title">我的订单</h2>
+                            <span class="num text-[13px] text-base-content/50">共 {{ myOrders.length }} 笔</span>
                         </div>
                         <div class="flex flex-col divide-y divide-base-300/60">
                             <div
                                 v-for="o in myOrders"
                                 :key="o.id"
-                                class="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+                                class="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
                                 <div class="min-w-0">
                                     <div class="flex flex-wrap items-center gap-2">
-                                        <span class="truncate text-[12.5px] font-medium">{{ o.plan_name }}</span>
+                                        <span class="truncate text-[14.5px] font-medium">{{ o.plan_name }}</span>
                                         <span
-                                            class="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                                            class="rounded-md px-2 py-0.5 text-[12px] font-medium"
                                             :class="
                                                 o.status === 'paid'
                                                     ? 'bg-success/10 text-success'
                                                     : o.status === 'pending'
                                                       ? 'bg-warning/10 text-warning'
-                                                      : 'bg-base-200 text-base-content/50'
+                                                      : 'bg-base-200 text-base-content/55'
                                             ">
                                             {{
                                                 o.status === 'paid'
@@ -863,21 +859,21 @@ onMounted(() => {
                                             }}
                                         </span>
                                     </div>
-                                    <div class="num mt-1 text-[11px] text-base-content/45">{{ o.order_no }}</div>
+                                    <div class="num mt-1 text-[12.5px] text-base-content/50">{{ o.order_no }}</div>
                                     <div
                                         v-if="o.payment_instructions && o.status === 'pending'"
-                                        class="mt-1 text-[11px] text-warning">
+                                        class="mt-1 text-[13px] text-warning">
                                         {{ o.payment_instructions }}
                                     </div>
                                 </div>
                                 <div class="flex items-center gap-3">
-                                    <span class="text-[13px] font-medium">
+                                    <span class="num text-[15.5px] font-semibold">
                                         {{ formatPrice(o.amount_cents, o.currency) }}
                                     </span>
                                     <button
                                         v-if="o.status === 'pending'"
                                         type="button"
-                                        class="rounded-md px-2 py-1 text-[11.5px] text-error transition-colors hover:bg-error/10"
+                                        class="rounded-lg px-3 py-1.5 text-[13px] text-error transition-colors hover:bg-error/10"
                                         @click="handleCancelOrder(o)">
                                         取消
                                     </button>
@@ -888,41 +884,40 @@ onMounted(() => {
                 </div>
 
                 <!-- 右栏 -->
-                <div class="flex flex-col gap-5">
-                    <section v-reveal="{ delay: 80 }" class="rounded-xl border border-base-300 bg-base-100 p-5">
-                        <div class="flex items-center gap-3">
+                <div class="flex flex-col gap-6">
+                    <section v-reveal="{ delay: 80 }" class="portal-card p-6">
+                        <div class="flex items-center gap-3.5">
                             <span
-                                class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary/12 text-[16px] font-semibold text-primary">
+                                class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary/12 text-[18px] font-semibold text-primary">
                                 {{ avatarChar }}
                             </span>
                             <div class="min-w-0">
-                                <div class="truncate text-[14px] font-semibold">{{ user?.display_name }}</div>
-                                <div class="mt-0.5 flex items-center gap-1.5">
-                                    <span class="rounded bg-base-200 px-1.5 py-0.5 text-[10.5px] text-base-content/60">
-                                        {{ user?.group_name ?? '-' }}
-                                    </span>
-                                </div>
+                                <div class="truncate text-[16.5px] font-semibold">{{ user?.display_name }}</div>
+                                <span
+                                    class="mt-1 inline-block rounded-md bg-base-200 px-2 py-0.5 text-[12px] text-base-content/65">
+                                    {{ user?.group_name ?? '-' }}
+                                </span>
                             </div>
                         </div>
 
-                        <dl class="mt-4 flex flex-col gap-2.5 text-[12px]">
+                        <dl class="mt-5 flex flex-col gap-3 text-[14px]">
                             <div class="flex items-center justify-between gap-3">
-                                <dt class="text-base-content/45">账号</dt>
-                                <dd class="num truncate text-base-content/85">{{ user?.username }}</dd>
+                                <dt class="text-base-content/50">账号</dt>
+                                <dd class="num truncate text-base-content/90">{{ user?.username }}</dd>
                             </div>
                             <div class="flex items-center justify-between gap-3">
-                                <dt class="text-base-content/45">邮箱</dt>
-                                <dd class="num truncate text-base-content/85">{{ user?.email || '—' }}</dd>
+                                <dt class="text-base-content/50">邮箱</dt>
+                                <dd class="num truncate text-base-content/90">{{ user?.email || '—' }}</dd>
                             </div>
                             <div class="flex items-center justify-between gap-3">
-                                <dt class="text-base-content/45">最近登录</dt>
-                                <dd class="text-base-content/85">
+                                <dt class="text-base-content/50">最近登录</dt>
+                                <dd class="text-base-content/90">
                                     {{ user?.last_login_at ? formatTimeAgo(user.last_login_at) : '—' }}
                                 </dd>
                             </div>
                             <div class="flex items-center justify-between gap-3">
-                                <dt class="text-base-content/45">可用节点</dt>
-                                <dd class="num text-base-content/85">
+                                <dt class="text-base-content/50">在线节点</dt>
+                                <dd class="num text-base-content/90">
                                     {{ summary?.machines_online ?? 0 }}
                                     <span class="text-base-content/40">/ {{ summary?.machines_total ?? 0 }}</span>
                                 </dd>
@@ -932,69 +927,186 @@ onMounted(() => {
                         <RouterLink
                             v-if="canAccessAdmin"
                             :to="adminEntryPath"
-                            class="mt-4 flex h-8 w-full items-center justify-center rounded-lg border border-base-300 text-[12px] text-base-content/70 transition-colors hover:border-primary/40 hover:text-primary">
+                            class="mt-5 flex h-10 w-full items-center justify-center rounded-xl border border-base-300 text-[14px] text-base-content/75 transition-colors hover:border-primary/40 hover:text-primary">
                             进入管理后台
                         </RouterLink>
                     </section>
 
-                    <section v-reveal="{ delay: 140 }" class="rounded-xl border border-base-300 bg-base-100 p-5">
-                        <h2 class="text-[14px] font-semibold">账号设置</h2>
-                        <p class="mt-0.5 text-[11.5px] text-base-content/45">修改显示名称、邮箱或登录密码</p>
+                    <section v-reveal="{ delay: 140 }" class="portal-card p-6">
+                        <h2 class="portal-card-title">账号设置</h2>
+                        <p class="portal-card-sub">修改显示名称、邮箱或登录密码</p>
 
-                        <form class="mt-4 flex flex-col gap-3" @submit.prevent="handleSaveProfile">
-                            <div>
-                                <label class="field-label" for="prof-name">显示名称</label>
+                        <form class="mt-5 flex flex-col gap-4" @submit.prevent="handleSaveProfile">
+                            <FormField size="md" label="显示名称" for="prof-name">
                                 <input
                                     id="prof-name"
                                     v-model="displayName"
                                     type="text"
-                                    class="input input-sm w-full"
+                                    autocomplete="nickname"
+                                    class="input auth-input w-full"
                                     required />
-                            </div>
-                            <div>
-                                <label class="field-label" for="prof-email">邮箱</label>
-                                <input id="prof-email" v-model="email" type="email" class="input input-sm num w-full" />
-                            </div>
+                            </FormField>
+                            <FormField size="md" label="邮箱" for="prof-email">
+                                <input
+                                    id="prof-email"
+                                    v-model="email"
+                                    type="email"
+                                    autocomplete="email"
+                                    class="input auth-input w-full"
+                                    placeholder="you@example.com" />
+                            </FormField>
 
-                            <div class="mt-1 flex items-center gap-2 text-[11px] text-base-content/40">
+                            <div class="mt-1 flex items-center gap-2.5 text-[12.5px] text-base-content/45">
                                 <span class="h-px flex-1 bg-base-300" />
                                 修改密码（可选）
                                 <span class="h-px flex-1 bg-base-300" />
                             </div>
 
-                            <div>
-                                <label class="field-label" for="prof-cur-pw">当前密码</label>
-                                <input
+                            <FormField size="md" label="当前密码" for="prof-cur-pw">
+                                <PasswordInput
                                     id="prof-cur-pw"
                                     v-model="currentPassword"
-                                    type="password"
-                                    autocomplete="current-password"
-                                    class="input input-sm w-full"
                                     placeholder="不改密码请留空" />
-                            </div>
-                            <div>
-                                <label class="field-label" for="prof-new-pw">新密码</label>
-                                <input
+                            </FormField>
+                            <FormField size="md" label="新密码" for="prof-new-pw">
+                                <PasswordInput
                                     id="prof-new-pw"
                                     v-model="newPassword"
-                                    type="password"
                                     autocomplete="new-password"
-                                    class="input input-sm w-full"
-                                    placeholder="至少 6 位字符" />
-                            </div>
-                            <button
-                                type="submit"
-                                class="mt-1 inline-flex h-8 items-center justify-center rounded-lg bg-primary text-[12.5px] font-medium text-primary-content transition-opacity hover:opacity-90 disabled:opacity-60"
-                                :disabled="savingProfile">
-                                <span v-if="savingProfile" class="loading loading-spinner loading-xs mr-1.5" />
+                                    placeholder="至少 6 个字符" />
+                            </FormField>
+                            <button type="submit" class="portal-btn-primary mt-1 w-full" :disabled="savingProfile">
+                                <span v-if="savingProfile" class="loading loading-spinner loading-xs" />
                                 保存修改
                             </button>
                         </form>
                     </section>
-
-                    <p class="px-1 text-center text-[11px] text-base-content/30">Thorn · Rose Agent 订阅服务</p>
                 </div>
             </div>
         </main>
+
+        <footer class="relative z-10 py-6 text-center text-[12.5px] text-base-content/45">
+            Thorn · Rose Agent 订阅服务
+        </footer>
     </div>
 </template>
+
+<style scoped>
+.portal-container {
+    margin-inline: auto;
+    width: 100%;
+    max-width: 1320px;
+    padding-inline: 1.25rem;
+}
+
+@media (min-width: 640px) {
+    .portal-container {
+        padding-inline: 2rem;
+    }
+}
+
+/* 与首页 Hero 一致的网格底纹，向下渐隐 */
+.portal-grid {
+    background-image:
+        linear-gradient(to right, color-mix(in oklab, var(--color-base-content) 9%, transparent) 1px, transparent 1px),
+        linear-gradient(to bottom, color-mix(in oklab, var(--color-base-content) 9%, transparent) 1px, transparent 1px);
+    background-size: 56px 56px;
+    mask-image: radial-gradient(ellipse 70% 90% at 50% 0%, #000 30%, transparent 75%);
+}
+
+.portal-blob {
+    position: absolute;
+    border-radius: 9999px;
+    filter: blur(72px);
+    pointer-events: none;
+}
+
+.portal-blob-a {
+    top: -180px;
+    left: 4%;
+    width: 520px;
+    height: 520px;
+    background: color-mix(in oklab, var(--color-primary) 26%, transparent);
+}
+
+.portal-blob-b {
+    top: -120px;
+    right: 2%;
+    width: 480px;
+    height: 480px;
+    background: color-mix(in oklab, #a855f7 18%, transparent);
+}
+
+/* 欢迎区：与首页渐变标题同一组蓝 → 靛 → 紫 */
+.portal-hero {
+    background-image: linear-gradient(120deg, #2563eb 0%, #4f46e5 58%, #7c3aed 100%);
+    box-shadow: 0 30px 70px -40px rgb(37 99 235 / 0.75);
+}
+
+.portal-hero-grid {
+    background-image:
+        linear-gradient(to right, rgb(255 255 255 / 0.07) 1px, transparent 1px),
+        linear-gradient(to bottom, rgb(255 255 255 / 0.07) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(ellipse 80% 100% at 85% 50%, #000 20%, transparent 70%);
+}
+
+.portal-card {
+    border: 1px solid color-mix(in oklab, var(--color-base-300) 85%, transparent);
+    border-radius: 1rem;
+    background-color: var(--color-base-100);
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+}
+
+.portal-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-bottom: 1px solid color-mix(in oklab, var(--color-base-300) 70%, transparent);
+    padding: 1.1rem 1.5rem;
+}
+
+.portal-card-title {
+    font-size: 17px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+
+.portal-card-sub {
+    margin-top: 0.2rem;
+    font-size: 13px;
+    color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
+}
+
+.portal-label {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: color-mix(in oklab, var(--color-base-content) 75%, transparent);
+}
+
+.portal-btn-primary {
+    display: inline-flex;
+    height: 2.75rem;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    border-radius: 0.75rem;
+    background-color: var(--color-primary);
+    padding-inline: 1.25rem;
+    font-size: 14.5px;
+    font-weight: 500;
+    color: var(--color-primary-content);
+    box-shadow: 0 10px 30px -14px rgb(59 130 246 / 0.8);
+    transition: opacity 150ms ease;
+}
+
+.portal-btn-primary:hover {
+    opacity: 0.9;
+}
+
+.portal-btn-primary:disabled {
+    opacity: 0.6;
+}
+</style>

@@ -602,4 +602,8 @@ export interface SubscriptionPreviewResponse {
     content_type: string
     userinfo_header: string
     body: string
+    /** 实际写入配置的线路数 */
+    node_count: number
+    /** 线路缺失或不可达的原因 */
+    issues: string[]
 }

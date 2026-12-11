@@ -288,7 +288,7 @@ const consolePath = computed(() => {
 
             <!-- 导航 -->
             <header class="relative z-20">
-                <div class="landing-container relative flex h-16 items-center px-5 sm:px-8">
+                <div class="landing-container relative flex h-[72px] items-center px-5 sm:px-8">
                     <RouterLink to="/" class="flex items-center gap-2.5">
                         <svg viewBox="0 0 24 24" class="h-8 w-8 shrink-0" aria-hidden="true">
                             <defs>
@@ -306,26 +306,27 @@ const consolePath = computed(() => {
                             <path d="M12 1.6 22.4 12 12 22.4 1.6 12Z" fill="url(#thorn-home-mark)" />
                             <path d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="#0c0f14" fill-opacity="0.62" />
                         </svg>
-                        <span class="text-lg font-bold tracking-tight">Thorn</span>
+                        <span class="text-[20px] font-bold tracking-tight">Thorn</span>
                     </RouterLink>
 
-                    <nav class="absolute left-1/2 hidden -translate-x-1/2 items-center gap-1 md:flex">
+                    <nav class="absolute left-1/2 hidden -translate-x-1/2 items-center gap-1.5 md:flex">
                         <a href="#features" class="landing-nav-link">功能</a>
                         <a href="#regions" class="landing-nav-link">线路</a>
                         <a href="#pricing" class="landing-nav-link">套餐</a>
                         <a href="#faq" class="landing-nav-link">常见问题</a>
                     </nav>
 
-                    <div class="ml-auto flex items-center gap-1.5">
+                    <div class="ml-auto flex items-center gap-2">
                         <button
                             type="button"
-                            class="flex h-8 w-8 items-center justify-center rounded-lg text-base-content/55 transition-colors hover:bg-base-content/[0.06] hover:text-base-content"
+                            class="flex h-10 w-10 items-center justify-center rounded-xl text-base-content/60 transition-colors hover:bg-base-content/[0.06] hover:text-base-content"
                             :title="theme === 'thorn' ? '切换到浅色' : '切换到深色'"
+                            :aria-label="theme === 'thorn' ? '切换到浅色主题' : '切换到深色主题'"
                             @click="toggleTheme">
                             <svg
                                 v-if="theme === 'thorn'"
                                 viewBox="0 0 24 24"
-                                class="h-4 w-4"
+                                class="h-[18px] w-[18px]"
                                 fill="none"
                                 stroke="currentColor"
                                 stroke-width="1.6"
@@ -338,7 +339,7 @@ const consolePath = computed(() => {
                             <svg
                                 v-else
                                 viewBox="0 0 24 24"
-                                class="h-4 w-4"
+                                class="h-[18px] w-[18px]"
                                 fill="none"
                                 stroke="currentColor"
                                 stroke-width="1.6"
@@ -351,19 +352,19 @@ const consolePath = computed(() => {
                         <template v-if="isLoggedIn">
                             <RouterLink
                                 :to="consolePath"
-                                class="inline-flex h-9 items-center rounded-lg bg-primary px-4 text-[13px] font-medium text-primary-content transition-opacity hover:opacity-90">
+                                class="inline-flex h-10 items-center rounded-xl bg-primary px-5 text-[14.5px] font-medium text-primary-content shadow-[0_10px_30px_-14px_rgba(59,130,246,0.8)] transition-opacity hover:opacity-90">
                                 {{ hasAdminSession ? '进入后台' : '进入用户中心' }}
                             </RouterLink>
                         </template>
                         <template v-else>
                             <RouterLink
                                 to="/login"
-                                class="hidden h-9 items-center rounded-lg px-3.5 text-[13px] text-base-content/70 transition-colors hover:bg-base-content/[0.06] hover:text-base-content sm:inline-flex">
+                                class="hidden h-10 items-center rounded-xl px-4 text-[14.5px] font-medium text-base-content/75 transition-colors hover:bg-base-content/[0.06] hover:text-base-content sm:inline-flex">
                                 登录
                             </RouterLink>
                             <RouterLink
                                 to="/login?mode=register"
-                                class="inline-flex h-9 items-center gap-1.5 rounded-lg bg-primary px-4 text-[13px] font-medium text-primary-content transition-opacity hover:opacity-90">
+                                class="inline-flex h-10 items-center gap-1.5 rounded-xl bg-primary px-5 text-[14.5px] font-medium text-primary-content shadow-[0_10px_30px_-14px_rgba(59,130,246,0.8)] transition-opacity hover:opacity-90">
                                 免费注册
                                 <svg
                                     viewBox="0 0 24 24"
@@ -387,7 +388,7 @@ const consolePath = computed(() => {
                 class="hero-content landing-container relative z-10 flex flex-1 flex-col items-center justify-center gap-12 py-10 lg:flex-row lg:items-center lg:justify-between lg:gap-14">
                 <div class="max-w-xl text-center lg:text-left">
                     <span
-                        class="hero-badge inline-flex items-center gap-2 rounded-full border border-base-300/80 bg-base-100/70 px-3 py-1 text-[11.5px] font-medium text-base-content/65 backdrop-blur">
+                        class="hero-badge inline-flex items-center gap-2 rounded-full border border-base-300/80 bg-base-100/70 px-3.5 py-1.5 text-[12.5px] font-medium text-base-content/70 backdrop-blur">
                         <span class="relative flex h-1.5 w-1.5">
                             <span
                                 class="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-70" />
@@ -403,7 +404,7 @@ const consolePath = computed(() => {
                         <span class="hero-gradient-text">内容与服务</span>
                     </h1>
 
-                    <p class="hero-sub mt-5 text-[14px] leading-relaxed text-base-content/60 sm:text-[15px]">
+                    <p class="hero-sub mt-5 text-[15px] leading-relaxed text-base-content/65 sm:text-[16.5px]">
                         Thorn 为 YouTube、Instagram、Reddit、GitHub 等常用平台优化连接路径，
                         让跨区域浏览、办公与娱乐更快、更稳。
                     </p>
@@ -411,7 +412,7 @@ const consolePath = computed(() => {
                     <div class="hero-cta mt-8 flex flex-wrap items-center justify-center gap-2.5 lg:justify-start">
                         <RouterLink
                             :to="isLoggedIn ? consolePath : '/login?mode=register'"
-                            class="hero-cta-item inline-flex h-11 items-center gap-2 rounded-xl bg-primary px-6 text-[14px] font-medium text-primary-content shadow-[0_10px_30px_-12px_rgba(59,130,246,0.7)] transition-transform hover:-translate-y-0.5">
+                            class="hero-cta-item inline-flex h-12 items-center gap-2 rounded-xl bg-primary px-7 text-[15px] font-medium text-primary-content shadow-[0_10px_30px_-12px_rgba(59,130,246,0.7)] transition-transform hover:-translate-y-0.5">
                             <svg
                                 viewBox="0 0 24 24"
                                 class="h-4 w-4"
@@ -427,7 +428,7 @@ const consolePath = computed(() => {
                         </RouterLink>
                         <RouterLink
                             to="/login"
-                            class="hero-cta-item inline-flex h-11 items-center gap-2 rounded-xl border border-base-300 bg-base-100 px-6 text-[14px] font-medium text-base-content/80 transition-colors hover:border-primary/40 hover:text-primary">
+                            class="hero-cta-item inline-flex h-12 items-center gap-2 rounded-xl border border-base-300 bg-base-100 px-7 text-[15px] font-medium text-base-content/80 transition-colors hover:border-primary/40 hover:text-primary">
                             <svg
                                 viewBox="0 0 24 24"
                                 class="h-4 w-4"
@@ -444,7 +445,7 @@ const consolePath = computed(() => {
                         </RouterLink>
                     </div>
 
-                    <p class="hero-trust mt-7 text-[11.5px] text-base-content/40">
+                    <p class="hero-trust mt-7 text-[12.5px] text-base-content/45">
                         支持 Clash Meta · sing-box · Surge · Shadowrocket · Stash
                     </p>
                 </div>
@@ -864,10 +865,11 @@ const consolePath = computed(() => {
 }
 
 .landing-nav-link {
-    border-radius: 8px;
-    padding: 6px 10px;
-    font-size: 12.5px;
-    color: color-mix(in oklab, var(--color-base-content) 65%, transparent);
+    border-radius: 10px;
+    padding: 8px 14px;
+    font-size: 15px;
+    font-weight: 500;
+    color: color-mix(in oklab, var(--color-base-content) 70%, transparent);
     transition:
         background-color 150ms ease,
         color 150ms ease;

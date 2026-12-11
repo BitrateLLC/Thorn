@@ -26,6 +26,10 @@ export default defineConfig({
                 changeOrigin: true,
                 ws: true,
             },
+            // 订阅拉取地址由后端提供；缺少该代理时客户端拿到的是前端 HTML
+            '^/sub/': {
+                target: 'http://127.0.0.1:8080',
+            },
         },
     },
 })

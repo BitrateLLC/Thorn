@@ -120,13 +120,14 @@ async function handleSubmit() {
         <div
             v-if="error"
             role="alert"
-            class="mt-5 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2.5 text-[12.5px] text-error">
+            class="mt-5 flex items-start gap-2 rounded-xl bg-error/10 px-3.5 py-3 text-[13.5px] text-error">
             <span class="dot dot-error mt-1.5" />
             <span>{{ error }}</span>
         </div>
 
         <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
             <FormField
+                size="md"
                 label="用户名"
                 for="portal-username"
                 :error="show(usernameError)"
@@ -145,7 +146,7 @@ async function handleSubmit() {
             </FormField>
 
             <div v-if="isRegister" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <FormField label="显示名称" for="portal-display-name">
+                <FormField size="md" label="显示名称" for="portal-display-name">
                     <input
                         id="portal-display-name"
                         v-model="displayName"
@@ -154,7 +155,7 @@ async function handleSubmit() {
                         class="input auth-input w-full"
                         placeholder="默认同用户名" />
                 </FormField>
-                <FormField label="邮箱（可选）" for="portal-email" :error="show(emailError)">
+                <FormField size="md" label="邮箱（可选）" for="portal-email" :error="show(emailError)">
                     <input
                         id="portal-email"
                         v-model="email"
@@ -166,7 +167,7 @@ async function handleSubmit() {
                 </FormField>
             </div>
 
-            <FormField label="密码" for="portal-password" :error="show(passwordError)">
+            <FormField size="md" label="密码" for="portal-password" :error="show(passwordError)">
                 <PasswordInput
                     id="portal-password"
                     v-model="password"
@@ -175,7 +176,7 @@ async function handleSubmit() {
                     :invalid="Boolean(show(passwordError))" />
             </FormField>
 
-            <FormField v-if="isRegister" label="确认密码" for="portal-confirm" :error="show(confirmError)">
+            <FormField size="md" v-if="isRegister" label="确认密码" for="portal-confirm" :error="show(confirmError)">
                 <PasswordInput
                     id="portal-confirm"
                     v-model="confirm"
@@ -186,7 +187,7 @@ async function handleSubmit() {
 
             <button
                 type="submit"
-                class="btn btn-primary mt-2 h-10 min-h-10 w-full text-[13.5px]"
+                class="btn btn-primary mt-2 h-11 min-h-11 w-full rounded-xl text-[15px]"
                 :disabled="submitting">
                 <span v-if="submitting" class="loading loading-spinner loading-xs" />
                 {{ isRegister ? '注册并进入门户' : submitting ? '正在登录…' : '登录' }}

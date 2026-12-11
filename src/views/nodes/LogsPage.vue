@@ -1,9 +1,12 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue'
 import MachineFilter from '../../components/machines/MachineFilter.vue'
 import SyncLogPanel from '../../components/nodes/SyncLogPanel.vue'
+import Segmented from '../../components/ui/Segmented.vue'
 import type { MachineView, SyncLogView } from '../../shared/api/models'
+import { syncLogMeta } from '../../shared/utils/syncLog'
 
-defineProps<{
+const props = defineProps<{
     machines: MachineView[]
     logs: SyncLogView[]
     selectedMachine: MachineView | null
@@ -12,27 +15,49 @@ defineProps<{
 const emit = defineEmits<{
     (e: 'selectMachine', machineId: string | null): void
 }>()
+
+type LogFilter = 'all' | 'connection' | 'dispatch' | 'error'
+
+const filter = ref<LogFilter>('all')
+
+const errorCount = computed(() => props.logs.filter((l) => syncLogMeta(l.event_type).category === 'error').length)
+
+const filterOptions = computed(() => [
+    { value: 'all' as const, label: '全部' },
+    { value: 'connection' as const, label: '连接' },
+    { value: 'dispatch' as const, label: '下发' },
+    { value: 'error' as const, label: errorCount.value > 0 ? `异常 ${errorCount.value}` : '异常' },
+])
+
+const visibleLogs = computed(() =>
+    filter.value === 'all' ? props.logs : props.logs.filter((l) => syncLogMeta(l.event_type).category === filter.value),
+)
+
+const emptyText = computed(() => {
+    if (filter.value === 'all' || props.logs.length === 0) return {}
+    return filter.value === 'error'
+        ? { emptyTitle: '没有异常', emptyHint: '最近的日志里没有认证失败或下发失败。' }
+        : { emptyTitle: '没有这类日志', emptyHint: '切换到「全部」查看其他事件。' }
+})
 </script>
 
 <template>
-    <main class="page-shell flex flex-1 flex-col pt-4 pb-5">
-        <section class="panel flex min-h-[60vh] flex-1 flex-col">
-            <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-3.5 pt-3 pb-2.5">
-                <div class="flex min-w-0 flex-1 items-center gap-2.5">
-                    <span class="micro hidden shrink-0 sm:inline">日志</span>
-                    <MachineFilter
-                        :machines="machines"
-                        :selected-id="selectedMachine?.machine_id ?? null"
-                        @select="emit('selectMachine', $event)" />
-                </div>
-                <span class="num shrink-0 text-[11px] text-base-content/60">{{ logs.length }} 条记录</span>
+    <main class="page-shell pt-4 pb-6">
+        <section class="panel overflow-hidden">
+            <div class="flex flex-wrap items-center justify-between gap-3 border-b border-base-300 px-4 py-3">
+                <MachineFilter
+                    :machines="machines"
+                    :selected-id="selectedMachine?.machine_id ?? null"
+                    @select="emit('selectMachine', $event)" />
+                <Segmented v-model="filter" size="md" label="事件类型" :options="filterOptions" />
             </div>
 
-            <div class="border-b border-base-300/70" />
-
-            <div class="flex-1 px-1.5 pt-1 pb-1.5">
-                <SyncLogPanel :logs="logs" />
-            </div>
+            <!-- 切换筛选条件后重建表格，从第一页开始看 -->
+            <SyncLogPanel
+                :key="`${filter}:${selectedMachine?.machine_id ?? ''}`"
+                :logs="visibleLogs"
+                :machines="machines"
+                v-bind="emptyText" />
         </section>
     </main>
 </template>

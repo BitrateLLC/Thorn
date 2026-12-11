@@ -648,6 +648,19 @@ fn req_uuid(obj: &Obj, key: &str, path: &str) -> Result<String, String> {
     }
 }
 
+/// Public key matching a Reality `private_key`, base64url without padding as clients expect it.
+pub fn derive_reality_public_key(private_key: &str) -> Option<String> {
+    let secret: [u8; 32] = decode_base64(private_key.trim(), true)?.try_into().ok()?;
+    let public = x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(secret));
+    let encoded = crate::shared::security::base64_encode(public.as_bytes());
+    Some(
+        encoded
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_"),
+    )
+}
+
 fn decode_base64(input: &str, url_safe: bool) -> Option<Vec<u8>> {
     let trimmed = input.trim_end_matches('=');
     let mut out = Vec::with_capacity(trimmed.len() * 3 / 4);
@@ -1039,5 +1052,15 @@ mod tests {
             let err = validate_routing(&routing).expect_err(want);
             assert!(err.contains(want), "{routing}: got '{err}', want '{want}'");
         }
+    }
+
+    #[test]
+    fn reality_public_key_is_derived_from_private_key() {
+        // Expected value computed with `openssl pkey -pubout`.
+        assert_eq!(
+            derive_reality_public_key("dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqwXf7pR25LCo").as_deref(),
+            Some("KVPpfcoSKfl8YAvsLBf-6qs1zkvt9msdQvFqRJ3FwF8")
+        );
+        assert!(derive_reality_public_key("short").is_none());
     }
 }

@@ -9,6 +9,7 @@ import UserEditorModal from '../../components/users/UserEditorModal.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { useDataTable } from '../../composables/useDataTable'
+import SortableTh from '../../components/common/SortableTh.vue'
 import TablePagination from '../../components/common/TablePagination.vue'
 import Select from '../../components/ui/Select.vue'
 import type {
@@ -325,7 +326,7 @@ onMounted(() => {
         <ModuleHeader :title="pageTitle">
             <template #actions>
                 <button
-                    class="flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] text-base-content/70 transition-colors hover:bg-base-300/60 hover:text-base-content disabled:opacity-40"
+                    class="flex h-9 items-center gap-1.5 rounded-md px-3 text-[12.5px] text-base-content/70 transition-colors hover:bg-base-300/60 hover:text-base-content disabled:opacity-40"
                     :disabled="loading"
                     @click="refreshAll">
                     <svg
@@ -353,14 +354,14 @@ onMounted(() => {
                     v-for="c in children"
                     :key="c.id"
                     type="button"
-                    class="flex-1 rounded-md py-1.5 text-[12px] transition-colors"
+                    class="flex-1 rounded-md py-1.5 text-[13px] transition-colors"
                     :class="
                         childId === c.id
                             ? 'bg-base-content/[0.08] text-base-content'
                             : 'text-base-content/60 hover:text-base-content'
                     "
                     @click="router.push(c.path)">
-                    {{ c.label }}
+                    {{ t(c.label) }}
                 </button>
             </div>
         </div>
@@ -372,28 +373,28 @@ onMounted(() => {
                     <input
                         v-model="search"
                         type="text"
-                        class="input input-sm w-48 sm:w-60"
+                        class="input input-sm h-9 text-[13.5px] w-48 sm:w-60"
                         placeholder="搜索用户名 / 名称 / 邮箱" />
-                    <Select v-model="filterGroupId" size="sm" class="w-44" :options="groupFilterOptions" />
+                    <Select v-model="filterGroupId" size="md" class="w-48" :options="groupFilterOptions" />
                     <button
                         v-if="canWriteUsers"
                         type="button"
-                        class="btn btn-primary btn-sm ml-auto h-8 min-h-8 px-3 text-[12px]"
+                        class="btn btn-primary btn-sm ml-auto h-9 min-h-9 px-3.5 text-[13.5px]"
                         @click="openCreateUser">
                         + 新建用户
                     </button>
                 </div>
 
                 <div class="overflow-x-auto">
-                    <table class="w-full text-[13px]">
+                    <table class="w-full text-[14px]">
                         <thead>
-                            <tr class="bg-base-200/60">
-                                <th class="th px-4 !text-[11.5px]">用户</th>
-                                <th class="th px-4 !text-[11.5px]">所属权限组</th>
-                                <th class="th px-4 !text-[11.5px]">状态</th>
-                                <th class="th px-4 !text-[11.5px]">最近登录</th>
-                                <th class="th px-4 !text-[11.5px]">备注</th>
-                                <th class="th w-24 px-4 !text-[11.5px] text-right">操作</th>
+                            <tr>
+                                <th class="th">用户</th>
+                                <th class="th">所属权限组</th>
+                                <th class="th">状态</th>
+                                <th class="th">最近登录</th>
+                                <th class="th">备注</th>
+                                <th class="th w-24 text-right">操作</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -401,10 +402,10 @@ onMounted(() => {
                                 v-for="u in filteredUsers"
                                 :key="u.id"
                                 class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-200/40">
-                                <td class="td px-4 py-3">
+                                <td class="td">
                                     <div class="flex items-center gap-2.5">
                                         <span
-                                            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[12px] font-semibold"
+                                            class="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold"
                                             :class="
                                                 u.enabled
                                                     ? 'bg-primary/15 text-primary'
@@ -413,21 +414,21 @@ onMounted(() => {
                                             {{ (u.display_name || u.username).slice(0, 1).toUpperCase() }}
                                         </span>
                                         <div class="min-w-0">
-                                            <div class="text-[13.5px] font-medium leading-tight">
+                                            <div class="text-[14.5px] font-medium leading-tight">
                                                 {{ u.display_name }}
                                             </div>
-                                            <div class="num mt-0.5 truncate text-[12px] text-base-content/50">
+                                            <div class="num mt-0.5 truncate text-[13px] text-base-content/50">
                                                 {{ u.username }}
                                                 <span v-if="u.email">· {{ u.email }}</span>
                                             </div>
                                         </div>
                                     </div>
                                 </td>
-                                <td class="td px-4 py-3">
+                                <td class="td">
                                     <div class="flex items-center gap-1.5">
-                                        <span class="text-[13px]">{{ u.group_name }}</span>
+                                        <span class="text-[14px]">{{ u.group_name }}</span>
                                         <span
-                                            class="inline-flex items-center rounded px-1.5 py-0.5 text-[11px] font-medium"
+                                            class="inline-flex items-center rounded px-1.5 py-0.5 text-[12.5px] font-medium"
                                             :class="
                                                 u.group_is_admin
                                                     ? 'bg-primary/10 text-primary'
@@ -437,9 +438,9 @@ onMounted(() => {
                                         </span>
                                     </div>
                                 </td>
-                                <td class="td px-4 py-3">
+                                <td class="td">
                                     <span
-                                        class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium"
+                                        class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] font-medium"
                                         :class="u.enabled ? 'bg-success/10 text-success' : 'bg-error/10 text-error'">
                                         <span
                                             class="dot !h-1.5 !w-1.5"
@@ -447,31 +448,31 @@ onMounted(() => {
                                         {{ u.enabled ? '启用' : '禁用' }}
                                     </span>
                                 </td>
-                                <td class="td px-4 py-3">
-                                    <div class="text-[13px]">{{ formatTimeAgo(u.last_login_at) }}</div>
-                                    <div v-if="u.last_login_ip" class="num text-[12px] text-base-content/45">
+                                <td class="td">
+                                    <div class="text-[14px]">{{ formatTimeAgo(u.last_login_at) }}</div>
+                                    <div v-if="u.last_login_ip" class="num text-[13px] text-base-content/45">
                                         {{ u.last_login_ip }}
                                     </div>
                                 </td>
-                                <td class="td max-w-[220px] truncate px-4 py-3 text-[12px] text-base-content/60">
+                                <td class="td max-w-[220px] truncate text-[13px] text-base-content/60">
                                     {{ u.remark || '—' }}
                                 </td>
-                                <td class="td px-4 py-3 text-right whitespace-nowrap">
+                                <td class="td text-right whitespace-nowrap">
                                     <template v-if="canWriteUsers">
                                         <button
                                             type="button"
-                                            class="act px-2 py-1 text-[12px]"
+                                            class="act px-2.5 py-1.5 text-[13px]"
                                             @click="openEditUser(u)">
                                             编辑
                                         </button>
                                         <button
                                             type="button"
-                                            class="act px-2 py-1 text-[12px] text-error hover:!bg-error/10 hover:!text-error"
+                                            class="act px-2.5 py-1.5 text-[13px] text-error hover:!bg-error/10 hover:!text-error"
                                             @click="handleDeleteUser(u)">
                                             删除
                                         </button>
                                     </template>
-                                    <span v-else class="sub">只读</span>
+                                    <span v-else class="text-[13px] text-base-content/60">只读</span>
                                 </td>
                             </tr>
                         </tbody>
@@ -485,7 +486,7 @@ onMounted(() => {
                     <button
                         v-if="canWriteGroups"
                         type="button"
-                        class="btn btn-primary btn-sm h-8 min-h-8 shrink-0 px-3 text-[12px]"
+                        class="btn btn-primary btn-sm h-9 min-h-9 shrink-0 px-3.5 text-[13.5px]"
                         @click="openCreateGroup">
                         + 新建权限组
                     </button>
@@ -499,19 +500,19 @@ onMounted(() => {
                         <!-- 头部 -->
                         <div class="flex items-start gap-3 px-4 pt-4 pb-3">
                             <span
-                                class="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[13px] font-semibold"
+                                class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-[14px] font-semibold"
                                 :class="g.is_admin ? 'bg-primary/10 text-primary' : 'bg-base-200 text-base-content/60'">
                                 {{ g.name.slice(0, 1) }}
                             </span>
                             <div class="min-w-0 flex-1">
                                 <div class="flex items-center gap-2">
-                                    <h3 class="truncate text-[14.5px] font-semibold leading-tight">{{ g.name }}</h3>
+                                    <h3 class="truncate text-[16px] font-semibold leading-tight">{{ g.name }}</h3>
                                     <span class="dot" :class="g.enabled ? 'dot-live' : 'dot-error'" />
                                 </div>
                                 <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                                    <code class="num text-[11px] text-base-content/50">{{ g.slug }}</code>
+                                    <code class="num text-[12.5px] text-base-content/50">{{ g.slug }}</code>
                                     <span
-                                        class="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
+                                        class="rounded px-1.5 py-0.5 text-[12px] font-medium"
                                         :class="
                                             g.is_admin
                                                 ? 'bg-primary/10 text-primary'
@@ -521,24 +522,24 @@ onMounted(() => {
                                     </span>
                                     <span
                                         v-if="g.is_system"
-                                        class="rounded bg-base-200 px-1.5 py-0.5 text-[10.5px] text-base-content/60">
+                                        class="rounded bg-base-200 px-1.5 py-0.5 text-[12px] text-base-content/60">
                                         内置
                                     </span>
                                 </div>
                             </div>
                             <span
-                                class="shrink-0 rounded-full bg-base-200 px-2 py-0.5 text-[11px] text-base-content/60">
+                                class="shrink-0 rounded-full bg-base-200 px-2 py-0.5 text-[12.5px] text-base-content/60">
                                 {{ g.user_count }} 人
                             </span>
                         </div>
 
-                        <p class="px-4 pb-3 text-[12px] leading-relaxed text-base-content/55">
+                        <p class="px-4 pb-3 text-[13px] leading-relaxed text-base-content/55">
                             {{ g.description || '暂无说明' }}
                         </p>
 
                         <!-- 直接授权 -->
                         <div class="mx-4 mb-2.5 rounded-lg bg-base-200/60 px-3 py-2.5">
-                            <div class="flex items-center justify-between text-[11px] text-base-content/50">
+                            <div class="flex items-center justify-between text-[12.5px] text-base-content/50">
                                 <span>直接授权</span>
                                 <span class="num">{{ g.grants.length }}</span>
                             </div>
@@ -546,7 +547,7 @@ onMounted(() => {
                                 <span
                                     v-for="gr in g.grants"
                                     :key="gr.code"
-                                    class="rounded-md px-2 py-0.5 font-mono text-[11px] ring-1"
+                                    class="rounded-md px-2 py-0.5 font-mono text-[12.5px] ring-1"
                                     :class="
                                         gr.effect === 'deny'
                                             ? 'bg-error/5 text-error ring-error/25'
@@ -555,12 +556,12 @@ onMounted(() => {
                                     {{ gr.effect === 'deny' ? 'DENY ' : '' }}{{ gr.code }}
                                 </span>
                             </div>
-                            <div v-else class="mt-1.5 text-[11.5px] text-base-content/40">未授予任何权限</div>
+                            <div v-else class="mt-1.5 text-[13px] text-base-content/40">未授予任何权限</div>
                         </div>
 
                         <!-- PBAC 条件策略 -->
                         <div class="mx-4 mb-3 rounded-lg bg-base-200/60 px-3 py-2.5">
-                            <div class="flex items-center justify-between text-[11px] text-base-content/50">
+                            <div class="flex items-center justify-between text-[12.5px] text-base-content/50">
                                 <span>条件策略</span>
                                 <span class="num">{{ g.policies.length }}</span>
                             </div>
@@ -568,9 +569,9 @@ onMounted(() => {
                                 <div
                                     v-for="(st, i) in g.policies"
                                     :key="i"
-                                    class="flex flex-wrap items-center gap-1.5 text-[11.5px] leading-relaxed">
+                                    class="flex flex-wrap items-center gap-1.5 text-[13px] leading-relaxed">
                                     <span
-                                        class="rounded px-1.5 py-0.5 font-mono text-[10.5px] font-semibold uppercase"
+                                        class="rounded px-1.5 py-0.5 font-mono text-[12px] font-semibold uppercase"
                                         :class="
                                             st.effect === 'deny'
                                                 ? 'bg-error/10 text-error'
@@ -583,17 +584,17 @@ onMounted(() => {
                                     <code class="num text-base-content/60">{{ st.resources.join(', ') }}</code>
                                     <span
                                         v-if="st.conditions?.regions?.length"
-                                        class="rounded bg-base-100 px-1.5 py-0.5 font-mono text-[10.5px] text-base-content/60 ring-1 ring-base-300">
+                                        class="rounded bg-base-100 px-1.5 py-0.5 font-mono text-[12px] text-base-content/60 ring-1 ring-base-300">
                                         region={{ st.conditions.regions.join('|') }}
                                     </span>
                                     <span
                                         v-if="st.conditions?.scopes?.length"
-                                        class="rounded bg-base-100 px-1.5 py-0.5 font-mono text-[10.5px] text-base-content/60 ring-1 ring-base-300">
+                                        class="rounded bg-base-100 px-1.5 py-0.5 font-mono text-[12px] text-base-content/60 ring-1 ring-base-300">
                                         scope={{ st.conditions.scopes.join('|') }}
                                     </span>
                                 </div>
                             </div>
-                            <div v-else class="mt-1.5 text-[11.5px] text-base-content/40">无附加条件策略</div>
+                            <div v-else class="mt-1.5 text-[13px] text-base-content/40">无附加条件策略</div>
                         </div>
 
                         <!-- 操作栏 -->
@@ -602,14 +603,14 @@ onMounted(() => {
                             <button
                                 v-if="canWriteGroups"
                                 type="button"
-                                class="act px-2 py-1 text-[12px]"
+                                class="act px-2.5 py-1.5 text-[13px]"
                                 @click="openEditGroup(g)">
                                 编辑策略与权限
                             </button>
                             <button
                                 v-if="canWriteGroups && !g.is_system"
                                 type="button"
-                                class="act px-2 py-1 text-[12px] text-error hover:!bg-error/10 hover:!text-error disabled:pointer-events-none disabled:opacity-40"
+                                class="act px-2.5 py-1.5 text-[13px] text-error hover:!bg-error/10 hover:!text-error disabled:pointer-events-none disabled:opacity-40"
                                 :disabled="g.user_count > 0"
                                 :title="g.user_count > 0 ? '请先转移组内成员' : '删除权限组'"
                                 @click="handleDeleteGroup(g)">
@@ -626,12 +627,12 @@ onMounted(() => {
                 <section class="panel px-5 pt-4 pb-5">
                     <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
                         <div>
-                            <h2 class="text-[14px] font-semibold">PBAC 实时策略评估器</h2>
+                            <h2 class="text-[15.5px] font-semibold">PBAC 实时策略评估器</h2>
                         </div>
-                        <div class="glass-soft flex gap-1 rounded-md p-0.5 text-[11px]">
+                        <div class="glass-soft flex gap-1 rounded-md p-0.5 text-[12.5px]">
                             <button
                                 type="button"
-                                class="rounded px-2 py-0.5"
+                                class="rounded px-3 py-1"
                                 :class="
                                     simMode === 'user' ? 'bg-base-content/10 text-base-content' : 'text-base-content/60'
                                 "
@@ -640,7 +641,7 @@ onMounted(() => {
                             </button>
                             <button
                                 type="button"
-                                class="rounded px-2 py-0.5"
+                                class="rounded px-3 py-1"
                                 :class="
                                     simMode === 'group'
                                         ? 'bg-base-content/10 text-base-content'
@@ -654,27 +655,27 @@ onMounted(() => {
 
                     <form class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4" @submit.prevent="runSimulator">
                         <div v-if="simMode === 'user'">
-                            <label class="field-label">目标用户</label>
-                            <select v-model.number="simUserId" class="select select-sm w-full">
+                            <label class="field-label text-[12.5px]">目标用户</label>
+                            <select v-model.number="simUserId" class="select select-sm h-9 text-[13.5px] w-full">
                                 <option v-for="u in users" :key="u.id" :value="u.id">
                                     {{ u.username }} ({{ u.group_name }})
                                 </option>
                             </select>
                         </div>
                         <div v-else>
-                            <label class="field-label">目标权限组</label>
-                            <select v-model.number="simGroupId" class="select select-sm w-full">
+                            <label class="field-label text-[12.5px]">目标权限组</label>
+                            <select v-model.number="simGroupId" class="select select-sm h-9 text-[13.5px] w-full">
                                 <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
                             </select>
                         </div>
 
                         <div>
-                            <label class="field-label">Action</label>
+                            <label class="field-label text-[12.5px]">Action</label>
                             <input
                                 v-model="simAction"
                                 list="pbac-action-list"
                                 type="text"
-                                class="input input-sm num w-full"
+                                class="input input-sm h-9 text-[13.5px] num w-full"
                                 placeholder="machines:write" />
                             <datalist id="pbac-action-list">
                                 <option v-for="p in permissions" :key="p.code" :value="p.code" />
@@ -682,17 +683,17 @@ onMounted(() => {
                         </div>
 
                         <div>
-                            <label class="field-label">Resource</label>
+                            <label class="field-label text-[12.5px]">Resource</label>
                             <input
                                 v-model="simResource"
                                 type="text"
-                                class="input input-sm num w-full"
+                                class="input input-sm h-9 text-[13.5px] num w-full"
                                 placeholder="machines" />
                         </div>
 
                         <div>
-                            <label class="field-label">Scope</label>
-                            <select v-model="simScope" class="select select-sm w-full">
+                            <label class="field-label text-[12.5px]">Scope</label>
+                            <select v-model="simScope" class="select select-sm h-9 text-[13.5px] w-full">
                                 <option value="admin">admin</option>
                                 <option value="portal">portal</option>
                                 <option value="">不限</option>
@@ -700,36 +701,36 @@ onMounted(() => {
                         </div>
 
                         <div>
-                            <label class="field-label">Region（可选）</label>
+                            <label class="field-label text-[12.5px]">Region（可选）</label>
                             <input
                                 v-model="simRegion"
                                 type="text"
-                                class="input input-sm num w-full uppercase"
+                                class="input input-sm h-9 text-[13.5px] num w-full uppercase"
                                 placeholder="HK" />
                         </div>
 
                         <div>
-                            <label class="field-label">Resource ID（可选）</label>
+                            <label class="field-label text-[12.5px]">Resource ID（可选）</label>
                             <input
                                 v-model="simResourceId"
                                 type="text"
-                                class="input input-sm num w-full"
+                                class="input input-sm h-9 text-[13.5px] num w-full"
                                 placeholder="hk-01" />
                         </div>
 
                         <div>
-                            <label class="field-label">Client IP（可选）</label>
+                            <label class="field-label text-[12.5px]">Client IP（可选）</label>
                             <input
                                 v-model="simClientIp"
                                 type="text"
-                                class="input input-sm num w-full"
+                                class="input input-sm h-9 text-[13.5px] num w-full"
                                 placeholder="10.0.0.1" />
                         </div>
 
                         <div class="flex items-end">
                             <button
                                 type="submit"
-                                class="btn btn-primary btn-sm h-8 min-h-8 w-full text-[12px]"
+                                class="btn btn-primary btn-sm h-9 min-h-9 w-full text-[13.5px]"
                                 :disabled="simRunning">
                                 <span v-if="simRunning" class="loading loading-spinner loading-xs" />
                                 执行评估
@@ -739,7 +740,7 @@ onMounted(() => {
 
                     <div
                         v-if="simResult"
-                        class="mt-3 flex flex-wrap items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-[12px]"
+                        class="mt-3 flex flex-wrap items-center gap-2.5 rounded-lg px-3.5 py-2.5 text-[13px]"
                         :class="simResult.allowed ? 'bg-success/10 text-success' : 'bg-error/10 text-error'">
                         <span class="dot" :class="simResult.allowed ? 'dot-live' : 'dot-error'" />
                         <span class="font-semibold">{{ simResult.allowed ? 'ALLOW（允许）' : 'DENY（拒绝）' }}</span>
@@ -751,77 +752,37 @@ onMounted(() => {
                 <section class="panel overflow-hidden">
                     <div class="flex items-center justify-between border-b border-base-300/60 px-4 py-3">
                         <div>
-                            <h2 class="text-[14px] font-semibold">原子权限目录</h2>
+                            <h2 class="text-[15.5px] font-semibold">原子权限目录</h2>
                         </div>
                         <button
                             v-if="canWriteGroups"
                             type="button"
-                            class="btn btn-primary btn-sm h-8 min-h-8 px-3 text-[12px]"
+                            class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13.5px]"
                             @click="permModalOpen = true">
                             + 新增权限
                         </button>
                     </div>
 
                     <div class="overflow-x-auto">
-                        <table class="w-full text-[13px]">
+                        <table class="w-full text-[14px]">
                             <thead>
                                 <tr>
-                                    <th class="th">
-                                        <button
-                                            type="button"
-                                            class="flex items-center gap-1 transition-colors hover:text-base-content"
-                                            @click="permToggleSort('code')">
-                                            标识
-                                            <span
-                                                class="text-[9px]"
-                                                :class="permSortDir('code') ? 'text-primary' : 'text-base-content/30'">
-                                                {{ permSortDir('code') === 'desc' ? '▼' : '▲' }}
-                                            </span>
-                                        </button>
-                                    </th>
-                                    <th class="th">
-                                        <button
-                                            type="button"
-                                            class="flex items-center gap-1 transition-colors hover:text-base-content"
-                                            @click="permToggleSort('name')">
-                                            名称
-                                            <span
-                                                class="text-[9px]"
-                                                :class="permSortDir('name') ? 'text-primary' : 'text-base-content/30'">
-                                                {{ permSortDir('name') === 'desc' ? '▼' : '▲' }}
-                                            </span>
-                                        </button>
-                                    </th>
-                                    <th class="th">
-                                        <button
-                                            type="button"
-                                            class="flex items-center gap-1 transition-colors hover:text-base-content"
-                                            @click="permToggleSort('resource')">
-                                            资源 / 操作
-                                            <span
-                                                class="text-[9px]"
-                                                :class="
-                                                    permSortDir('resource') ? 'text-primary' : 'text-base-content/30'
-                                                ">
-                                                {{ permSortDir('resource') === 'desc' ? '▼' : '▲' }}
-                                            </span>
-                                        </button>
-                                    </th>
-                                    <th class="th">
-                                        <button
-                                            type="button"
-                                            class="flex items-center gap-1 transition-colors hover:text-base-content"
-                                            @click="permToggleSort('category')">
-                                            分类
-                                            <span
-                                                class="text-[9px]"
-                                                :class="
-                                                    permSortDir('category') ? 'text-primary' : 'text-base-content/30'
-                                                ">
-                                                {{ permSortDir('category') === 'desc' ? '▼' : '▲' }}
-                                            </span>
-                                        </button>
-                                    </th>
+                                    <SortableTh
+                                        label="标识"
+                                        :dir="permSortDir('code')"
+                                        @toggle="permToggleSort('code')" />
+                                    <SortableTh
+                                        label="名称"
+                                        :dir="permSortDir('name')"
+                                        @toggle="permToggleSort('name')" />
+                                    <SortableTh
+                                        label="资源 / 操作"
+                                        :dir="permSortDir('resource')"
+                                        @toggle="permToggleSort('resource')" />
+                                    <SortableTh
+                                        label="分类"
+                                        :dir="permSortDir('category')"
+                                        @toggle="permToggleSort('category')" />
                                     <th class="th">说明</th>
                                     <th class="th text-right">操作</th>
                                 </tr>
@@ -832,20 +793,20 @@ onMounted(() => {
                                     :key="p.id"
                                     class="border-b border-base-300/40 last:border-0 hover:bg-base-content/[0.03]">
                                     <td class="td">
-                                        <code class="chip">{{ p.code }}</code>
+                                        <code class="chip text-[12.5px]">{{ p.code }}</code>
                                     </td>
                                     <td class="td font-medium">{{ p.name }}</td>
                                     <td class="td num text-base-content/70">{{ p.resource }} / {{ p.action }}</td>
                                     <td class="td">
-                                        <span class="num text-[12px] text-base-content/65">{{ p.category }}</span>
+                                        <span class="num text-[13px] text-base-content/65">{{ p.category }}</span>
                                     </td>
                                     <td class="td text-base-content/65">{{ p.description || '-' }}</td>
                                     <td class="td text-right">
-                                        <span v-if="p.is_system" class="sub">内置</span>
+                                        <span v-if="p.is_system" class="text-[13px] text-base-content/60">内置</span>
                                         <button
                                             v-else-if="canWriteGroups"
                                             type="button"
-                                            class="act text-error hover:bg-error/10 hover:text-error"
+                                            class="act px-2.5 py-1.5 text-[13px] text-error hover:bg-error/10 hover:text-error"
                                             @click="handleDeletePermission(p)">
                                             删除
                                         </button>

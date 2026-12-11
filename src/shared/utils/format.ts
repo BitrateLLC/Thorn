@@ -61,7 +61,18 @@ export function formatTimeAgo(unixSecs: number | null): string {
     return `${Math.floor(diff / 86400)}d 前`
 }
 
-export function formatTimestamp(unixSecs: number): string {
+/** 今天 / 昨天 / 12月10日；跨年时带年份 */
+export function formatDay(unixSecs: number): string {
+    const d = new Date(unixSecs * 1000)
+    const now = new Date()
+    if (d.toDateString() === now.toDateString()) return '今天'
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+    if (d.toDateString() === yesterday.toDateString()) return '昨天'
+    const day = `${d.getMonth() + 1}月${d.getDate()}日`
+    return d.getFullYear() === now.getFullYear() ? day : `${d.getFullYear()}年${day}`
+}
+
+export function formatClock(unixSecs: number): string {
     return new Date(unixSecs * 1000).toLocaleTimeString('zh-CN', { hour12: false })
 }
 

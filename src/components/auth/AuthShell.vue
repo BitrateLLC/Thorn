@@ -19,7 +19,7 @@ const isDark = computed(() => theme.value === 'thorn')
 const BRAND = {
     admin: {
         eyebrow: '管理控制台',
-        headline: '节点、订阅与权限，\n集中在一处管理。',
+        headline: ['节点、订阅与权限，', '集中在一处管理。'],
         points: [
             { title: '节点下发与回执', desc: '配置推送到 Rose Agent，失败原因实时回传' },
             { title: '订阅与订单', desc: '套餐、线路与客户端模板统一维护' },
@@ -28,7 +28,7 @@ const BRAND = {
     },
     portal: {
         eyebrow: '用户门户',
-        headline: '你的订阅、流量\n与到期时间。',
+        headline: ['你的订阅、流量', '与到期时间。'],
         points: [
             { title: '一键订阅', desc: '复制订阅链接即可导入常用客户端' },
             { title: '用量透明', desc: '上传、下载与剩余流量随时可查' },
@@ -37,7 +37,7 @@ const BRAND = {
     },
     setup: {
         eyebrow: '首次启动',
-        headline: '欢迎使用 Thorn，\n先创建管理员。',
+        headline: ['欢迎使用 Thorn，', '先创建管理员。'],
         points: [
             { title: '只需一次', desc: '创建完成后此页面自动关闭' },
             { title: '完整权限', desc: '账户属于内置管理员组，可管理全部资源' },
@@ -52,9 +52,11 @@ const brand = computed(() => BRAND[props.variant])
 <template>
     <div class="auth-root grid min-h-screen bg-base-200 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
         <!-- 品牌区（宽屏） -->
-        <aside class="auth-brand relative hidden overflow-hidden border-r border-base-300 lg:flex lg:flex-col">
+        <aside
+            class="auth-brand brand-tint-bg relative hidden overflow-hidden border-r border-base-300 lg:flex lg:flex-col">
             <div class="auth-grid pointer-events-none absolute inset-0" aria-hidden="true" />
-            <div class="auth-glow pointer-events-none absolute" aria-hidden="true" />
+            <div class="auth-glow auth-glow-a pointer-events-none absolute" aria-hidden="true" />
+            <div class="auth-glow auth-glow-b pointer-events-none absolute" aria-hidden="true" />
             <svg viewBox="0 0 24 24" class="auth-watermark pointer-events-none absolute" aria-hidden="true">
                 <path d="M12 1.6 22.4 12 12 22.4 1.6 12Z" fill="none" stroke="currentColor" stroke-width="0.35" />
                 <path d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="none" stroke="currentColor" stroke-width="0.35" />
@@ -82,17 +84,18 @@ const brand = computed(() => BRAND[props.variant])
                 </RouterLink>
 
                 <div class="my-auto max-w-[420px] py-12">
-                    <p class="text-[11.5px] font-semibold tracking-[0.14em] text-[#df7c1e] uppercase">
+                    <p class="text-[12.5px] font-semibold tracking-[0.14em] text-primary uppercase">
                         {{ brand.eyebrow }}
                     </p>
-                    <h2
-                        class="mt-3 text-[30px] leading-[1.25] font-semibold tracking-tight whitespace-pre-line xl:text-[34px]">
-                        {{ brand.headline }}
+                    <h2 class="mt-3 text-[32px] leading-[1.25] font-semibold tracking-tight xl:text-[38px]">
+                        {{ brand.headline[0] }}
+                        <br />
+                        <span class="brand-gradient-text">{{ brand.headline[1] }}</span>
                     </h2>
                     <ul class="mt-9 flex flex-col gap-5">
                         <li v-for="p in brand.points" :key="p.title" class="flex gap-3">
                             <span
-                                class="mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-[#df7c1e]/15 text-[#df7c1e]">
+                                class="mt-[3px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full bg-primary/12 text-primary">
                                 <svg
                                     viewBox="0 0 24 24"
                                     class="h-3 w-3"
@@ -106,8 +109,8 @@ const brand = computed(() => BRAND[props.variant])
                                 </svg>
                             </span>
                             <div>
-                                <div class="text-[13.5px] font-medium">{{ p.title }}</div>
-                                <div class="mt-0.5 text-[12.5px] leading-relaxed text-base-content/55">
+                                <div class="text-[15px] font-medium">{{ p.title }}</div>
+                                <div class="mt-0.5 text-[13.5px] leading-relaxed text-base-content/60">
                                     {{ p.desc }}
                                 </div>
                             </div>
@@ -115,7 +118,7 @@ const brand = computed(() => BRAND[props.variant])
                     </ul>
                 </div>
 
-                <p class="text-[11.5px] text-base-content/40">Thorn · Rose 代理控制面板</p>
+                <p class="text-[12.5px] text-base-content/45">Thorn · Rose 代理控制面板</p>
             </div>
         </aside>
 
@@ -164,16 +167,16 @@ const brand = computed(() => BRAND[props.variant])
             </div>
 
             <div class="flex flex-1 items-center justify-center px-5 py-10 sm:px-8">
-                <div class="rise w-full max-w-[380px]">
-                    <h1 class="text-[22px] font-semibold tracking-tight">{{ title }}</h1>
-                    <p v-if="subtitle" class="mt-1.5 text-[13px] leading-relaxed text-base-content/55">
+                <div class="rise w-full max-w-[400px]">
+                    <h1 class="text-[26px] font-semibold tracking-tight">{{ title }}</h1>
+                    <p v-if="subtitle" class="mt-2 text-[14px] leading-relaxed text-base-content/60">
                         {{ subtitle }}
                     </p>
                     <slot />
                 </div>
             </div>
 
-            <div v-if="$slots.footer" class="px-5 pb-6 text-center text-[12px] text-base-content/55 sm:px-8">
+            <div v-if="$slots.footer" class="px-5 pb-6 text-center text-[13px] text-base-content/60 sm:px-8">
                 <slot name="footer" />
             </div>
         </main>
@@ -181,26 +184,34 @@ const brand = computed(() => BRAND[props.variant])
 </template>
 
 <style scoped>
-.auth-brand {
-    background-color: var(--color-base-100);
-}
-
 /* 细网格底纹，向右下渐隐 */
 .auth-grid {
     background-image:
-        linear-gradient(color-mix(in oklab, var(--color-base-content) 6%, transparent) 1px, transparent 1px),
-        linear-gradient(90deg, color-mix(in oklab, var(--color-base-content) 6%, transparent) 1px, transparent 1px);
-    background-size: 36px 36px;
-    mask-image: radial-gradient(120% 90% at 0% 0%, #000 30%, transparent 75%);
+        linear-gradient(color-mix(in oklab, var(--color-base-content) 9%, transparent) 1px, transparent 1px),
+        linear-gradient(90deg, color-mix(in oklab, var(--color-base-content) 9%, transparent) 1px, transparent 1px);
+    background-size: 56px 56px;
+    mask-image: radial-gradient(ellipse 90% 70% at 30% 40%, #000 30%, transparent 78%);
 }
 
 .auth-glow {
-    left: -18%;
-    top: -22%;
-    width: 70%;
     aspect-ratio: 1;
     border-radius: 9999px;
-    background: radial-gradient(closest-side, rgb(223 124 30 / 0.16), transparent);
+    filter: blur(64px);
+}
+
+/* 与首页 Hero 相同的蓝 / 紫光晕 */
+.auth-glow-a {
+    left: -16%;
+    top: -18%;
+    width: 72%;
+    background: color-mix(in oklab, var(--color-primary) 30%, transparent);
+}
+
+.auth-glow-b {
+    right: -22%;
+    bottom: -20%;
+    width: 70%;
+    background: color-mix(in oklab, #a855f7 22%, transparent);
 }
 
 .auth-watermark {

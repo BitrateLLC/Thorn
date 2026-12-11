@@ -25,7 +25,7 @@ const props = withDefaults(
     defineProps<{
         options: SelectOption[]
         placeholder?: string
-        size?: 'xs' | 'sm'
+        size?: 'xs' | 'sm' | 'md'
         disabled?: boolean
         class?: string
     }>(),
@@ -39,8 +39,13 @@ const props = withDefaults(
 
 const model = defineModel<string | number | undefined>()
 
-const triggerClass = computed(() =>
-    props.size === 'xs' ? 'h-6 min-h-6 px-2 text-[11px]' : 'h-8 min-h-8 px-2.5 text-[12px]',
+const triggerClass = computed(
+    () =>
+        ({
+            xs: 'h-6 min-h-6 px-2 text-[11px]',
+            sm: 'h-8 min-h-8 px-2.5 text-[12px]',
+            md: 'h-9 min-h-9 px-3 text-[13.5px]',
+        })[props.size],
 )
 </script>
 
@@ -66,7 +71,8 @@ const triggerClass = computed(() =>
             <SelectContent
                 position="popper"
                 :side-offset="4"
-                class="z-50 max-h-64 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-lg border border-base-300 bg-base-100 p-1 text-[12.5px] shadow-lg">
+                class="z-50 max-h-64 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-lg border border-base-300 bg-base-100 p-1 shadow-lg"
+                :class="size === 'md' ? 'text-[13.5px]' : 'text-[12.5px]'">
                 <SelectViewport>
                     <SelectItem
                         v-for="opt in options"

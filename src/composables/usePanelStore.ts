@@ -45,6 +45,8 @@ const { pushToast } = useToast()
 const overview = ref<OverviewResponse | null>(null)
 const machines = ref<MachineView[]>([])
 const nodes = ref<NodeView[]>([])
+/** 后端单次最多返回 200 条，取满以便按类型筛选时有足够的历史 */
+const LOG_LIMIT = 200
 const logs = ref<SyncLogView[]>([])
 
 function trackTraffic(list: MachineView[]) {
@@ -175,7 +177,7 @@ async function refreshAll(silent = false) {
             canMachines || canLogs ? systemApi.getOverview() : Promise.resolve(null),
             canMachines ? machineApi.list() : Promise.resolve([] as MachineView[]),
             canNodes ? nodeApi.list(mid) : Promise.resolve([] as NodeView[]),
-            canLogs ? systemApi.listLogs(mid, 60) : Promise.resolve([] as SyncLogView[]),
+            canLogs ? systemApi.listLogs(mid, LOG_LIMIT) : Promise.resolve([] as SyncLogView[]),
         ])
 
         // Discard stale out-of-order response if user switched machines or triggered a newer refresh.

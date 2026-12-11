@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import {
     getCoreRowModel,
     getPaginationRowModel,
@@ -41,6 +41,8 @@ export function useDataTable<T>(options: {
         onPaginationChange: (updater) => {
             pagination.value = typeof updater === 'function' ? updater(pagination.value) : updater
         },
+        // 列表每隔几秒会刷新一次数据，默认行为会因此跳回第一页
+        autoResetPageIndex: false,
         getCoreRowModel: getCoreRowModel(),
         getSortedRowModel: getSortedRowModel(),
         getPaginationRowModel: getPaginationRowModel(),
@@ -52,8 +54,14 @@ export function useDataTable<T>(options: {
     const total = computed(() => table.getPrePaginationRowModel().rows.length)
     const pageIndex = computed(() => pagination.value.pageIndex)
 
+    // 数据变少后当前页可能已不存在，退回最后一页
+    watch(pageCount, (count) => {
+        if (pagination.value.pageIndex >= count) table.setPageIndex(count - 1)
+    })
+
     function toggleSort(id: string) {
         table.getColumn(id)?.toggleSorting()
+        table.setPageIndex(0)
     }
 
     function sortDir(id: string): 'asc' | 'desc' | false {

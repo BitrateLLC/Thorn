@@ -1536,8 +1536,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             enabled: true,
             config: json!({
                 "reality": {
-                    "private_key": "SERVERPRIVATEKEYSERVERPRIVATEKEYSERVERPRIV0",
-                    "public_key": "ClientPublicKeyBase64Url",
+                    "private_key": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqwXf7pR25LCo",
                     "dest": "www.microsoft.com:443",
                     "server_names": ["www.microsoft.com"],
                     "short_ids": ["0123456789abcdef"]
@@ -1701,7 +1700,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
     .unwrap();
     assert!(mihomo_body.contains("dialer-proxy: \"[中转] 香港中转日本 #1\""));
     assert!(mihomo_body.contains("tfo: true"));
-    assert!(mihomo_body.contains("public-key: \"ClientPublicKeyBase64Url\""));
+    assert!(mihomo_body.contains("public-key: \"KVPpfcoSKfl8YAvsLBf-6qs1zkvt9msdQvFqRJ3FwF8\""));
     assert!(mihomo_body.contains(&format!("AAAAAAAAAAAAAAAAAAAAAA==:{}", sub.ss2022_key_16)));
 
     // 5b. sing-box JSON (`detour` + custom `tcp_fast_open: true`)
@@ -1722,7 +1721,17 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             .unwrap(),
     )
     .expect("sing-box output must be valid JSON");
+    // sing-box 1.13 removed the `block` outbound and 1.14 the `address` DNS servers; either one
+    // makes the client refuse the whole profile.
+    let dns_servers = sb_json["dns"]["servers"].as_array().unwrap();
+    assert!(
+        dns_servers
+            .iter()
+            .all(|s| s["type"] == "https" && s.get("address").is_none())
+    );
+    assert_eq!(sb_json["route"]["default_domain_resolver"], "dns-local");
     let outbounds = sb_json["outbounds"].as_array().unwrap();
+    assert!(outbounds.iter().all(|o| o["type"] != "block"));
     let chained_ob = outbounds
         .iter()
         .find(|o| o["tag"] == "香港中转日本")
@@ -1789,7 +1798,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
     .unwrap();
     assert!(sr_body.contains("chain="));
     assert!(sr_body.contains("vless://"));
-    assert!(sr_body.contains("pbk=ClientPublicKeyBase64Url"));
+    assert!(sr_body.contains("pbk=KVPpfcoSKfl8YAvsLBf-6qs1zkvt9msdQvFqRJ3FwF8"));
 
     // 5d-provider. Provider (pure-nodes) mode for Mihomo, sing-box, and Surge
     let mihomo_prov = app
@@ -1987,6 +1996,39 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
 
     // 5h. Deleting an endpoint cascades out of sub_plans.endpoint_ids_json so editing the plan never 404s;
     //     also verify empty-endpoint Mihomo & Surge rendering produces valid config (no duplicate DIRECT / empty url-test)
+    // A saved template in the removed syntax overrides the default, so the preview points it out.
+    let current =
+        sub_features::preview_for_user(&state, buyer_id, Some("singbox"), None, false).unwrap();
+    assert!(current.issues.is_empty(), "{:?}", current.issues);
+    state
+        .subscriptions
+        .upsert_template(
+            "singbox",
+            "old",
+            r#"{ "dns": { "servers": [{ "address": "https://1.1.1.1/dns-query" }] } }"#,
+        )
+        .unwrap();
+    let outdated =
+        sub_features::preview_for_user(&state, buyer_id, Some("singbox"), None, false).unwrap();
+    assert_eq!(outdated.issues.len(), 1);
+    sub_features::reset_template(&state, "singbox").unwrap();
+
+    // A core older than 1.12 does not know the new DNS syntax and still gets the old one.
+    let legacy = sub_features::render_for_token(
+        &state,
+        &sub.sub_token,
+        None,
+        None,
+        Some("SFI/1.11.4 (Build 1; sing-box 1.11.4; language zh_CN)"),
+        "",
+        false,
+    )
+    .unwrap();
+    let legacy_json: Value = serde_json::from_str(&legacy.body).expect("legacy sing-box JSON");
+    assert!(legacy_json["dns"]["servers"][0]["address"].is_string());
+    assert_eq!(legacy.node_count, 2);
+    assert!(legacy.issues.is_empty());
+
     sub_features::delete_endpoint(&state, ep_direct.id)
         .await
         .unwrap();
@@ -2001,6 +2043,13 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         empty_mihomo.body.matches("- DIRECT").count(),
         2,
         "one DIRECT in select group and one DIRECT fallback in url-test group, never duplicate in select"
+    );
+    assert_eq!(empty_mihomo.node_count, 0);
+    assert_eq!(
+        empty_mihomo.issues.len(),
+        1,
+        "an empty result must say why: {:?}",
+        empty_mihomo.issues
     );
     let empty_mihomo_prov =
         sub_features::preview_for_user(&state, buyer_id, Some("mihomo"), Some("provider"), false)

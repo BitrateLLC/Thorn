@@ -31,6 +31,7 @@ chrono = { version = "0.4", features = ["serde"] }                              
 # ---- 数据库与安全工具 ----
 libloading = "0.8"                                                                   # 动态加载系统原生 SQLite 3 共享库（零 C 编译依赖）
 sha2 = "0.10"                                                                        # SQL 迁移脚本 SHA-256 校验和
+x25519-dalek = { version = "2", features = ["static_secrets"] }                       # 由 Reality 私钥推导订阅所需公钥
 rand = "0.9"                                                                         # 生成安全随机 Machine Token
 
 # ---- 结构化日志与观测 ----

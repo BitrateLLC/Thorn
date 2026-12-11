@@ -8,6 +8,7 @@
 use crate::modules::subscriptions::projection::{
     is_single_user_only, should_use_vless_vision, ss2022_key_for_method,
 };
+use crate::shared::rose_schema::derive_reality_public_key;
 use crate::shared::security::{base64_encode, url_encode};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
@@ -89,6 +90,7 @@ impl ClientTarget {
                 || lower.contains("singbox")
                 || lower.contains("sfa")
                 || lower.contains("sfi")
+                || lower.contains("sfm")
             {
                 return Self::SingBox;
             }
@@ -160,11 +162,8 @@ rules:
   },
   "dns": {
     "servers": [
-      { "tag": "dns-remote", "address": "https://1.1.1.1/dns-query", "detour": "🚀 节点选择" },
-      { "tag": "dns-local", "address": "https://223.5.5.5/dns-query", "detour": "direct" }
-    ],
-    "rules": [
-      { "outbound": "any", "server": "dns-local" }
+      { "type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "🚀 节点选择" },
+      { "type": "https", "tag": "dns-local", "server": "223.5.5.5" }
     ],
     "final": "dns-remote"
   },
@@ -190,14 +189,14 @@ rules:
       "url": "http://www.gstatic.com/generate_204",
       "interval": "5m"
     }{{OUTBOUNDS_COMMA}},
-    { "type": "direct", "tag": "direct" },
-    { "type": "block", "tag": "block" }
+    { "type": "direct", "tag": "direct" }
   ],
   "route": {
     "rules": [
       { "ip_is_private": true, "outbound": "direct" }
     ],
     "final": "🚀 节点选择",
+    "default_domain_resolver": "dns-local",
     "auto_detect_interface": true
   }
 }
@@ -231,6 +230,72 @@ FINAL,🚀 节点选择,dns-failed
         )),
         _ => None,
     }
+}
+
+/// Same routing as the default sing-box template in the DNS syntax used before 1.12.
+/// sing-box 1.14 refuses that syntax, while releases before 1.12 do not know the new one.
+pub const LEGACY_SINGBOX_TEMPLATE: &str = r#"{
+  "log": {
+    "level": "info",
+    "timestamp": true
+  },
+  "dns": {
+    "servers": [
+      { "tag": "dns-remote", "address": "https://1.1.1.1/dns-query", "detour": "🚀 节点选择" },
+      { "tag": "dns-local", "address": "https://223.5.5.5/dns-query", "detour": "direct" }
+    ],
+    "rules": [
+      { "outbound": "any", "server": "dns-local" }
+    ],
+    "final": "dns-remote"
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 7890
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "selector",
+      "tag": "🚀 节点选择",
+      "outbounds": ["♻️ 自动选择", "direct"{{PROXY_TAGS_COMMA}}],
+      "default": "♻️ 自动选择"
+    },
+    {
+      "type": "urltest",
+      "tag": "♻️ 自动选择",
+      "outbounds": [{{PROXY_TAGS}}],
+      "url": "http://www.gstatic.com/generate_204",
+      "interval": "5m"
+    }{{OUTBOUNDS_COMMA}},
+    { "type": "direct", "tag": "direct" }
+  ],
+  "route": {
+    "rules": [
+      { "ip_is_private": true, "outbound": "direct" }
+    ],
+    "final": "🚀 节点选择",
+    "auto_detect_interface": true
+  }
+}
+"#;
+
+/// Whether the User-Agent names a sing-box core older than 1.12, e.g. `SFI (sing-box 1.11.4; ...)`.
+pub fn is_legacy_singbox(user_agent: Option<&str>) -> bool {
+    let Some(ua) = user_agent.map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let Some((_, rest)) = ua.split_once("sing-box") else {
+        return false;
+    };
+    let mut parts = rest
+        .trim_start_matches([' ', '/', 'v'])
+        .split(|c: char| !c.is_ascii_digit())
+        .map(str::parse::<u32>);
+    matches!((parts.next(), parts.next()), (Some(Ok(major)), Some(Ok(minor))) if (major, minor) < (1, 12))
 }
 
 /// Resolved hop data ready to compile into any proxy client format.
@@ -288,115 +353,130 @@ pub fn resolve_machine_host(machine: &MachineEntity) -> Option<String> {
     })
 }
 
-pub fn resolve_endpoints(
-    endpoints: &[SubEndpointEntity],
+/// Resolves one published line, or explains (for the administrator) why clients will not get it.
+pub fn resolve_endpoint(
+    ep: &SubEndpointEntity,
     nodes_by_id: &HashMap<i64, NodeEntity>,
     machines_by_id: &HashMap<String, MachineEntity>,
-) -> Vec<ResolvedEndpoint> {
-    let mut resolved = Vec::new();
-    for ep in endpoints {
-        if !ep.enabled {
-            continue;
+) -> Result<ResolvedEndpoint, String> {
+    if !ep.enabled {
+        return Err("线路已停用".into());
+    }
+    let mut hop_ids: Vec<i64> = serde_json::from_str(&ep.chain_node_ids_json).unwrap_or_default();
+    if hop_ids.is_empty() {
+        hop_ids.extend(ep.node_id);
+    }
+    if hop_ids.is_empty() {
+        return Err("线路没有关联节点".into());
+    }
+    let mut hops = Vec::with_capacity(hop_ids.len());
+    for (idx, nid) in hop_ids.iter().enumerate() {
+        let node = nodes_by_id
+            .get(nid)
+            .ok_or_else(|| format!("节点 #{nid} 已被删除"))?;
+        if !node.enabled {
+            return Err(format!("节点「{}」已禁用", node.name));
         }
-        let hop_ids: Vec<i64> = {
-            let parsed: Vec<i64> =
-                serde_json::from_str(&ep.chain_node_ids_json).unwrap_or_default();
-            if !parsed.is_empty() {
-                parsed
-            } else {
-                ep.node_id.into_iter().collect()
-            }
-        };
-        if hop_ids.is_empty() {
-            continue;
-        }
-        let mut hops = Vec::with_capacity(hop_ids.len());
-        let mut valid = true;
-        for (idx, nid) in hop_ids.iter().enumerate() {
-            let Some(node) = nodes_by_id.get(nid) else {
-                valid = false;
-                break;
-            };
-            if !node.enabled {
-                valid = false;
-                break;
-            }
-            let Some(machine) = machines_by_id.get(&node.machine_id) else {
-                valid = false;
-                break;
-            };
-            let is_entry = idx == 0;
-            let is_exit = idx + 1 == hop_ids.len();
-            let config: Value = serde_json::from_str(&node.config_json)
-                .unwrap_or_else(|_| Value::Object(Default::default()));
-            // The agent never carries subscription users on this node, so a link would not work.
-            if is_single_user_only(&node.protocol, &config) {
-                valid = false;
-                break;
-            }
-
-            // Host/port override applies to entry hop (for single-hop direct, entry == exit).
-            let server = if is_entry {
-                ep.host_override
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .or_else(|| resolve_machine_host(machine))
-            } else {
-                resolve_machine_host(machine)
-            };
-            let Some(server) = server else {
-                valid = false;
-                break;
-            };
-            let port = if is_entry {
-                ep.port_override.unwrap_or(node.port)
-            } else {
-                node.port
-            };
-            let default_sni = extract_default_sni(&config);
-            let sni = if is_exit {
-                ep.sni_override
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-                    .or(default_sni)
-            } else {
-                default_sni
-            };
-            let fingerprint = if is_exit {
-                ep.fingerprint
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(ToOwned::to_owned)
-            } else {
-                None
-            };
-            hops.push(ResolvedHop {
-                node: node.clone(),
-                config,
-                server,
-                port,
-                sni,
-                fingerprint,
-                skip_cert_verify: ep.skip_cert_verify,
-            });
-        }
-        if !valid || hops.is_empty() {
-            continue;
-        }
-        let overrides: Value = serde_json::from_str(&ep.client_overrides_json)
+        let machine = machines_by_id
+            .get(&node.machine_id)
+            .ok_or_else(|| format!("节点「{}」所属机器不存在", node.name))?;
+        let is_entry = idx == 0;
+        let is_exit = idx + 1 == hop_ids.len();
+        let mut config: Value = serde_json::from_str(&node.config_json)
             .unwrap_or_else(|_| Value::Object(Default::default()));
-        resolved.push(ResolvedEndpoint {
-            endpoint: ep.clone(),
-            hops,
-            overrides,
+        // The agent never carries subscription users on this node, so a link would not work.
+        if is_single_user_only(&node.protocol, &config) {
+            return Err(format!("节点「{}」的加密方式不支持多用户", node.name));
+        }
+        // The stored public key is optional and hand-editable, but clients drop the whole
+        // profile over a missing or malformed one. The private key is the source of truth.
+        if let Some(reality) = config.get_mut("reality").and_then(Value::as_object_mut)
+            && let Some(public_key) = reality
+                .get("private_key")
+                .and_then(Value::as_str)
+                .and_then(derive_reality_public_key)
+        {
+            reality.insert("public_key".into(), Value::String(public_key));
+        }
+
+        // Host/port override applies to entry hop (for single-hop direct, entry == exit).
+        let host_override = ep
+            .host_override
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| is_entry && !s.is_empty())
+            .map(ToOwned::to_owned);
+        let server = host_override
+            .or_else(|| resolve_machine_host(machine))
+            .ok_or_else(|| {
+                format!(
+                    "机器「{}」没有可用地址：Agent 从未上线，也没有填写客户端连接域名 / 公网 IP",
+                    machine.name
+                )
+            })?;
+        let port = if is_entry {
+            ep.port_override.unwrap_or(node.port)
+        } else {
+            node.port
+        };
+        let default_sni = extract_default_sni(&config);
+        let sni = if is_exit {
+            ep.sni_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .or(default_sni)
+        } else {
+            default_sni
+        };
+        let fingerprint = if is_exit {
+            ep.fingerprint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        } else {
+            None
+        };
+        hops.push(ResolvedHop {
+            node: node.clone(),
+            config,
+            server,
+            port,
+            sni,
+            fingerprint,
+            skip_cert_verify: ep.skip_cert_verify,
         });
     }
-    resolved
+    let overrides: Value = serde_json::from_str(&ep.client_overrides_json)
+        .unwrap_or_else(|_| Value::Object(Default::default()));
+    Ok(ResolvedEndpoint {
+        endpoint: ep.clone(),
+        hops,
+        overrides,
+    })
+}
+
+/// First hop protocol that cannot be written for a Mihomo or sing-box profile.
+pub fn unsupported_protocol<'a>(
+    target: ClientTarget,
+    legacy_singbox: bool,
+    sub: &UserSubscriptionEntity,
+    ep: &'a ResolvedEndpoint,
+) -> Option<&'a str> {
+    ep.hops
+        .iter()
+        .find(|hop| match target {
+            ClientTarget::Mihomo => build_mihomo_hop("", hop, sub, None).is_none(),
+            // AnyTLS arrived in sing-box 1.12; an unknown outbound type voids the whole profile.
+            ClientTarget::SingBox => {
+                (legacy_singbox && hop.node.protocol.eq_ignore_ascii_case("anytls"))
+                    || build_singbox_hop("", hop, sub, None).is_none()
+            }
+            _ => false,
+        })
+        .map(|hop| hop.node.protocol.as_str())
 }
 
 pub fn build_userinfo_header(sub: &UserSubscriptionEntity) -> String {
@@ -1172,7 +1252,7 @@ fn build_singbox_hop(
     Some(Value::Object(m))
 }
 
-fn build_singbox_tls(hop: &ResolvedHop, cfg: &Value, default_h3_alpn: bool) -> Value {
+fn build_singbox_tls(hop: &ResolvedHop, cfg: &Value, quic: bool) -> Value {
     let mut tls = Map::new();
     tls.insert("enabled".into(), json!(true));
     if let Some(sni) = &hop.sni {
@@ -1189,7 +1269,7 @@ fn build_singbox_tls(hop: &ResolvedHop, cfg: &Value, default_h3_alpn: bool) -> V
         if !alpn.is_empty() {
             tls.insert("alpn".into(), Value::Array(alpn.clone()));
         }
-    } else if default_h3_alpn {
+    } else if quic {
         tls.insert("alpn".into(), json!(["h3"]));
     }
 
@@ -1198,7 +1278,8 @@ fn build_singbox_tls(hop: &ResolvedHop, cfg: &Value, default_h3_alpn: bool) -> V
         .fingerprint
         .as_deref()
         .unwrap_or(if has_reality { "chrome" } else { "" });
-    if !fp.is_empty() {
+    // sing-box cannot use uTLS on QUIC outbounds.
+    if !quic && !fp.is_empty() {
         tls.insert("utls".into(), json!({ "enabled": true, "fingerprint": fp }));
     }
     if let Some(reality) = cfg.get("reality").and_then(Value::as_object) {
@@ -2109,5 +2190,29 @@ fn render_generic_uri(
         joined
     } else {
         base64_encode(joined.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_singbox_is_detected_from_user_agent() {
+        for ua in [
+            "SFI/1.11.4 (Build 1; sing-box 1.11.4; language zh_CN)",
+            "sing-box/1.8.0",
+        ] {
+            assert!(is_legacy_singbox(Some(ua)), "{ua}");
+        }
+        for ua in [
+            "SFA (sing-box 1.12.0; language zh_CN)",
+            "SFA (sing-box 1.14.9; language zh_CN)",
+            "SFA (sing-box unknown)",
+            "clash-verge/v1.0.0",
+        ] {
+            assert!(!is_legacy_singbox(Some(ua)), "{ua}");
+        }
+        assert!(!is_legacy_singbox(None));
     }
 }

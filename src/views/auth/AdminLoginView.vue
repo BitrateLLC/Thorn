@@ -48,13 +48,13 @@ async function handleSubmit() {
         <div
             v-if="error"
             role="alert"
-            class="mt-6 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2.5 text-[12.5px] text-error">
+            class="mt-6 flex items-start gap-2 rounded-xl bg-error/10 px-3.5 py-3 text-[13.5px] text-error">
             <span class="dot dot-error mt-1.5" />
             <span>{{ error }}</span>
         </div>
 
         <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
-            <FormField label="用户名" for="admin-username">
+            <FormField size="md" label="用户名" for="admin-username">
                 <input
                     id="admin-username"
                     v-model="username"
@@ -67,13 +67,13 @@ async function handleSubmit() {
                     autofocus />
             </FormField>
 
-            <FormField label="密码" for="admin-password">
+            <FormField size="md" label="密码" for="admin-password">
                 <PasswordInput id="admin-password" v-model="password" placeholder="请输入密码" />
             </FormField>
 
             <button
                 type="submit"
-                class="btn btn-primary mt-2 h-10 min-h-10 w-full text-[13.5px]"
+                class="btn btn-primary mt-2 h-11 min-h-11 w-full rounded-xl text-[15px]"
                 :disabled="submitting">
                 <span v-if="submitting" class="loading loading-spinner loading-xs" />
                 {{ submitting ? '正在验证…' : '登录' }}
