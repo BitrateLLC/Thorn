@@ -2059,7 +2059,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         sub_features::preview_for_user(&state, buyer_id, Some("surge"), None, false).unwrap();
     assert!(empty_surge.body.contains("url-test, DIRECT, url="));
 
-    // 5i. Snell node NEVER leaks node master PSK into client subscriptions
+    // 5i. Snell v4/v5 nodes never put the node PSK into client subscriptions
     let snell_node = node_features::create_node(
         &state,
         CreateNodeReq {
@@ -2131,6 +2131,83 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         sub_features::preview_for_user(&state, buyer_id, Some("mihomo"), None, false).unwrap();
     assert!(!snell_mihomo.body.contains("TOP_SECRET_NODE_MASTER_PSK"));
     assert!(snell_mihomo.body.contains("version: 4"));
+
+    // 5i-2. Snell v6 reaches Mihomo and sing-box with the node PSK plus the subscriber's own userkey
+    let snell_v6 = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "hk-good".into(),
+            name: "HK Snell v6".into(),
+            tag: Some("hk-snell-v6".into()),
+            protocol: "snell-v6".into(),
+            listen: "0.0.0.0".into(),
+            port: 6161,
+            enabled: true,
+            config: json!({ "psk": "SHARED_V6_NODE_PSK", "mode": "unshaped" }),
+            users: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    sub_features::update_endpoint(
+        &state,
+        ep_snell.id,
+        UpsertEndpointReq {
+            name: "香港 Snell".into(),
+            mode: "direct".into(),
+            node_id: Some(snell_v6.node.id as i64),
+            chain_node_ids: vec![],
+            host_override: None,
+            port_override: None,
+            sni_override: None,
+            fingerprint: None,
+            skip_cert_verify: false,
+            rate_multiplier: 1.0,
+            sort_order: 1,
+            enabled: true,
+            client_overrides: json!({}),
+            remark: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let preview = |target: &str| {
+        sub_features::preview_for_user(&state, buyer_id, Some(target), None, false).unwrap()
+    };
+    let singbox: Value = serde_json::from_str(&preview("singbox").body).unwrap();
+    let line = singbox["outbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["type"] == "snell")
+        .expect("sing-box gets the Snell v6 line");
+    assert_eq!(line["server_port"], 6161);
+    assert_eq!(line["version"], 6);
+    assert_eq!(line["psk"], "SHARED_V6_NODE_PSK");
+    assert_eq!(line["userkey"], json!(sub.proxy_password));
+    assert_eq!(line["mode"], "unshaped");
+    let mihomo = preview("mihomo");
+    assert_eq!(mihomo.node_count, 1);
+    let mihomo_body = mihomo.body.replace(['"', '\''], "");
+    assert!(mihomo_body.contains("version: 6"));
+    assert!(mihomo_body.contains("psk: SHARED_V6_NODE_PSK"));
+    assert!(mihomo_body.contains(&format!("userkey: {}", sub.proxy_password)));
+    // Surge cannot send a userkey, so handing it the PSK would gain nothing.
+    assert!(!preview("surge").body.contains("SHARED_V6_NODE_PSK"));
+    // A core that does not know Snell v6 would refuse the whole profile.
+    let old_core = sub_features::render_for_token(
+        &state,
+        &sub.sub_token,
+        None,
+        None,
+        Some("SFA (sing-box 1.13.2; language zh_CN)"),
+        "",
+        false,
+    )
+    .unwrap();
+    assert_eq!(old_core.node_count, 0);
+    assert_eq!(old_core.issues.len(), 1);
+    assert!(!old_core.body.contains("SHARED_V6_NODE_PSK"));
 
     // 5j. Deleting ANY hop in a 3-hop chain disables the chain endpoint instead of silently collapsing it
     let ep_three_hop = sub_features::create_endpoint(

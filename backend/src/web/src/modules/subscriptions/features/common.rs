@@ -537,7 +537,7 @@ pub(super) fn render_for_subscription(
                 continue;
             }
         };
-        if let Some(protocol) = unsupported_protocol(target, legacy_singbox, sub, &line) {
+        if let Some(protocol) = unsupported_protocol(target, user_agent, sub, &line) {
             issues.push(format!(
                 "线路「{}」未下发：该客户端不支持 {protocol} 协议",
                 ep.name

@@ -171,35 +171,10 @@
         box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
     }
 
-    /* 卡片内的小块：低对比填充，不再依赖玻璃提亮 */
-    .tile {
-        border-radius: 6px;
-        background-color: color-mix(in oklab, var(--color-base-content) 5%, transparent);
-    }
-
     /* 工具条、tab 容器等小面积控件 */
     .glass-soft {
         border: 1px solid var(--color-base-300);
         background-color: var(--color-base-100);
-    }
-
-    /* 卡片：与 panel 同一语言，供列表卡片使用 */
-    .glass-card {
-        --card-fg: var(--color-base-content);
-        --card-fg-soft: color-mix(in oklab, var(--color-base-content) 78%, transparent);
-        border: 1px solid var(--color-base-300);
-        border-radius: var(--radius-box);
-        background-color: var(--color-base-100);
-        box-shadow: 0 1px 2px rgb(0 0 0 / 0.05);
-        transition:
-            border-color 140ms ease,
-            box-shadow 140ms ease;
-    }
-
-    /* 浅色主题下卡片前景回退为深色 */
-    [data-theme='thorn-light'] .glass-card {
-        --card-fg: #182029;
-        --card-fg-soft: #47536b;
     }
 
     /* 微型标签：全大写、拉开字距，用来替代层层标题 */
@@ -362,6 +337,92 @@
         height: 2.75rem;
         font-size: 14.5px;
         border-radius: 8px;
+    }
+
+    /* 用户中心 */
+    .portal-card {
+        border: 1px solid color-mix(in oklab, var(--color-base-300) 85%, transparent);
+        border-radius: 1rem;
+        background-color: var(--color-base-100);
+        box-shadow: 0 1px 2px rgb(0 0 0 / 0.04);
+    }
+
+    .portal-card-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        border-bottom: 1px solid color-mix(in oklab, var(--color-base-300) 70%, transparent);
+        padding: 1.1rem 1.5rem;
+    }
+
+    .portal-card-title {
+        font-size: 17px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+    }
+
+    .portal-card-sub {
+        margin-top: 0.2rem;
+        font-size: 13px;
+        color: color-mix(in oklab, var(--color-base-content) 55%, transparent);
+    }
+
+    .portal-label {
+        font-size: 13.5px;
+        font-weight: 500;
+        color: color-mix(in oklab, var(--color-base-content) 75%, transparent);
+    }
+
+    .portal-btn-primary {
+        display: inline-flex;
+        height: 2.75rem;
+        align-items: center;
+        justify-content: center;
+        gap: 0.4rem;
+        border-radius: 0.75rem;
+        background-color: var(--color-primary);
+        padding-inline: 1.25rem;
+        font-size: 14.5px;
+        font-weight: 500;
+        color: var(--color-primary-content);
+        box-shadow: 0 10px 30px -14px rgb(59 130 246 / 0.8);
+        transition: opacity 150ms ease;
+    }
+
+    .portal-btn-primary:hover {
+        opacity: 0.9;
+    }
+
+    .portal-btn-primary:disabled {
+        opacity: 0.6;
+    }
+
+    .portal-btn-ghost,
+    .portal-btn-outline {
+        border-radius: 0.6rem;
+        padding: 0.4rem 0.8rem;
+        font-size: 14px;
+        font-weight: 500;
+        white-space: nowrap;
+        color: var(--color-primary);
+        transition: background-color 120ms ease;
+    }
+
+    .portal-btn-ghost:hover,
+    .portal-btn-outline:hover {
+        background-color: color-mix(in oklab, var(--color-primary) 9%, transparent);
+    }
+
+    .portal-btn-ghost:disabled {
+        opacity: 0.45;
+        pointer-events: none;
+    }
+
+    .portal-btn-outline {
+        border: 1px solid var(--color-base-300);
+        padding: 0.5rem 1.1rem;
     }
 
     .field-label {

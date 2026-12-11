@@ -10,8 +10,10 @@ withDefaults(
         autocomplete?: 'current-password' | 'new-password'
         placeholder?: string
         invalid?: boolean
+        /** 所在弹窗打开时聚焦这个输入框 */
+        autofocus?: boolean
     }>(),
-    { autocomplete: 'current-password', placeholder: undefined, invalid: false },
+    { autocomplete: 'current-password', placeholder: undefined, invalid: false, autofocus: false },
 )
 
 const visible = ref(false)
@@ -32,6 +34,7 @@ function syncCapsLock(e: KeyboardEvent) {
                 :autocomplete="autocomplete"
                 :placeholder="placeholder"
                 :aria-invalid="invalid || undefined"
+                :data-autofocus="autofocus || undefined"
                 class="input auth-input w-full pr-10"
                 :class="invalid && 'border-error/70'"
                 @keydown="syncCapsLock"

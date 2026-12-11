@@ -101,22 +101,18 @@ const throughput = computed(() => {
         <div class="flex flex-col bg-base-100 px-3.5 py-3">
             <div class="flex h-4 items-center gap-2">
                 <span class="micro">Traffic</span>
+                <span class="num ml-auto truncate text-[12px] text-base-content/60" title="累计流量">
+                    ↑ {{ formatBytes(overview?.total_up ?? 0) }} ↓ {{ formatBytes(overview?.total_down ?? 0) }}
+                </span>
             </div>
             <div class="mt-1.5 flex h-[26px] items-center gap-2 whitespace-nowrap">
-                <span class="readout text-[13px] font-semibold leading-none text-accent">
+                <span class="readout text-[15px] font-semibold leading-none text-accent">
                     <span class="mr-0.5 text-[11px] opacity-70">↑</span>
                     {{ formatRate(throughput.up) }}
                 </span>
-                <span class="readout text-[13px] font-semibold leading-none text-secondary">
+                <span class="readout text-[15px] font-semibold leading-none text-secondary">
                     <span class="mr-0.5 text-[11px] opacity-70">↓</span>
                     {{ formatRate(throughput.down) }}
-                </span>
-                <span class="mx-0.5 h-3.5 w-px shrink-0 bg-base-300" />
-                <span class="readout text-[13px] font-semibold leading-none text-accent">
-                    ↑{{ formatBytes(overview?.total_up ?? 0) }}
-                </span>
-                <span class="readout text-[13px] font-semibold leading-none text-secondary">
-                    ↓{{ formatBytes(overview?.total_down ?? 0) }}
                 </span>
             </div>
             <div class="mt-1.5 flex h-[3px] w-full overflow-hidden rounded-full bg-base-content/10">

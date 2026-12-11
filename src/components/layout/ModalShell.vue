@@ -20,6 +20,14 @@ const emit = defineEmits<{
     (e: 'close'): void
 }>()
 
+/** 弹窗里有 data-autofocus 的输入框时，打开后直接聚焦它，而不是右上角的关闭按钮 */
+function handleAutoFocus(e: Event) {
+    const field = (e.target as HTMLElement | null)?.querySelector<HTMLElement>('[data-autofocus]')
+    if (!field) return
+    e.preventDefault()
+    field.focus()
+}
+
 function handleOpenChange(next: boolean) {
     if (!next) emit('close')
 }
@@ -31,7 +39,8 @@ function handleOpenChange(next: boolean) {
             <DialogOverlay class="modal-overlay fixed inset-0 z-50 bg-black/50" />
             <DialogContent
                 class="modal-panel fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-11/12 -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-base-300 bg-base-100 shadow-xl outline-none"
-                :class="width">
+                :class="width"
+                @open-auto-focus="handleAutoFocus">
                 <header class="flex shrink-0 items-center justify-between gap-4 border-b border-base-300/70 px-4 py-3">
                     <div class="min-w-0">
                         <DialogTitle class="truncate text-[13.5px] font-semibold leading-tight tracking-tight">

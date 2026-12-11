@@ -372,24 +372,6 @@ export interface AuthSessionView {
     user: AuthUserView
 }
 
-export interface PortalServiceItem {
-    machine_id: string
-    name: string
-    region: string | null
-    online: boolean
-    running_nodes: number
-    protocols: string[]
-}
-
-export interface PortalSummaryView {
-    user: AuthUserView
-    machines_total: number
-    machines_online: number
-    nodes_running: number
-    active_regions: string[]
-    services: PortalServiceItem[]
-}
-
 export interface EvaluatePbacReq {
     user_id?: number
     group_id?: number

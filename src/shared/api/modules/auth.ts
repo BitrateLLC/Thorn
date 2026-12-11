@@ -1,5 +1,5 @@
 import { httpRequest } from '../../http/client'
-import type { AuthConfigView, AuthSessionView, AuthUserView, PortalSummaryView, SetupReq } from '../models'
+import type { AuthConfigView, AuthSessionView, AuthUserView, SetupReq } from '../models'
 
 export const authApi = {
     getConfig: () => httpRequest<AuthConfigView>('/api/v1/auth/config', { skipAuth: true }),
@@ -31,5 +31,4 @@ export const authApi = {
             method: 'PUT',
             body: JSON.stringify(body),
         }),
-    getPortalSummary: () => httpRequest<PortalSummaryView>('/api/v1/portal/summary'),
 }

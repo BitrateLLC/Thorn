@@ -2,8 +2,11 @@
 import { computed, ref, watch } from 'vue'
 import ModalShell from '../layout/ModalShell.vue'
 import SyncLogPanel from '../nodes/SyncLogPanel.vue'
+import Segmented from '../ui/Segmented.vue'
+import UsageBar from './UsageBar.vue'
 import type { MachineView, NodeView, SyncErrorReport, SyncLogView } from '../../shared/api/models'
 import { formatBytes, formatRate, formatTimeAgo, formatUptime } from '../../shared/utils/format'
+import { cpuUsage, diskUsage, memUsage, swapUsage } from '../../shared/utils/machineMetrics'
 
 const props = defineProps<{
     open: boolean
@@ -37,6 +40,23 @@ watch(
     },
 )
 
+const VIRT_LABEL: Record<string, string> = {
+    none: '物理机',
+    vm: '虚拟机',
+    vmware: 'VMware',
+    virtualbox: 'VirtualBox',
+    hyperv: 'Hyper-V',
+    xen: 'Xen',
+    parallels: 'Parallels',
+    docker: 'Docker',
+    podman: 'Podman',
+    openvz: 'OpenVZ',
+}
+
+function virtualizationLabel(v: string | null): string | null {
+    return v && (VIRT_LABEL[v] ?? v.toUpperCase())
+}
+
 const subtitle = computed(() => {
     const m = props.machine
     if (!m) return ''
@@ -44,96 +64,54 @@ const subtitle = computed(() => {
     if (m.os_name) parts.push(m.os_name)
     else if (m.os || m.arch) parts.push(`${m.os ?? '-'}/${m.arch ?? '-'}`)
     if (m.arch && m.os_name) parts.push(m.arch)
-    if (m.virtualization) parts.push(m.virtualization.toUpperCase())
+    const virt = virtualizationLabel(m.virtualization)
+    if (virt) parts.push(virt)
     return parts.join(' · ')
 })
 
-const cpuPct = computed(() => {
-    const v = props.machine?.cpu_percent ?? props.machine?.cpu_pct
-    if (v === null || v === undefined) return null
-    return Math.max(0, Math.min(100, v))
+const usages = computed(() => {
+    const m = props.machine
+    if (!m) return []
+    return [
+        { label: 'CPU', ...cpuUsage(m) },
+        { label: '内存', ...memUsage(m) },
+        { label: '硬盘', ...diskUsage(m) },
+        { label: 'Swap', ...swapUsage(m) },
+    ]
 })
 
-const loadText = computed(() => {
+/** 主机信息：标签 + 值，空值统一显示为 — */
+const hostRows = computed(() => {
     const m = props.machine
-    if (!m) return '-'
-    if (m.load_1m === null && m.load_5m === null && m.load_15m === null) return '-'
-    const f = (v: number | null) => (v === null ? '-' : v.toFixed(2))
-    return `${f(m.load_1m)} / ${f(m.load_5m)} / ${f(m.load_15m)}`
-})
-
-const memSummary = computed(() => {
-    const m = props.machine
-    if (!m) return '-'
-    const total =
-        m.mem_total_bytes !== null && m.mem_total_bytes > 0
-            ? m.mem_total_bytes
-            : m.mem_total_kb
-              ? m.mem_total_kb * 1024
-              : null
-    const used =
-        m.mem_used_bytes !== null
-            ? m.mem_used_bytes
-            : m.mem_total_kb && m.mem_avail_kb !== null
-              ? Math.max(0, m.mem_total_kb - m.mem_avail_kb) * 1024
-              : null
-    if (!total || used === null) return '-'
-    const pct = Math.min(100, Math.round((used / total) * 100))
-    return `${formatBytes(used)} / ${formatBytes(total)} (${pct}%)`
-})
-
-const swapSummary = computed(() => {
-    const m = props.machine
-    if (!m || m.swap_total_bytes === null) return '-'
-    if (m.swap_total_bytes === 0) return '未启用'
-    if (m.swap_used_bytes === null) return '-'
-    const pct = Math.min(100, Math.round((m.swap_used_bytes / m.swap_total_bytes) * 100))
-    return `${formatBytes(m.swap_used_bytes)} / ${formatBytes(m.swap_total_bytes)} (${pct}%)`
-})
-
-const diskSummary = computed(() => {
-    const m = props.machine
-    if (!m) return '-'
-    const total =
-        m.disk_total_bytes !== null && m.disk_total_bytes > 0
-            ? m.disk_total_bytes
-            : m.disk_total_kb
-              ? m.disk_total_kb * 1024
-              : null
-    const used =
-        m.disk_used_bytes !== null
-            ? m.disk_used_bytes
-            : m.disk_used_kb !== null && m.disk_used_kb !== undefined
-              ? m.disk_used_kb * 1024
-              : null
-    if (!total || used === null) return '-'
-    const pct = Math.min(100, Math.round((used / total) * 100))
-    return `${formatBytes(used)} / ${formatBytes(total)} (${pct}%)`
-})
-
-const cpuSummary = computed(() => {
-    const m = props.machine
-    if (!m) return '-'
-    if (m.cpu_model && m.cpu_cores) return `${m.cpu_model} (${m.cpu_cores} 核)`
-    if (m.cpu_model) return m.cpu_model
-    if (m.cpu_cores) return `${m.cpu_cores} 核`
-    return '-'
-})
-
-const sockSummary = computed(() => {
-    const m = props.machine
-    if (!m) return '-'
-    const parts: string[] = []
-    if (m.tcp_conns !== null) parts.push(`TCP ${m.tcp_conns}`)
-    if (m.udp_conns !== null) parts.push(`UDP ${m.udp_conns}`)
-    if (m.processes !== null) parts.push(`${m.processes} 进程`)
-    return parts.length > 0 ? parts.join(' · ') : '-'
-})
-
-const nicTrafficSummary = computed(() => {
-    const m = props.machine
-    if (!m || (m.net_total_tx_bytes === null && m.net_total_rx_bytes === null)) return null
-    return `↑ ${formatBytes(m.net_total_tx_bytes ?? 0)} · ↓ ${formatBytes(m.net_total_rx_bytes ?? 0)}`
+    if (!m) return []
+    const sockets = [
+        m.tcp_conns !== null && `TCP ${m.tcp_conns}`,
+        m.udp_conns !== null && `UDP ${m.udp_conns}`,
+        m.processes !== null && `${m.processes} 进程`,
+    ].filter(Boolean)
+    const uptime = (secs: number | null) => (secs === null ? null : formatUptime(secs))
+    const rows: [string, string | null][] = [
+        ['处理器', [m.cpu_model, m.cpu_cores && `${m.cpu_cores} 核`].filter(Boolean).join(' · ')],
+        ['操作系统', m.os_name ?? ([m.os, m.arch].filter(Boolean).join(' / ') || null)],
+        ['内核版本', m.kernel_version],
+        ['虚拟化', virtualizationLabel(m.virtualization)],
+        ['拥塞控制', m.tcp_cc],
+        ['Agent 版本', m.agent_version && `v${m.agent_version}`],
+        ['IPv4', m.ipv4],
+        ['IPv6', m.ipv6],
+        ['连接来源', m.remote_addr],
+        ['连接与进程', sockets.join(' · ')],
+        ['系统运行', uptime(m.host_uptime_secs)],
+        ['Agent 运行', uptime(m.uptime_secs)],
+        [
+            '网卡累计',
+            m.net_total_tx_bytes === null && m.net_total_rx_bytes === null
+                ? null
+                : `↑ ${formatBytes(m.net_total_tx_bytes ?? 0)}  ↓ ${formatBytes(m.net_total_rx_bytes ?? 0)}`,
+        ],
+        ['最后上报', formatTimeAgo(m.last_seen_at)],
+    ]
+    return rows.map(([label, value]) => ({ label, value: value || '—' }))
 })
 
 const runningNodes = computed(() => props.nodes.filter((n) => n.runtime_status === 'running').length)
@@ -161,6 +139,14 @@ function sparkPath(key: 'up' | 'down'): string {
 
 const upPath = computed(() => sparkPath('up'))
 const downPath = computed(() => sparkPath('down'))
+const area = (path: string) => (path ? `${path} L100,28 L0,28 Z` : '')
+
+const rateHint = computed(() => {
+    const t = props.traffic
+    if (!props.machine?.online) return '机器离线，上线后恢复采集'
+    if (t?.source === 'nic') return '宿主机网卡'
+    return t && t.windowSec > 0 ? `代理流量，近 ${Math.round(t.windowSec)} 秒平均` : '采样中'
+})
 
 function syncErrorTitle(e: SyncErrorReport): string {
     switch (e.kind) {
@@ -181,35 +167,24 @@ function syncErrorTitle(e: SyncErrorReport): string {
         :open="open"
         :title="machine?.name ?? '机器详情'"
         :subtitle="subtitle"
-        :width="tab === 'logs' ? 'max-w-3xl' : 'max-w-2xl'"
-        body-class="px-4 py-3.5 flex flex-col gap-4"
+        width="max-w-3xl h-[min(85vh,820px)]"
+        body-class="px-5 py-4.5 flex flex-col gap-5"
         @close="emit('close')">
         <template #head-actions>
-            <div class="flex rounded-md bg-base-200/80 p-0.5">
-                <button
-                    v-for="t in [
-                        { key: 'overview', label: '概览' },
-                        { key: 'logs', label: '日志' },
-                    ]"
-                    :key="t.key"
-                    type="button"
-                    class="rounded-[5px] px-2 py-0.5 text-[11px] transition-colors"
-                    :class="
-                        tab === t.key
-                            ? 'bg-base-300/80 text-base-content'
-                            : 'text-base-content/55 hover:text-base-content'
-                    "
-                    @click="tab = t.key as 'overview' | 'logs'">
-                    {{ t.label }}
-                </button>
-            </div>
             <span
                 v-if="machine"
-                class="flex items-center gap-1.5 rounded-md bg-base-300/50 px-2 py-1 text-[11px]"
+                class="mr-1 flex items-center gap-2 text-[13px] font-medium whitespace-nowrap"
                 :class="machine.online ? 'text-success' : 'text-error'">
                 <span class="dot" :class="machine.online ? 'dot-live' : 'dot-error'" />
                 {{ machine.online ? '在线' : '离线' }}
             </span>
+            <Segmented
+                v-model="tab"
+                label="详情视图"
+                :options="[
+                    { value: 'overview', label: '概览' },
+                    { value: 'logs', label: '日志' },
+                ]" />
         </template>
 
         <template v-if="machine && tab === 'overview'">
@@ -222,248 +197,93 @@ function syncErrorTitle(e: SyncErrorReport): string {
                     <span class="sub">Agent 仍在运行上一次成功的配置；修正后重新下发即可清除</span>
                 </div>
                 <ul class="flex flex-col gap-1.5">
-                    <li v-for="(e, i) in machine.sync_errors" :key="i" class="text-[12.5px]">
+                    <li v-for="(e, i) in machine.sync_errors" :key="i" class="text-[14px]">
                         <span class="num text-base-content/80">{{ syncErrorTitle(e) }}</span>
                         <span class="sub ml-1.5">{{ formatTimeAgo(e.at) }}</span>
-                        <div class="num mt-0.5 break-all text-[11.5px] text-error/90">{{ e.error }}</div>
+                        <div class="num mt-0.5 break-all text-[13px] text-error/90">{{ e.error }}</div>
                     </li>
                 </ul>
             </section>
 
-            <!-- 速度 -->
-            <section>
-                <div class="mb-2 flex items-baseline justify-between gap-2">
-                    <span class="micro">当前速度</span>
-                    <span class="num text-[11px]" :class="!machine.online ? 'text-error/80' : 'text-base-content/60'">
-                        {{
-                            !machine.online
-                                ? '机器离线'
-                                : traffic?.source === 'nic'
-                                  ? '宿主机网卡实时速率'
-                                  : traffic && traffic.windowSec > 0
-                                    ? `近 ${Math.round(traffic.windowSec)}s 平均`
-                                    : '采样中'
-                        }}
-                    </span>
-                </div>
-
-                <div class="rounded-lg bg-base-200/60 px-4 py-3.5">
-                    <div class="flex flex-wrap items-baseline gap-x-8 gap-y-2">
-                        <div>
-                            <div
-                                class="readout text-[24px] font-semibold leading-none"
-                                :class="machine.online ? 'text-accent' : 'text-base-content/40'">
-                                <span class="mr-1 text-[13px] opacity-70">↑</span>
-                                {{ machine.online ? formatRate(traffic?.upBps ?? 0) : '-' }}
-                            </div>
-                            <div class="sub mt-1.5">上行</div>
-                        </div>
-                        <div>
-                            <div
-                                class="readout text-[24px] font-semibold leading-none"
-                                :class="machine.online ? 'text-secondary' : 'text-base-content/40'">
-                                <span class="mr-1 text-[13px] opacity-70">↓</span>
-                                {{ machine.online ? formatRate(traffic?.downBps ?? 0) : '-' }}
-                            </div>
-                            <div class="sub mt-1.5">下行</div>
-                        </div>
-                    </div>
-
-                    <div class="mt-3 border-t border-base-300/50 pt-2.5">
-                        <p v-if="!machine.online" class="sub">机器当前离线，上线后自动恢复实时速率采集。</p>
-                        <div v-else-if="hasSeries" class="flex flex-col gap-1.5">
-                            <svg viewBox="0 0 100 28" preserveAspectRatio="none" class="h-8 w-full" aria-hidden="true">
-                                <path
-                                    :d="upPath"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="1.4"
-                                    vector-effect="non-scaling-stroke"
-                                    class="text-accent" />
-                                <path
-                                    :d="downPath"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="1.4"
-                                    vector-effect="non-scaling-stroke"
-                                    class="text-secondary" />
-                            </svg>
-                            <div class="flex items-center gap-4 text-[11px] text-base-content/60">
-                                <span class="flex items-center gap-1.5">
-                                    <span class="dot bg-accent" />
-                                    上行
-                                </span>
-                                <span class="flex items-center gap-1.5">
-                                    <span class="dot bg-secondary" />
-                                    下行
-                                </span>
-                                <span class="ml-auto num">峰值 {{ formatRate(peak) }}</span>
-                            </div>
-                        </div>
-                        <p v-else class="sub">
-                            {{
-                                traffic?.source === 'nic'
-                                    ? '已收到首帧网卡速率，等待下一次 Agent 上报（约 15 秒）后绘制实时曲线。'
-                                    : '网速由 Agent 上报的累计流量差分得出，等下一次上报（约 15 秒）后显示曲线。'
-                            }}
-                        </p>
-                    </div>
-                </div>
+            <!-- 资源 -->
+            <section class="grid grid-cols-1 gap-x-10 gap-y-4 sm:grid-cols-2" :class="!machine.online && 'opacity-50'">
+                <UsageBar v-for="u in usages" :key="u.label" :label="u.label" :detail="u.detail" :pct="u.pct" />
             </section>
 
-            <!-- 累计 -->
-            <section class="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-                <div>
-                    <div class="micro">代理累计上行</div>
-                    <div class="num mt-1 text-[15px] font-semibold text-accent">
-                        {{ formatBytes(machine.total_up) }}
+            <!-- 实时速率 -->
+            <section class="shrink-0 overflow-hidden rounded-lg border border-base-300">
+                <div class="flex flex-wrap items-end gap-x-9 gap-y-2 px-4 pt-3.5">
+                    <div
+                        v-for="r in [
+                            { label: '上行', arrow: '↑', tone: 'text-accent', bps: traffic?.upBps },
+                            { label: '下行', arrow: '↓', tone: 'text-primary', bps: traffic?.downBps },
+                        ]"
+                        :key="r.label">
+                        <div class="text-[13px] text-base-content/60">
+                            <span :class="r.tone">{{ r.arrow }}</span>
+                            {{ r.label }}
+                        </div>
+                        <div class="num mt-0.5 text-[22px] leading-tight font-semibold tracking-tight">
+                            {{ machine.online ? formatRate(r.bps ?? 0) : '—' }}
+                        </div>
+                    </div>
+                    <div class="num ml-auto text-right text-[12.5px] leading-relaxed text-base-content/60">
+                        <div>{{ rateHint }}</div>
+                        <div v-if="machine.online && hasSeries">峰值 {{ formatRate(peak) }}</div>
                     </div>
                 </div>
-                <div>
-                    <div class="micro">代理累计下行</div>
-                    <div class="num mt-1 text-[15px] font-semibold text-secondary">
-                        {{ formatBytes(machine.total_down) }}
-                    </div>
-                </div>
-                <div>
-                    <div class="micro">活跃连接</div>
-                    <div class="num mt-1 text-[15px] font-semibold">{{ machine.active_conns }}</div>
-                </div>
-                <div>
-                    <div class="micro">节点</div>
-                    <div class="num mt-1 text-[15px] font-semibold">
-                        {{ runningNodes }}
-                        <span class="text-base-content/60">/{{ machine.enabled_node_count }} 运行</span>
-                    </div>
-                </div>
-            </section>
+                <svg
+                    v-if="machine.online && hasSeries"
+                    viewBox="0 0 100 28"
+                    preserveAspectRatio="none"
+                    class="mt-3 block h-16 w-full"
+                    aria-hidden="true">
+                    <g
+                        v-for="l in [
+                            { key: 'down', path: downPath, tone: 'text-primary' },
+                            { key: 'up', path: upPath, tone: 'text-accent' },
+                        ]"
+                        :key="l.key"
+                        :class="l.tone">
+                        <path :d="area(l.path)" fill="currentColor" opacity="0.08" />
+                        <path
+                            :d="l.path"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.5"
+                            vector-effect="non-scaling-stroke" />
+                    </g>
+                </svg>
+                <p v-else class="px-4 pt-2 pb-3.5 text-[13px] text-base-content/60">
+                    {{ machine.online ? '等待下一次上报（约 15 秒）后显示曲线。' : '当前没有实时数据。' }}
+                </p>
 
-            <!-- 宿主机配置与网络 -->
-            <section>
-                <div class="mb-2 flex items-center gap-2.5">
-                    <span class="micro">宿主机与网络</span>
-                    <span class="h-px flex-1 bg-base-300/60" />
-                </div>
-                <div class="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3">
-                    <div class="col-span-2">
-                        <div class="micro">CPU 型号</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="cpuSummary">{{ cpuSummary }}</div>
+                <dl class="grid grid-cols-2 border-t border-base-300 bg-base-200/50 sm:grid-cols-4">
+                    <div
+                        v-for="s in [
+                            { label: '代理上行', value: formatBytes(machine.total_up) },
+                            { label: '代理下行', value: formatBytes(machine.total_down) },
+                            { label: '活跃连接', value: String(machine.active_conns) },
+                            { label: '运行节点', value: `${runningNodes} / ${machine.enabled_node_count}` },
+                        ]"
+                        :key="s.label"
+                        class="px-4 py-3">
+                        <dt class="text-[12.5px] text-base-content/60">{{ s.label }}</dt>
+                        <dd class="num mt-0.5 text-[15px] font-semibold">{{ s.value }}</dd>
                     </div>
-                    <div>
-                        <div class="micro">虚拟化 / 拥塞控制</div>
-                        <div class="num mt-1 flex items-center gap-1.5 text-[12.5px]">
-                            <span>{{ machine.virtualization ?? '-' }}</span>
-                            <span class="text-base-content/35">/</span>
-                            <span
-                                :class="
-                                    machine.tcp_cc?.toLowerCase().includes('bbr') ? 'text-success font-medium' : ''
-                                ">
-                                {{ machine.tcp_cc ?? '-' }}
-                            </span>
-                        </div>
-                    </div>
-                    <div>
-                        <div class="micro">操作系统</div>
-                        <div class="mt-1 truncate text-[12.5px]" :title="machine.os_name ?? machine.os ?? ''">
-                            {{ machine.os_name ?? (machine.os ? `${machine.os}/${machine.arch ?? '-'}` : '-') }}
-                        </div>
-                    </div>
-                    <div>
-                        <div class="micro">内核版本</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="machine.kernel_version ?? ''">
-                            {{ machine.kernel_version ?? '-' }}
-                        </div>
-                    </div>
-                    <div>
-                        <div class="micro">Agent 版本</div>
-                        <div class="num mt-1 text-[12.5px]">
-                            {{ machine.agent_version ? `v${machine.agent_version}` : '-' }}
-                        </div>
-                    </div>
-                    <div>
-                        <div class="micro">IPv4</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="machine.ipv4 ?? ''">
-                            {{ machine.ipv4 ?? '-' }}
-                        </div>
-                    </div>
-                    <div>
-                        <div class="micro">IPv6</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="machine.ipv6 ?? ''">
-                            {{ machine.ipv6 ?? '-' }}
-                        </div>
-                    </div>
-                    <div>
-                        <div class="micro">远端连接</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="machine.remote_addr ?? ''">
-                            {{ machine.remote_addr ?? '-' }}
-                        </div>
-                    </div>
-                </div>
-            </section>
-
-            <!-- 实时系统指标 -->
-            <section>
-                <div class="mb-2 flex items-center gap-2.5">
-                    <span class="micro">系统指标</span>
-                    <span class="h-px flex-1 bg-base-300/60" />
-                </div>
-                <div class="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3">
-                    <div>
-                        <div class="micro">CPU / 负载 (1·5·15m)</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="loadText">
-                            {{ cpuPct !== null ? `${cpuPct.toFixed(1)}% · ` : '' }}{{ loadText }}
-                        </div>
-                    </div>
-                    <div>
-                        <div class="micro">内存</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="memSummary">{{ memSummary }}</div>
-                    </div>
-                    <div>
-                        <div class="micro">Swap</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="swapSummary">{{ swapSummary }}</div>
-                    </div>
-                    <div>
-                        <div class="micro">磁盘</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="diskSummary">{{ diskSummary }}</div>
-                    </div>
-                    <div>
-                        <div class="micro">连接与进程</div>
-                        <div class="num mt-1 truncate text-[12.5px]" :title="sockSummary">{{ sockSummary }}</div>
-                    </div>
-                    <div>
-                        <div class="micro">系统 / Agent 运行</div>
-                        <div class="num mt-1 truncate text-[12.5px]">
-                            {{ machine.host_uptime_secs !== null ? formatUptime(machine.host_uptime_secs) : '-' }}
-                            <span class="text-base-content/40">/</span>
-                            {{ machine.uptime_secs !== null ? formatUptime(machine.uptime_secs) : '-' }}
-                        </div>
-                    </div>
-                    <div v-if="nicTrafficSummary" class="col-span-2">
-                        <div class="micro">宿主机网卡累计流量</div>
-                        <div class="num mt-1 text-[12.5px]">{{ nicTrafficSummary }}</div>
-                    </div>
-                    <div>
-                        <div class="micro">最后上报</div>
-                        <div class="mt-1 text-[12.5px]">{{ formatTimeAgo(machine.last_seen_at) }}</div>
-                    </div>
-                </div>
-                <p v-if="machine.remark" class="sub mt-3">{{ machine.remark }}</p>
+                </dl>
             </section>
 
             <!-- 节点 -->
             <section v-if="sortedNodes.length > 0">
-                <div class="mb-2 flex items-center gap-2.5">
-                    <span class="micro">节点流量</span>
-                    <span class="h-px flex-1 bg-base-300/60" />
-                    <span class="num text-[11px] text-base-content/60">{{ sortedNodes.length }}</span>
-                </div>
-                <div class="flex flex-col">
-                    <div
-                        v-for="n in sortedNodes"
-                        :key="n.id"
-                        class="flex items-center gap-3 border-b border-base-300/40 py-2 last:border-0">
+                <h3 class="text-[14px] font-semibold">
+                    节点
+                    <span class="num ml-1 font-normal text-base-content/55">{{ sortedNodes.length }}</span>
+                </h3>
+                <ul class="mt-1 divide-y divide-base-300/60">
+                    <li v-for="n in sortedNodes" :key="n.id" class="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
                         <span
-                            class="dot shrink-0"
+                            class="dot"
                             :class="
                                 n.runtime_status === 'running'
                                     ? 'dot-live'
@@ -471,57 +291,78 @@ function syncErrorTitle(e: SyncErrorReport): string {
                                       ? 'dot-error'
                                       : ''
                             " />
-                        <span class="min-w-0 flex-1 truncate text-[12.5px]">{{ n.name }}</span>
-                        <span class="num w-24 shrink-0 truncate text-right text-[11px] text-base-content/60">
-                            {{ n.listen }}:{{ n.port }}
+                        <span class="min-w-[70%] flex-1 truncate text-[14px] sm:min-w-0" :title="n.name">
+                            {{ n.name }}
                         </span>
-                        <span class="num w-20 shrink-0 text-right text-[11px] text-accent">
-                            ↑ {{ formatBytes(n.total_up) }}
+                        <span class="num text-[13px] text-base-content/60">{{ n.protocol }} · {{ n.port }}</span>
+                        <span class="num flex gap-3 text-[13px] sm:w-48 sm:justify-end">
+                            <span>
+                                <span class="text-accent">↑</span>
+                                {{ formatBytes(n.total_up) }}
+                            </span>
+                            <span>
+                                <span class="text-primary">↓</span>
+                                {{ formatBytes(n.total_down) }}
+                            </span>
                         </span>
-                        <span class="num w-20 shrink-0 text-right text-[11px] text-secondary">
-                            ↓ {{ formatBytes(n.total_down) }}
-                        </span>
+                    </li>
+                </ul>
+            </section>
+
+            <!-- 主机信息 -->
+            <section>
+                <h3 class="text-[14px] font-semibold">主机信息</h3>
+                <dl class="mt-1 grid grid-cols-1 gap-x-10 sm:grid-cols-2">
+                    <div
+                        v-for="r in hostRows"
+                        :key="r.label"
+                        class="flex items-baseline gap-4 border-b border-base-300/60 py-2">
+                        <dt class="w-20 shrink-0 text-[13px] text-base-content/60">{{ r.label }}</dt>
+                        <dd class="num min-w-0 flex-1 truncate text-[13.5px]" :title="r.value">{{ r.value }}</dd>
                     </div>
-                </div>
+                </dl>
+                <p v-if="machine.remark" class="mt-3 text-[13px] leading-relaxed text-base-content/70">
+                    {{ machine.remark }}
+                </p>
             </section>
         </template>
 
-        <div v-if="machine && tab === 'logs'" class="-mx-4 -my-3.5">
+        <div v-if="machine && tab === 'logs'" class="-mx-5 -my-4.5">
             <SyncLogPanel :logs="logs" :show-machine="false" />
         </div>
 
         <template #footer>
             <button
                 v-if="machine"
-                class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[12px] font-normal text-error hover:bg-error/10"
+                class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-error hover:bg-error/10"
                 @click="emit('delete', machine)">
                 删除机器
             </button>
-            <div class="ml-auto flex items-center gap-1.5">
+            <div class="ml-auto flex flex-wrap items-center justify-end gap-1">
                 <template v-if="machine">
                     <button
-                        class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[12px] font-normal text-base-content/70"
+                        class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-base-content/70"
                         @click="emit('connect', machine)">
                         接入配置
                     </button>
                     <button
-                        class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[12px] font-normal text-base-content/70"
+                        class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-base-content/70"
                         :disabled="!machine.online"
                         @click="emit('forceReport', machine)">
                         立即上报
                     </button>
                     <button
-                        class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[12px] font-normal text-base-content/70"
+                        class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-base-content/70"
                         @click="emit('edit', machine)">
                         编辑
                     </button>
                 </template>
-                <button class="btn btn-ghost btn-sm h-8 min-h-8 px-3 text-[12px] font-normal" @click="emit('close')">
+                <button class="btn btn-ghost btn-sm h-8 min-h-8 px-3 text-[13px] font-normal" @click="emit('close')">
                     关闭
                 </button>
                 <button
                     v-if="machine"
-                    class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]"
+                    class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[13px]"
                     @click="emit('sync', machine)">
                     立即下发
                 </button>

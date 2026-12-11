@@ -283,19 +283,33 @@ pub const LEGACY_SINGBOX_TEMPLATE: &str = r#"{
 }
 "#;
 
-/// Whether the User-Agent names a sing-box core older than 1.12, e.g. `SFI (sing-box 1.11.4; ...)`.
-pub fn is_legacy_singbox(user_agent: Option<&str>) -> bool {
-    let Some(ua) = user_agent.map(str::to_ascii_lowercase) else {
-        return false;
-    };
-    let Some((_, rest)) = ua.split_once("sing-box") else {
-        return false;
-    };
+/// Version following `name` in a User-Agent, e.g. (1, 11, 4) in `SFI (sing-box 1.11.4; ...)`.
+fn core_version(user_agent: Option<&str>, name: &str) -> Option<(u32, u32, u32)> {
+    let ua = user_agent?.to_ascii_lowercase();
+    let (_, rest) = ua.split_once(name)?;
     let mut parts = rest
         .trim_start_matches([' ', '/', 'v'])
         .split(|c: char| !c.is_ascii_digit())
         .map(str::parse::<u32>);
-    matches!((parts.next(), parts.next()), (Some(Ok(major)), Some(Ok(minor))) if (major, minor) < (1, 12))
+    let major = parts.next()?.ok()?;
+    let minor = parts.next()?.ok()?;
+    Some((major, minor, parts.next().and_then(Result::ok).unwrap_or(0)))
+}
+
+/// Whether the User-Agent names a sing-box core older than 1.12, e.g. `SFI (sing-box 1.11.4; ...)`.
+pub fn is_legacy_singbox(user_agent: Option<&str>) -> bool {
+    core_version(user_agent, "sing-box").is_some_and(|v| v < (1, 12, 0))
+}
+
+/// Whether the User-Agent names a core that predates Snell v6. Such a core rejects the whole
+/// profile over one unknown proxy. Apps that only report their own version are assumed current.
+fn lacks_snell_v6(target: ClientTarget, user_agent: Option<&str>) -> bool {
+    let older = |name, min| core_version(user_agent, name).is_some_and(|v| v < min);
+    match target {
+        ClientTarget::SingBox => older("sing-box", (1, 14, 0)),
+        ClientTarget::Mihomo => older("mihomo/", (1, 19, 34)) || older("clash.meta/", (1, 19, 34)),
+        _ => false,
+    }
 }
 
 /// Resolved hop data ready to compile into any proxy client format.
@@ -461,13 +475,20 @@ pub fn resolve_endpoint(
 /// First hop protocol that cannot be written for a Mihomo or sing-box profile.
 pub fn unsupported_protocol<'a>(
     target: ClientTarget,
-    legacy_singbox: bool,
+    user_agent: Option<&str>,
     sub: &UserSubscriptionEntity,
     ep: &'a ResolvedEndpoint,
 ) -> Option<&'a str> {
+    let legacy_singbox = is_legacy_singbox(user_agent);
+    let no_snell_v6 = lacks_snell_v6(target, user_agent);
     ep.hops
         .iter()
         .find(|hop| match target {
+            ClientTarget::Mihomo | ClientTarget::SingBox
+                if no_snell_v6 && is_snell_v6(&hop.node.protocol, &hop.config) =>
+            {
+                true
+            }
             ClientTarget::Mihomo => build_mihomo_hop("", hop, sub, None).is_none(),
             // AnyTLS arrived in sing-box 1.12; an unknown outbound type voids the whole profile.
             ClientTarget::SingBox => {
@@ -571,8 +592,7 @@ fn ss_client_password(sub: &UserSubscriptionEntity, cfg: &Value) -> (String, Str
     }
 }
 
-/// Always returns the per-user subscription Snell key (never the node master PSK)
-/// so revocation, quota enforcement, and per-user accounting remain intact.
+/// Per-user key for clients that can only send a PSK; the node PSK is never put there.
 fn snell_client_psk(sub: &UserSubscriptionEntity) -> String {
     sub.proxy_password.clone()
 }
@@ -585,6 +605,33 @@ fn snell_version_num(proto: &str, cfg: &Value) -> u8 {
         Some(v @ 4..=6) => v as u8,
         _ => 5,
     }
+}
+
+fn is_snell_v6(proto: &str, cfg: &Value) -> bool {
+    matches!(proto.to_ascii_lowercase().as_str(), "snell" | "snell-v6")
+        && snell_version_num(proto, cfg) == 6
+}
+
+/// Adds the Snell v6 fields, which Mihomo and sing-box name alike.
+///
+/// Snell encrypts with the PSK shared by the whole node, so every subscriber has to receive it.
+/// Rose then identifies the subscriber by `userkey`, which keeps revocation, quotas and
+/// accounting per user.
+fn insert_snell_v6(
+    m: &mut Map<String, Value>,
+    cfg: &Value,
+    sub: &UserSubscriptionEntity,
+) -> Option<()> {
+    let psk = cfg.get("psk").and_then(Value::as_str)?;
+    m.insert("type".into(), json!("snell"));
+    m.insert("version".into(), json!(6));
+    m.insert("psk".into(), json!(psk));
+    m.insert("userkey".into(), json!(sub.proxy_password));
+    // Both ends have to use the same mode.
+    if let Some(mode) = cfg.get("mode").and_then(Value::as_str) {
+        m.insert("mode".into(), json!(mode.to_ascii_lowercase()));
+    }
+    Some(())
 }
 
 fn merged_client_overrides_map(overrides: &Value, client_key: &str) -> Map<String, Value> {
@@ -841,8 +888,12 @@ fn build_mihomo_hop(
                 m.insert("skip-cert-verify".into(), json!(true));
             }
         }
+        "snell" | "snell-v6" if is_snell_v6(&proto, cfg) => {
+            insert_snell_v6(&mut m, cfg, sub)?;
+            m.insert("udp".into(), json!(true));
+        }
         "snell" => {
-            // Mihomo mainline supports Snell v1-v4 (v5/v6 are rejected on most builds).
+            // Mihomo speaks v4 to v5 servers and accepts `userkey` on v6 only.
             m.insert("type".into(), json!("snell"));
             m.insert("psk".into(), json!(snell_client_psk(sub)));
             m.insert("version".into(), json!(4));
@@ -1242,6 +1293,7 @@ fn build_singbox_hop(
                 m.insert("tls".into(), build_singbox_tls(hop, cfg, false));
             }
         }
+        "snell" | "snell-v6" if is_snell_v6(&proto, cfg) => insert_snell_v6(&mut m, cfg, sub)?,
         _ => return None,
     }
 
@@ -2214,5 +2266,32 @@ mod tests {
             assert!(!is_legacy_singbox(Some(ua)), "{ua}");
         }
         assert!(!is_legacy_singbox(None));
+    }
+
+    #[test]
+    fn snell_v6_is_withheld_from_cores_that_reject_it() {
+        for (target, ua) in [
+            (
+                ClientTarget::SingBox,
+                "SFA (sing-box 1.13.9; language zh_CN)",
+            ),
+            (ClientTarget::Mihomo, "mihomo/1.19.33"),
+            (ClientTarget::Mihomo, "clash.meta/v1.18.10"),
+        ] {
+            assert!(lacks_snell_v6(target, Some(ua)), "{ua}");
+        }
+        for (target, ua) in [
+            (
+                ClientTarget::SingBox,
+                "SFA (sing-box 1.14.0; language zh_CN)",
+            ),
+            (ClientTarget::Mihomo, "mihomo/1.19.34"),
+            (ClientTarget::Mihomo, "clash.meta/alpha-06f7624"),
+            // The app's own version says nothing about the core it bundles.
+            (ClientTarget::Mihomo, "clash-verge/v1.0.0"),
+        ] {
+            assert!(!lacks_snell_v6(target, Some(ua)), "{ua}");
+        }
+        assert!(!lacks_snell_v6(ClientTarget::SingBox, None));
     }
 }

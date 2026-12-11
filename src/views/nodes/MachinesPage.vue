@@ -29,10 +29,10 @@ const emit = defineEmits<{
 
         <div class="mt-1 flex flex-wrap items-center justify-between gap-3">
             <div class="flex items-baseline gap-2">
-                <span class="micro">机器</span>
-                <span class="num text-[11px] text-base-content/70">{{ machines.length }}</span>
+                <span class="text-[14px] font-semibold">机器</span>
+                <span class="num text-[13px] text-base-content/60">{{ machines.length }}</span>
             </div>
-            <button class="btn btn-primary btn-sm h-7 min-h-7 px-2.5 text-[11.5px]" @click="emit('create')">
+            <button class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13px]" @click="emit('create')">
                 <svg
                     viewBox="0 0 24 24"
                     class="h-3.5 w-3.5"
@@ -47,7 +47,7 @@ const emit = defineEmits<{
             </button>
         </div>
 
-        <div v-if="machines.length > 0" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <div v-if="machines.length > 0" class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
             <MachineCard
                 v-for="m in machines"
                 :key="m.machine_id"
