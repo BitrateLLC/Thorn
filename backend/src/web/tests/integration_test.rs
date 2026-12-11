@@ -2041,9 +2041,10 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         sub_features::preview_for_user(&state, buyer_id, Some("mihomo"), None, false).unwrap();
     assert_eq!(
         empty_mihomo.body.matches("- DIRECT").count(),
-        2,
-        "one DIRECT in select group and one DIRECT fallback in url-test group, never duplicate in select"
+        1,
+        "DIRECT stays a manual choice; automatic selection must not silently go direct"
     );
+    assert!(empty_mihomo.body.contains("⚠️ 套餐里还没有线路"));
     assert_eq!(empty_mihomo.node_count, 0);
     assert_eq!(
         empty_mihomo.issues.len(),
@@ -2054,10 +2055,18 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
     let empty_mihomo_prov =
         sub_features::preview_for_user(&state, buyer_id, Some("mihomo"), Some("provider"), false)
             .unwrap();
-    assert_eq!(empty_mihomo_prov.body, "proxies: []\n");
+    assert!(empty_mihomo_prov.body.contains("⚠️ 套餐里还没有线路"));
     let empty_surge =
         sub_features::preview_for_user(&state, buyer_id, Some("surge"), None, false).unwrap();
-    assert!(empty_surge.body.contains("url-test, DIRECT, url="));
+    assert!(empty_surge.body.contains("⚠️ 套餐里还没有线路"));
+    assert!(!empty_surge.body.contains("url-test, DIRECT, url="));
+    let empty_singbox =
+        sub_features::preview_for_user(&state, buyer_id, Some("singbox"), None, false).unwrap();
+    let empty_singbox: Value = serde_json::from_str(&empty_singbox.body).unwrap();
+    assert_eq!(
+        empty_singbox["outbounds"][1]["outbounds"],
+        json!(["⚠️ 套餐里还没有线路，请联系管理员"])
+    );
 
     // 5i. Snell v4/v5 nodes never put the node PSK into client subscriptions
     let snell_node = node_features::create_node(
@@ -2208,6 +2217,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
     assert_eq!(old_core.node_count, 0);
     assert_eq!(old_core.issues.len(), 1);
     assert!(!old_core.body.contains("SHARED_V6_NODE_PSK"));
+    assert!(old_core.body.contains("请升级到 sing-box 1.14 以上"));
 
     // 5j. Deleting ANY hop in a 3-hop chain disables the chain endpoint instead of silently collapsing it
     let ep_three_hop = sub_features::create_endpoint(

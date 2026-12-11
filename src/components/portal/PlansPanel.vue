@@ -73,17 +73,23 @@ async function buy(plan: SubPlanView) {
             <div
                 v-for="plan in plans"
                 :key="plan.id"
-                class="flex flex-col rounded-2xl border p-5 transition-all hover:-translate-y-0.5 hover:shadow-[0_18px_40px_-24px_rgba(30,64,175,0.45)]"
-                :class="
-                    currentPlanId === plan.id
-                        ? 'border-primary/50 bg-primary/[0.03] ring-1 ring-primary/20'
-                        : 'border-base-300 bg-base-100'
-                ">
-                <div class="flex items-center gap-2">
+                class="flex flex-col rounded-2xl border bg-base-100 p-5 transition-all hover:-translate-y-0.5 hover:shadow-[0_18px_40px_-24px_rgba(30,64,175,0.45)]"
+                :class="currentPlanId === plan.id ? 'border-success/45' : 'border-base-300'">
+                <div class="flex items-center justify-between gap-3">
                     <span class="truncate text-[16.5px] font-semibold">{{ plan.name }}</span>
                     <span
                         v-if="currentPlanId === plan.id"
-                        class="shrink-0 rounded-md bg-primary/10 px-2 py-0.5 text-[11.5px] font-medium text-primary">
+                        class="flex shrink-0 items-center gap-1.5 text-[13px] font-medium text-success">
+                        <svg viewBox="0 0 24 24" class="h-5 w-5" aria-hidden="true">
+                            <circle cx="12" cy="12" r="10" fill="currentColor" />
+                            <path
+                                d="m7.5 12.4 3.1 3.1 6-6.4"
+                                fill="none"
+                                stroke="#fff"
+                                stroke-width="2.2"
+                                stroke-linecap="round"
+                                stroke-linejoin="round" />
+                        </svg>
                         {{ t('portal.plan.current') }}
                     </span>
                 </div>

@@ -7,8 +7,9 @@ use crate::modules::subscriptions::projection::{
     endpoint_hop_ids, is_subscription_effectively_active, plan_endpoint_ids, sync_online_node_users,
 };
 use crate::modules::subscriptions::renderer::{
-    ClientTarget, LEGACY_SINGBOX_TEMPLATE, RenderMode, build_userinfo_header, is_legacy_singbox,
-    render_subscription, resolve_endpoint, unsupported_protocol,
+    ClientTarget, LEGACY_SINGBOX_TEMPLATE, RenderMode, build_userinfo_header, client_limit_notice,
+    is_legacy_singbox, notice_endpoint, render_subscription, resolve_endpoint,
+    unsupported_protocol,
 };
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{
@@ -528,6 +529,7 @@ pub(super) fn render_for_subscription(
     } else if ordered_eps.is_empty() {
         issues.push("套餐没有包含任何发布线路，请在「订阅套餐」中勾选线路".to_string());
     }
+    let mut client_limited = false;
     let mut resolved = Vec::with_capacity(ordered_eps.len());
     for ep in &ordered_eps {
         let line = match resolve_endpoint(ep, &nodes_by_id, &machines_by_id) {
@@ -538,6 +540,7 @@ pub(super) fn render_for_subscription(
             }
         };
         if let Some(protocol) = unsupported_protocol(target, user_agent, sub, &line) {
+            client_limited = true;
             issues.push(format!(
                 "线路「{}」未下发：该客户端不支持 {protocol} 协议",
                 ep.name
@@ -552,6 +555,16 @@ pub(super) fn render_for_subscription(
             ));
         }
         resolved.push(line);
+    }
+    let node_count = resolved.len();
+    if node_count == 0 {
+        resolved.push(notice_endpoint(if client_limited {
+            client_limit_notice(target, user_agent)
+        } else if ordered_eps.is_empty() {
+            "⚠️ 套餐里还没有线路，请联系管理员"
+        } else {
+            "⚠️ 线路暂时不可用，请联系管理员"
+        }));
     }
     let custom_tpl = match mode {
         RenderMode::Full => state
@@ -587,7 +600,7 @@ pub(super) fn render_for_subscription(
         content_type: rendered.content_type.to_string(),
         userinfo,
         body: rendered.body,
-        node_count: resolved.len(),
+        node_count,
         issues,
     })
 }

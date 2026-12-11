@@ -500,6 +500,80 @@ pub fn unsupported_protocol<'a>(
         .map(|hop| hop.node.protocol.as_str())
 }
 
+/// A dead line whose name tells the subscriber why a profile has no nodes.
+///
+/// An empty profile looks valid and sends all traffic out directly, so nobody notices. Plain
+/// Shadowsocks is the one protocol that every client format here can express.
+pub fn notice_endpoint(text: &str) -> ResolvedEndpoint {
+    let node = NodeEntity {
+        id: 0,
+        machine_id: String::new(),
+        name: text.to_string(),
+        tag: "notice".into(),
+        protocol: "shadowsocks".into(),
+        listen: String::new(),
+        port: 1,
+        enabled: true,
+        config_json: String::new(),
+        users_json: String::new(),
+        runtime_status: String::new(),
+        runtime_error: None,
+        active_conns: 0,
+        total_conns: 0,
+        total_up: 0,
+        total_down: 0,
+        online_users_json: String::new(),
+        last_report_at: None,
+        created_at: 0,
+        updated_at: 0,
+    };
+    let endpoint = SubEndpointEntity {
+        id: 0,
+        name: text.to_string(),
+        mode: "direct".into(),
+        node_id: None,
+        chain_node_ids_json: "[]".into(),
+        host_override: None,
+        port_override: None,
+        sni_override: None,
+        fingerprint: None,
+        skip_cert_verify: false,
+        rate_multiplier: 1.0,
+        sort_order: 0,
+        enabled: true,
+        client_overrides_json: "{}".into(),
+        remark: String::new(),
+        created_at: 0,
+        updated_at: 0,
+    };
+    ResolvedEndpoint {
+        endpoint,
+        hops: vec![ResolvedHop {
+            node,
+            config: json!({ "method": "aes-128-gcm" }),
+            server: "127.0.0.1".into(),
+            port: 1,
+            sni: None,
+            fingerprint: None,
+            skip_cert_verify: false,
+        }],
+        overrides: Value::Object(Default::default()),
+    }
+}
+
+/// What to tell a subscriber whose client cannot use any line of the plan.
+pub fn client_limit_notice(target: ClientTarget, user_agent: Option<&str>) -> &'static str {
+    match target {
+        ClientTarget::SingBox if lacks_snell_v6(target, user_agent) => {
+            "⚠️ 内核太旧，请升级到 sing-box 1.14 以上"
+        }
+        ClientTarget::Mihomo if lacks_snell_v6(target, user_agent) => {
+            "⚠️ 内核太旧，请更新到 mihomo Alpha 版"
+        }
+        _ => "⚠️ 此客户端不支持套餐里的线路，请换用其他客户端",
+    }
+}
+
 pub fn build_userinfo_header(sub: &UserSubscriptionEntity) -> String {
     let total = sub.traffic_limit_bytes.unwrap_or(0);
     let expire = sub.expires_at.unwrap_or(0);

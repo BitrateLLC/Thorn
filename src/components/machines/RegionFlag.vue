@@ -21,9 +21,14 @@ import sg from 'flag-icons/flags/4x3/sg.svg?url'
 import tw from 'flag-icons/flags/4x3/tw.svg?url'
 import us from 'flag-icons/flags/4x3/us.svg?url'
 
-const props = defineProps<{
-    code: string | null | undefined
-}>()
+const props = withDefaults(
+    defineProps<{
+        code: string | null | undefined
+        /** lg 用于机器卡片，与系统标志同高 */
+        size?: 'sm' | 'lg'
+    }>(),
+    { size: 'sm' },
+)
 
 const flags: Record<string, string> = {
     au,
@@ -54,11 +59,17 @@ const src = computed(() => flags[flag.value.toLowerCase()] ?? null)
         :src="src"
         :alt="flag"
         :title="flag"
-        class="h-[13px] w-[18px] shrink-0 rounded-[2px] object-cover ring-1 ring-base-content/20"
+        class="shrink-0 object-cover ring-1 ring-base-content/20"
+        :class="size === 'lg' ? 'h-[18px] w-6 rounded-[4px]' : 'h-[13px] w-[18px] rounded-[2px]'"
         draggable="false" />
     <span
         v-else
-        class="num rounded-[3px] bg-base-content/10 px-1 text-[10px] leading-4 text-base-content/70"
+        class="num bg-base-content/10 text-base-content/70"
+        :class="
+            size === 'lg'
+                ? 'rounded-[4px] px-1.5 text-[11px] leading-[18px]'
+                : 'rounded-[3px] px-1 text-[10px] leading-4'
+        "
         :title="flag || '未知地区'">
         {{ flag || '--' }}
     </span>

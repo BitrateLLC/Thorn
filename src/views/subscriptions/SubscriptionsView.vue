@@ -322,6 +322,42 @@ function togglePlanEndpoint(id: number) {
     }
 }
 
+/** 还没有任何线路以它为出口的节点：不发布成线路就进不了套餐 */
+const unpublishedNodes = computed(() => {
+    const exits = new Set(endpoints.value.map((e) => e.chain_node_ids.at(-1) ?? e.node_id))
+    return physicalNodes.value.filter((n) => n.enabled && !exits.has(n.id))
+})
+const publishingNodeId = ref<number | null>(null)
+
+async function publishNodeToPlan(node: NodeView) {
+    publishingNodeId.value = node.id
+    try {
+        const ep = await subscriptionApi.createEndpoint({
+            name: node.name,
+            mode: 'direct',
+            node_id: node.id,
+            chain_node_ids: [node.id],
+            host_override: null,
+            port_override: null,
+            sni_override: null,
+            fingerprint: null,
+            skip_cert_verify: false,
+            rate_multiplier: 1,
+            sort_order: endpoints.value.length + 1,
+            enabled: true,
+            client_overrides: {},
+            remark: '',
+        })
+        endpoints.value = [...endpoints.value, ep]
+        planEndpointIds.value = [...planEndpointIds.value, ep.id]
+        pushToast('success', `已发布线路「${ep.name}」，保存套餐后生效`)
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        publishingNodeId.value = null
+    }
+}
+
 async function savePlan() {
     const rawTraffic = String(planTrafficGb.value ?? '').trim()
     const trafficBytes = rawTraffic && Number(rawTraffic) > 0 ? Math.round(Number(rawTraffic) * GIB) : null
@@ -751,12 +787,27 @@ function nodeOptionLabel(n: NodeView): string {
                         </div>
                         <div>
                             <div class="text-base-content/55">包含线路</div>
-                            <div class="num font-medium">{{ p.endpoint_count }} 条</div>
+                            <div class="num font-medium" :class="p.endpoint_count === 0 && 'text-error'">
+                                {{ p.endpoint_count }} 条
+                            </div>
                         </div>
                         <div>
                             <div class="text-base-content/55">设备上限</div>
                             <div class="num font-medium">{{ p.device_limit ?? '不限' }}</div>
                         </div>
+                    </div>
+
+                    <div
+                        v-if="p.endpoint_count === 0"
+                        class="flex items-center justify-between gap-3 rounded-lg bg-error/10 px-3 py-2 text-[12px] text-error">
+                        没有包含线路，用户的订阅是空的
+                        <button
+                            v-if="canWrite"
+                            type="button"
+                            class="shrink-0 font-medium hover:underline"
+                            @click="openEditPlan(p)">
+                            添加线路
+                        </button>
                     </div>
 
                     <div class="mt-auto flex items-center justify-between pt-2">
@@ -1226,6 +1277,7 @@ function nodeOptionLabel(n: NodeView): string {
                 <div>
                     <label class="field-label">包含的发布线路（已选 {{ planEndpointIds.length }} 条）</label>
                     <div
+                        v-if="endpoints.length > 0"
                         class="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-base-300/60 bg-base-200/35 p-2.5 sm:grid-cols-2">
                         <label
                             v-for="ep in endpoints"
@@ -1242,6 +1294,31 @@ function nodeOptionLabel(n: NodeView): string {
                             </span>
                         </label>
                     </div>
+                    <p v-else-if="unpublishedNodes.length === 0" class="text-[12px] text-base-content/60">
+                        还没有节点。请先到「节点管理」创建节点。
+                    </p>
+                    <div v-if="unpublishedNodes.length > 0" class="mt-2.5">
+                        <p class="text-[12px] text-base-content/60">下面的节点还没有发布成线路，用户拿不到它们：</p>
+                        <ul class="mt-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
+                            <li
+                                v-for="n in unpublishedNodes"
+                                :key="n.id"
+                                class="flex items-center gap-2 rounded-lg bg-base-200/50 py-1 pr-1 pl-3 text-[12.5px]">
+                                <span class="truncate">{{ n.name }}</span>
+                                <span class="num text-[11.5px] text-base-content/55">{{ n.protocol }}</span>
+                                <button
+                                    type="button"
+                                    class="act ml-auto shrink-0 text-primary"
+                                    :disabled="publishingNodeId !== null"
+                                    @click="publishNodeToPlan(n)">
+                                    发布并加入
+                                </button>
+                            </li>
+                        </ul>
+                    </div>
+                    <p v-if="planEndpointIds.length === 0" class="mt-2 text-[12px] text-error">
+                        没有选择线路，购买这个套餐的用户拿到的订阅是空的。
+                    </p>
                 </div>
             </div>
 
