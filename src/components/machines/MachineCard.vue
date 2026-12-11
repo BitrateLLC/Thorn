@@ -109,7 +109,7 @@ function handleClick() {
                 </p>
             </div>
             <span class="mt-0.5 flex shrink-0 items-center gap-1.5">
-                <RegionFlag :code="machine.region" size="lg" />
+                <RegionFlag :code="machine.region" shape="tile" />
                 <OsIcon :os="machine.os" :os-name="machine.os_name" :arch="machine.arch" />
             </span>
         </header>

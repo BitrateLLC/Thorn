@@ -27,8 +27,8 @@ const titleText = computed(() => {
 
 <template>
     <span
-        class="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[4px]"
-        :class="!logo && 'bg-base-content/10 text-base-content/65'"
+        class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px]"
+        :class="logo ? 'ring-1 ring-base-content/10' : 'bg-base-content/10 text-base-content/65'"
         :style="logo ? { backgroundColor: logo.bg, color: logo.fg ?? '#fff' } : undefined"
         :title="titleText">
         <svg v-if="logo" viewBox="0 0 24 24" class="h-3.5 w-3.5" fill="currentColor" role="img" :aria-label="logo.name">
