@@ -10,6 +10,7 @@ import type {
     UpdateGroupReq,
 } from '../../shared/api/models'
 import ModalShell from '../layout/ModalShell.vue'
+import { groupByCategory, permissionCategoryLabel } from '../../shared/constants/permissions'
 
 interface EditableStatement {
     effect: PolicyEffect
@@ -44,22 +45,7 @@ const grantState = ref<Record<string, '' | PolicyEffect>>({})
 const statements = ref<EditableStatement[]>([])
 const error = ref('')
 
-const groupedPermissions = computed(() => {
-    const map = new Map<string, PermissionView[]>()
-    for (const p of props.permissions) {
-        const list = map.get(p.category) ?? []
-        list.push(p)
-        map.set(p.category, list)
-    }
-    return Array.from(map.entries())
-})
-
-const categoryLabels: Record<string, string> = {
-    access: '访问控制',
-    infrastructure: '基础设施（机器 / 节点 / 日志）',
-    iam: '用户与权限管理',
-    custom: '自定义权限',
-}
+const groupedPermissions = computed(() => groupByCategory(props.permissions))
 
 function splitCsv(raw: string): string[] {
     return raw
@@ -274,7 +260,7 @@ function submit() {
                 <div class="flex flex-col gap-3">
                     <div v-for="[cat, list] in groupedPermissions" :key="cat" class="rounded-lg bg-base-200/50 p-3">
                         <div class="mb-2 text-[11px] font-semibold text-base-content/70">
-                            {{ categoryLabels[cat] ?? cat }}
+                            {{ permissionCategoryLabel(cat) }}
                         </div>
                         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
                             <div

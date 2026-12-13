@@ -16,6 +16,7 @@ import IdcView from '../views/IdcView.vue'
 import PortalView from '../views/portal/PortalView.vue'
 import SubscriptionsView from '../views/subscriptions/SubscriptionsView.vue'
 import UsersView from '../views/users/UsersView.vue'
+import PermissionsView from '../views/users/PermissionsView.vue'
 import SettingsView from '../views/users/SettingsView.vue'
 
 declare module 'vue-router' {
@@ -170,15 +171,14 @@ const routes: RouteRecordRaw[] = [
                 meta: { area: 'admin', module: 'users', child: 'list', permission: 'users:read' },
             },
             {
+                // 权限组已并入权限管理
                 path: 'users/groups',
-                name: 'admin-groups',
-                component: UsersView,
-                meta: { area: 'admin', module: 'users', child: 'groups', permission: 'groups:read' },
+                redirect: '/admin/users/permissions',
             },
             {
                 path: 'users/permissions',
                 name: 'admin-permissions',
-                component: UsersView,
+                component: PermissionsView,
                 meta: { area: 'admin', module: 'users', child: 'permissions', permission: 'groups:read' },
             },
             {

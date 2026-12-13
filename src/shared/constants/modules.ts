@@ -44,7 +44,6 @@ export const MODULES: ModuleMeta[] = [
         children: [
             { id: 'settings', label: 'nav.settings', path: '/admin/users/settings', permission: 'system:read' },
             { id: 'list', label: 'nav.users', path: '/admin/users/list', permission: 'users:read' },
-            { id: 'groups', label: 'nav.groups', path: '/admin/users/groups', permission: 'groups:read' },
             {
                 id: 'permissions',
                 label: 'nav.permissions',
