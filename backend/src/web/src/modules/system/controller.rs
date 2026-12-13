@@ -63,15 +63,13 @@ async fn dashboard(
     principal: AuthPrincipal,
     Query(query): Query<DashboardQuery>,
 ) -> AppResult<Json<DashboardView>> {
-    principal.require_any_admin(&[
-        ("orders:read", "orders"),
-        ("users:read", "users"),
-        ("machines:read", "machines"),
-    ])?;
+    // The dashboard shows aggregates only, so it has its own permissions instead of
+    // borrowing the data permissions of users, orders and machines.
+    principal.require_admin("dashboard:read", "dashboard")?;
     let access = features::DashboardAccess {
-        revenue: principal.has_admin_permission("orders:read", "orders"),
-        users: principal.has_admin_permission("users:read", "users"),
-        traffic: principal.has_admin_permission("machines:read", "machines"),
+        revenue: principal.has_admin_permission("dashboard:revenue", "dashboard"),
+        users: true,
+        traffic: true,
     };
     let view = tokio::task::spawn_blocking(move || {
         features::get_dashboard(&state, &query, access, chrono::Local::now())

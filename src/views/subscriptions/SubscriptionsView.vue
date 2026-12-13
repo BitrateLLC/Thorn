@@ -61,7 +61,8 @@ async function refreshAll() {
                 : Promise.resolve([] as typeof userSubs.value),
             can('orders:read') ? subscriptionApi.listOrders() : Promise.resolve([] as typeof orders.value),
             hasPermission('nodes:read') ? nodeApi.list() : Promise.resolve([] as NodeView[]),
-            hasPermission('users:read') ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
+            // 发放订阅要选用户，所以有发放权限也能拉用户列表
+            can('users:read') || can('subscriptions:create') ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
         ])
         const failed: string[] = []
         const pushErr = (label: string, r: PromiseRejectedResult) => {

@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 11);
+    assert_eq!(first.len(), 12);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[10].version, 11);
+    assert_eq!(first[11].version, 12);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 11);
+    assert_eq!(second.len(), 12);
 }
 
 async fn json_call(
@@ -2657,6 +2657,76 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Support staff: the dashboard's own permission shows aggregates, without revenue
+    // and without access to the customer records behind them.
+    let (status, group) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/groups",
+        &admin_token,
+        json!({
+            "slug": "support",
+            "name": "客服",
+            "is_admin": true,
+            "enabled": true,
+            "grants": [
+                { "code": "admin:access", "effect": "allow" },
+                { "code": "dashboard:read", "effect": "allow" }
+            ],
+            "policies": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        &admin_token,
+        json!({
+            "username": "support-a",
+            "display_name": "Support",
+            "password": "password123",
+            "group_id": group["id"]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, login) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "support-a", "password": "password123", "target": "admin" }),
+    )
+    .await;
+    let support_token = login["token"].as_str().unwrap().to_string();
+    let (status, d) = authed_call(
+        &app,
+        "GET",
+        "/api/v1/dashboard",
+        &support_token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(d["total_users"], 2);
+    assert_eq!(d["today_download_bytes"], 250);
+    assert_eq!(
+        d["total_revenue_cents"], 0,
+        "revenue needs dashboard:revenue"
+    );
+    let (status, _) = authed_call(&app, "GET", "/api/v1/users", &support_token, Value::Null).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = authed_call(
+        &app,
+        "GET",
+        "/api/v1/subscriptions/orders",
+        &support_token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
     // A portal session has no admin access.
     let (_, login) = json_call(

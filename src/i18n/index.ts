@@ -63,6 +63,9 @@ const zh: Dict = {
     'nav.collapse': '收起侧栏',
     'nav.expand': '展开侧栏',
     'nav.brand': 'Thorn 后台',
+    'noAccess.title': '还没有可访问的后台页面',
+    'noAccess.body':
+        '你的账户可以进入后台，但所在权限组还没有勾选任何页面的「查看」权限。请联系管理员在「权限管理」里为权限组开启需要的页面。',
 
     // ── 顶栏 ──
     'topbar.refresh': '刷新',
@@ -155,6 +158,9 @@ const en: Dict = {
     'nav.collapse': 'Collapse sidebar',
     'nav.expand': 'Expand sidebar',
     'nav.brand': 'Thorn Admin',
+    'noAccess.title': 'No admin pages available yet',
+    'noAccess.body':
+        'Your account can enter the admin console, but your group has no page with the View permission. Ask an administrator to enable the pages you need under Permissions.',
 
     // ── Top bar ──
     'topbar.refresh': 'Refresh',

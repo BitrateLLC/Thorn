@@ -16,6 +16,8 @@ export interface ModuleMeta {
     icon: string[]
     /** 二级页面。为空表示这个模块还没拆子项，模块栏不显示下拉箭头。 */
     children: ModuleChild[]
+    /** 没有二级页面的模块自身的查看权限 */
+    permission?: string
 }
 
 /**
@@ -30,6 +32,7 @@ export const MODULES: ModuleMeta[] = [
         path: '/admin/dashboard',
         icon: ['M4.5 17.5a7.5 7.5 0 1 1 15 0', 'M12 17.5 15.2 11', 'M12 19.5h.01'],
         children: [],
+        permission: 'dashboard:read',
     },
     {
         id: 'users',
@@ -112,6 +115,7 @@ export const MODULES: ModuleMeta[] = [
             'M18.5 16.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7Z',
         ],
         children: [],
+        permission: 'gateway:read',
     },
     {
         id: 'idc',
@@ -120,11 +124,43 @@ export const MODULES: ModuleMeta[] = [
         path: '/admin/idc',
         icon: ['M4 5.5h16v5H4ZM4 14h16v5H4Z', 'M7.5 8h.01M7.5 16.5h.01', 'M12 10.5v3.5'],
         children: [],
+        permission: 'idc:read',
     },
 ]
 
 export const DEFAULT_MODULE_ID = MODULES[0].id
 export const DEFAULT_CHILD_ID = MODULES[0].children[0]?.id ?? ''
+
+/**
+ * 按权限动态生成侧边栏：每个页面由自己的查看权限决定是否显示，
+ * 一级菜单在其下至少有一个可见页面时才显示，入口指向第一个可见页面。
+ */
+export function visibleModules(can: (code: string) => boolean): ModuleMeta[] {
+    return MODULES.flatMap((m) => {
+        if (m.children.length === 0) return !m.permission || can(m.permission) ? [m] : []
+        const children = m.children.filter((c) => !c.permission || can(c.permission))
+        return children.length > 0 ? [{ ...m, children, path: children[0].path }] : []
+    })
+}
+
+/** 后台页面列表（侧边栏的叶子），权限矩阵按它分区和排序 */
+export interface AdminPage {
+    moduleId: string
+    moduleLabel: string
+    label: string
+    path: string
+    permission: string
+}
+
+export function adminPages(): AdminPage[] {
+    return MODULES.flatMap((m) =>
+        (m.children.length > 0 ? m.children : [m]).flatMap((c) =>
+            c.permission
+                ? [{ moduleId: m.id, moduleLabel: m.label, label: c.label, path: c.path, permission: c.permission }]
+                : [],
+        ),
+    )
+}
 
 export function findModule(id: string): ModuleMeta | undefined {
     return MODULES.find((m) => m.id === id)

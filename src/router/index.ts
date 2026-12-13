@@ -3,7 +3,7 @@ import { ensureAuthLoaded, ensureSetupState } from '../composables/useAuth'
 import { useToast } from '../composables/useToast'
 import { t } from '../i18n'
 import type { AuthUserView } from '../shared/api/models'
-import { MODULES } from '../shared/constants/modules'
+import { visibleModules } from '../shared/constants/modules'
 import AdminLayout from '../views/admin/AdminLayout.vue'
 import AdminLoginView from '../views/auth/AdminLoginView.vue'
 import PortalLoginView from '../views/auth/PortalLoginView.vue'
@@ -13,6 +13,7 @@ import DashboardOverviewView from '../views/DashboardOverviewView.vue'
 import GatewayView from '../views/GatewayView.vue'
 import HomeView from '../views/HomeView.vue'
 import IdcView from '../views/IdcView.vue'
+import NoAccessView from '../views/admin/NoAccessView.vue'
 import PortalView from '../views/portal/PortalView.vue'
 import SubscriptionsView from '../views/subscriptions/SubscriptionsView.vue'
 import UsersView from '../views/users/UsersView.vue'
@@ -36,20 +37,10 @@ export function isSafeInternalPath(path: unknown): path is string {
     return typeof path === 'string' && path.startsWith('/') && !path.startsWith('//') && !path.includes('\\')
 }
 
-/** Finds the first admin route path the user has PBAC permission to open. */
+/** First admin page in sidebar order the user may view; a notice page when there is none. */
 export function firstAllowedAdminPath(user: AuthUserView): string {
-    for (const mod of MODULES) {
-        if (mod.children.length > 0) {
-            for (const child of mod.children) {
-                if (!child.permission || user.effective_permissions.includes(child.permission)) {
-                    return child.path
-                }
-            }
-        } else {
-            return mod.path
-        }
-    }
-    return '/admin/gateway'
+    const first = visibleModules((code) => user.effective_permissions.includes(code))[0]
+    return first ? (first.children[0]?.path ?? first.path) : '/admin/no-access'
 }
 
 const routes: RouteRecordRaw[] = [
@@ -92,12 +83,19 @@ const routes: RouteRecordRaw[] = [
         component: AdminLayout,
         meta: { area: 'admin', requiresAuth: true, requiresAdmin: true },
         children: [
-            { path: '', redirect: '/admin/dashboard' },
+            // 后台首页：跳到第一个有权限的页面（在路由守卫里处理）
+            { path: '', name: 'admin-home', component: NoAccessView, meta: { area: 'admin' } },
+            {
+                path: 'no-access',
+                name: 'admin-no-access',
+                component: NoAccessView,
+                meta: { area: 'admin' },
+            },
             {
                 path: 'dashboard',
                 name: 'admin-dashboard',
                 component: DashboardOverviewView,
-                meta: { area: 'admin', module: 'dashboard', child: '' },
+                meta: { area: 'admin', module: 'dashboard', child: '', permission: 'dashboard:read' },
             },
             {
                 path: 'nodes',
@@ -185,13 +183,13 @@ const routes: RouteRecordRaw[] = [
                 path: 'gateway',
                 name: 'admin-gateway',
                 component: GatewayView,
-                meta: { area: 'admin', module: 'gateway', child: '' },
+                meta: { area: 'admin', module: 'gateway', child: '', permission: 'gateway:read' },
             },
             {
                 path: 'idc',
                 name: 'admin-idc',
                 component: IdcView,
-                meta: { area: 'admin', module: 'idc', child: '' },
+                meta: { area: 'admin', module: 'idc', child: '', permission: 'idc:read' },
             },
         ],
     },
@@ -244,6 +242,11 @@ router.beforeEach(async (to) => {
         if (user.session_scope !== 'admin') {
             pushToast('info', t('auth.route.needAdminLogin'))
             return { name: 'admin-login', query: { redirect: to.fullPath } }
+        }
+        if (to.name === 'admin-home') return firstAllowedAdminPath(user)
+        if (to.name === 'admin-no-access') {
+            const first = firstAllowedAdminPath(user)
+            if (first !== to.path) return first
         }
         const neededPerm = to.meta.permission
         if (neededPerm && !user.effective_permissions.includes(neededPerm)) {

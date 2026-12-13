@@ -22,7 +22,7 @@ import type {
 import { iamApi } from '../../shared/api/modules/iam'
 import { findModule } from '../../shared/constants/modules'
 import PermissionMatrix from '../../components/users/PermissionMatrix.vue'
-import { groupByCategory, permissionCategoryLabel } from '../../shared/constants/permissions'
+import { groupBySection, ORPHAN_CATEGORY, permissionSection } from '../../shared/constants/permissions'
 
 type Pane = 'group' | 'catalog' | 'simulate'
 
@@ -129,7 +129,7 @@ const selectedMatrixPermissions = computed(() => {
             name: gr.code,
             resource: gr.code.split(':')[0],
             action: gr.code.split(':')[1] ?? '',
-            category: '__orphan',
+            category: ORPHAN_CATEGORY,
             description: '',
             is_system: false,
             created_at: 0,
@@ -175,12 +175,10 @@ const catalogCategories = computed(() => {
     const q = catalogQuery.value.trim().toLowerCase()
     const list = q
         ? permissions.value.filter((p) =>
-              [p.code, p.name, p.description, permissionCategoryLabel(p.category)].some((s) =>
-                  s.toLowerCase().includes(q),
-              ),
+              [p.code, p.name, p.description, permissionSection(p).label].some((s) => s.toLowerCase().includes(q)),
           )
         : permissions.value
-    return groupByCategory(list)
+    return groupBySection(list)
 })
 
 function holdersOf(code: string) {
@@ -813,9 +811,9 @@ onMounted(async () => {
                     </button>
                 </header>
 
-                <div v-for="[cat, list] in catalogCategories" :key="cat">
+                <div v-for="{ id: cat, label: catLabel, items: list } in catalogCategories" :key="cat">
                     <div class="flex items-center gap-2 border-b border-base-300/50 bg-base-content/[0.025] px-5 py-2">
-                        <span class="micro">{{ permissionCategoryLabel(cat) }}</span>
+                        <span class="micro">{{ catLabel }}</span>
                         <span class="num text-[12px] text-base-content/40">{{ list.length }}</span>
                     </div>
                     <ul class="divide-y divide-base-300/50 border-b border-base-300/50">

@@ -147,7 +147,11 @@ async fn list_users(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<Json<Vec<UserView>>> {
-    principal.require_admin("users:read", "users")?;
+    // Granting a subscription means picking a user, so that also lists users.
+    principal.require_any_admin(&[
+        ("users:read", "users"),
+        ("subscriptions:create", "subscriptions"),
+    ])?;
     Ok(Json(features::list_users(&state)?))
 }
 

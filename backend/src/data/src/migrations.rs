@@ -76,6 +76,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0011_structured_permissions",
         sql: include_str!("../../../migrations/0011_structured_permissions.sql"),
     },
+    Migration {
+        version: 12,
+        name: "0012_page_access_permissions",
+        sql: include_str!("../../../migrations/0012_page_access_permissions.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {
@@ -311,5 +316,77 @@ mod tests {
             policies[1]["conditions"]["regions"],
             serde_json::json!(["HK"])
         );
+    }
+
+    #[test]
+    fn page_access_migration_keeps_what_each_group_could_see() {
+        let conn = SqliteConnection::open(":memory:").unwrap();
+        let (old, rest) = MIGRATIONS.split_at(11);
+        assert_eq!(rest[0].name, "0012_page_access_permissions");
+        for m in old {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO permission_groups (slug, name, is_admin, enabled, policies_json, created_at, updated_at)
+             VALUES ('support', 'Support', 1, 1, '[]', 0, 0), ('finance', 'Finance', 1, 1, '[]', 0, 0);
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'admin:access', 'allow' FROM permission_groups WHERE slug IN ('support', 'finance');
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'users:read', 'allow' FROM permission_groups WHERE slug = 'support';
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'orders:read', 'allow' FROM permission_groups WHERE slug = 'finance';",
+        )
+        .unwrap();
+
+        conn.exec_batch(rest[0].sql).unwrap();
+
+        assert_eq!(
+            grants_of(&conn, "support"),
+            [
+                "admin:access=allow",
+                "dashboard:read=allow",
+                "gateway:read=allow",
+                "idc:read=allow",
+                "users:read=allow",
+            ]
+        );
+        assert_eq!(
+            grants_of(&conn, "finance"),
+            [
+                "admin:access=allow",
+                "dashboard:read=allow",
+                "dashboard:revenue=allow",
+                "gateway:read=allow",
+                "idc:read=allow",
+                "orders:read=allow",
+            ]
+        );
+        // A denied admin entry gains nothing.
+        assert_eq!(
+            grants_of(&conn, "members"),
+            [
+                "admin:access=deny",
+                "portal:access=allow",
+                "profile:update=allow"
+            ]
+        );
+        let total: i64 = conn
+            .query_one("SELECT COUNT(*) FROM permissions WHERE is_system = 1", &[])
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(grants_of(&conn, "administrators").len() as i64, total);
+
+        let stale: i64 = conn
+            .query_one(
+                "SELECT COUNT(*) FROM permissions WHERE category IN ('iam', 'infrastructure', 'subscription')",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(stale, 0);
     }
 }
