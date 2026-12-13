@@ -1,8 +1,11 @@
 ﻿<script setup lang="ts">
+import { useToast } from '../../composables/useToast'
 import { ref, watch } from 'vue'
 import type { MachineView } from '../../shared/api/models'
 import { randomSecret } from '../../shared/utils/format'
 import ModalShell from '../layout/ModalShell.vue'
+
+const { pushToast } = useToast()
 
 const REGION_PRESETS = ['HK', 'JP', 'SG', 'US', 'TW', 'KR', 'DE', 'GB', 'FR', 'NL', 'CA', 'AU', 'CN', 'IN', 'RU', 'BR']
 const GIB = 1024 * 1024 * 1024
@@ -38,7 +41,6 @@ const publicHost = ref('')
 const trafficLimitGb = ref<string | number>('')
 const expiresDate = ref('')
 const remark = ref('')
-const error = ref('')
 
 // Track whether user actually modified quota or expiry so remark-only edits preserve exact bytes & timestamps.
 const limitDirty = ref(false)
@@ -77,7 +79,6 @@ watch(
     () => [props.open, props.editing] as const,
     ([isOpen, item]) => {
         if (!isOpen) return
-        error.value = ''
         limitDirty.value = false
         expiresDirty.value = false
         if (item) {
@@ -108,13 +109,12 @@ function regenerateToken() {
 }
 
 function submit() {
-    error.value = ''
     if (!machineId.value.trim()) {
-        error.value = '请输入 Machine ID（例如 hk-01）'
+        pushToast('error', '请输入 Machine ID（例如 hk-01）')
         return
     }
     if (!name.value.trim()) {
-        error.value = '请输入机器显示名称'
+        pushToast('error', '请输入机器显示名称')
         return
     }
 
@@ -125,13 +125,13 @@ function submit() {
         if (rawLimit !== '') {
             const gb = Number(rawLimit)
             if (!Number.isFinite(gb) || gb < 0) {
-                error.value = '流量上限必须为非负数字（GiB）'
+                pushToast('error', '流量上限必须为非负数字（GiB）')
                 return
             }
             if (gb > 0) {
                 const bytes = Math.round(gb * GIB)
                 if (!Number.isSafeInteger(bytes) || bytes > Number.MAX_SAFE_INTEGER) {
-                    error.value = '流量上限超出允许范围'
+                    pushToast('error', '流量上限超出允许范围')
                     return
                 }
                 limitBytes = bytes
@@ -141,7 +141,7 @@ function submit() {
 
     const regionVal = region.value.trim().toUpperCase() || null
     if (regionVal && !/^[A-Z0-9-]{1,8}$/.test(regionVal)) {
-        error.value = '地区码仅支持 1~8 位字母、数字或连字符（如 HK、US）'
+        pushToast('error', '地区码仅支持 1~8 位字母、数字或连字符（如 HK、US）')
         return
     }
 
@@ -150,7 +150,7 @@ function submit() {
         const rawExpires = expiresDate.value.trim()
         expiresUnix = dateInputToUnix(rawExpires)
         if (rawExpires !== '' && expiresUnix === null) {
-            error.value = '请输入有效的到期日期（1970 年及之后）'
+            pushToast('error', '请输入有效的到期日期（1970 年及之后）')
             return
         }
     }
@@ -176,11 +176,6 @@ function submit() {
         subtitle="机器 ID 与 Token 会写入 agent.json，供 Rose 建立长连接"
         width="max-w-xl"
         @close="emit('close')">
-        <div v-if="error" class="mb-3 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2 text-[11.5px] text-error">
-            <span class="dot dot-error mt-1.5" />
-            {{ error }}
-        </div>
-
         <form id="machine-form" class="flex flex-col gap-3.5" @submit.prevent="submit">
             <div>
                 <label class="field-label" for="machine-id">Machine ID</label>

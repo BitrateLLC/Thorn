@@ -17,6 +17,10 @@ const emit = defineEmits<{
 
 // 整栏收起（64px 图标栏）
 const collapsed = ref(false)
+
+/** 构建时的 git tag；收起侧边栏时只显示 tag 本身（去掉 -3-gabc1234 / -dirty 后缀） */
+const version = __APP_VERSION__
+const shortVersion = version.match(/^v?\d+\.\d+\.\d+/)?.[0] ?? version.slice(0, 7)
 const expanded = computed(() => !collapsed.value)
 
 // 每个根项各自记住展开状态，切到别的模块不会把上面的收起来
@@ -169,6 +173,17 @@ function activate(m: ModuleMeta) {
                     </button>
                 </div>
             </div>
+        </div>
+
+        <!-- 版本号 -->
+        <div
+            class="mx-1.5 mt-1.5 hidden shrink-0 items-center border-t border-base-300/60 pt-2 md:flex"
+            :class="expanded ? 'gap-2 px-2' : 'justify-center'"
+            :title="`Thorn ${version}`">
+            <span class="dot dot-live shrink-0" :class="expanded ? '' : 'hidden'" />
+            <span class="num truncate text-base-content/45" :class="expanded ? 'text-[12px]' : 'text-[10.5px]'">
+                {{ expanded ? version : shortVersion }}
+            </span>
         </div>
 
         <!-- 右缘收起 / 展开手柄 -->

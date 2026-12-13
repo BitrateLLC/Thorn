@@ -7,9 +7,11 @@ import Select from '../../components/ui/Select.vue'
 const TemplateManager = defineAsyncComponent(() => import('../../components/subscriptions/TemplateManager.vue'))
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
+import { systemApi } from '../../shared/api/modules/system'
+import type { MailSecurity, NotificationSettingsReq, NotificationSettingsView } from '../../shared/api/models'
 
 const { pushToast } = useToast()
-const { hasPermission } = useAuth()
+const { hasPermission, user } = useAuth()
 const canUpdate = hasPermission('system:update')
 
 type SectionId = 'site' | 'security' | 'subscription' | 'nodes' | 'mail' | 'notify' | 'templates'
@@ -35,7 +37,7 @@ const sections: { id: SectionId; label: string; icon: string[] }[] = [
 
 const active = ref<SectionId>('site')
 
-/** 设置数据：先落 localStorage，接口就绪后替换为 API */
+/** 站点、安全、订阅、节点设置：暂存 localStorage；邮件与通知设置保存在服务端 */
 const STORAGE_KEY = 'thorn-settings'
 const defaults = {
     site_name: 'Thorn',
@@ -50,13 +52,6 @@ const defaults = {
     trial_days: 3,
     report_interval: 15,
     auto_sync: true,
-    smtp_host: '',
-    smtp_port: 465,
-    smtp_user: '',
-    smtp_pass: '',
-    smtp_from: '',
-    tg_token: '',
-    tg_chat_id: '',
 }
 type Settings = typeof defaults
 
@@ -65,18 +60,133 @@ const form = ref<Settings>({ ...defaults })
 onMounted(() => {
     try {
         const raw = localStorage.getItem(STORAGE_KEY)
-        if (raw) form.value = { ...defaults, ...JSON.parse(raw) }
+        // 旧版把邮件与 Telegram 设置也存在这里，只取仍属于本地的字段
+        if (raw) {
+            const saved = JSON.parse(raw) as Partial<Settings>
+            form.value = { ...defaults }
+            for (const key of Object.keys(defaults) as (keyof Settings)[]) {
+                if (key in saved) (form.value as Record<string, unknown>)[key] = saved[key]
+            }
+        }
     } catch {
         /* ignore */
     }
+    void loadNotify()
 })
 
-function save() {
+// ---- 邮件与 Telegram 通知（服务端） ----
+const notify = ref<NotificationSettingsReq>({
+    mail: {
+        enabled: false,
+        host: '',
+        port: 465,
+        security: 'tls',
+        username: '',
+        password: '',
+        from_address: '',
+        from_name: '',
+    },
+    telegram: { enabled: false, bot_token: '', chat_id: '', api_base: '' },
+    events: {
+        machine_offline: true,
+        sync_failed: true,
+        order_paid: true,
+        expiry_reminder: true,
+        expiry_reminder_days: 3,
+    },
+})
+/** 服务端是否已保存密码 / Token（它们不会返回给浏览器） */
+const passwordSet = ref(false)
+const tokenSet = ref(false)
+
+function applyNotify(v: NotificationSettingsView) {
+    const { password_set, ...mail } = v.mail
+    const { bot_token_set, ...telegram } = v.telegram
+    notify.value = {
+        mail: { ...mail, password: '' },
+        telegram: { ...telegram, bot_token: '' },
+        events: { ...v.events },
+    }
+    passwordSet.value = password_set
+    tokenSet.value = bot_token_set
+}
+
+function errorText(err: unknown) {
+    return err instanceof Error ? err.message : String(err)
+}
+
+async function loadNotify() {
+    try {
+        applyNotify(await systemApi.getNotifications())
+    } catch (err) {
+        pushToast('error', `读取通知设置失败：${errorText(err)}`)
+    }
+}
+
+const SECURITY_PORTS: Record<MailSecurity, number> = { tls: 465, starttls: 587, none: 25 }
+const securityOptions = [
+    { value: 'tls', label: 'SSL / TLS（465）' },
+    { value: 'starttls', label: 'STARTTLS（587）' },
+    { value: 'none', label: '不加密（25，仅内网中继）' },
+]
+// 切换加密方式时，端口还是默认值就跟着换
+watch(
+    () => notify.value.mail.security,
+    (next, prev) => {
+        if (prev && notify.value.mail.port === SECURITY_PORTS[prev]) notify.value.mail.port = SECURITY_PORTS[next]
+    },
+)
+
+const testMailTo = ref('')
+watch(
+    () => user.value?.email,
+    (email) => {
+        if (email && !testMailTo.value) testMailTo.value = email
+    },
+    { immediate: true },
+)
+const testingMail = ref(false)
+const testingTelegram = ref(false)
+
+async function sendTestMail() {
+    if (!testMailTo.value.trim()) {
+        pushToast('warning', '请填写测试收件地址')
+        return
+    }
+    testingMail.value = true
+    try {
+        await systemApi.testMail(notify.value.mail, testMailTo.value.trim())
+        pushToast('success', `测试邮件已发送到 ${testMailTo.value.trim()}`)
+    } catch (err) {
+        pushToast('error', errorText(err))
+    } finally {
+        testingMail.value = false
+    }
+}
+
+async function sendTestTelegram() {
+    testingTelegram.value = true
+    try {
+        await systemApi.testTelegram(notify.value.telegram)
+        pushToast('success', '测试消息已发送，请查看 Telegram')
+    } catch (err) {
+        pushToast('error', errorText(err))
+    } finally {
+        testingTelegram.value = false
+    }
+}
+
+const saving = ref(false)
+async function save() {
+    saving.value = true
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(form.value))
+        applyNotify(await systemApi.updateNotifications(notify.value))
         pushToast('success', '系统设置已保存')
     } catch (err) {
-        pushToast('error', `保存失败: ${err instanceof Error ? err.message : String(err)}`)
+        pushToast('error', `保存失败：${errorText(err)}`)
+    } finally {
+        saving.value = false
     }
 }
 
@@ -102,6 +212,7 @@ const sessionOptions = [
                     v-if="canUpdate"
                     type="button"
                     class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]"
+                    :disabled="saving"
                     @click="save">
                     保存设置
                 </button>
@@ -270,14 +381,21 @@ const sessionOptions = [
                     <section v-else-if="active === 'mail'" class="flex flex-col gap-5">
                         <div class="panel p-5">
                             <h2 class="text-[16px] font-semibold">邮件设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">用于发送验证码、订阅到期提醒等通知。</p>
+                            <p class="sub mt-1 !text-[12.5px]">通过 SMTP 给用户发送订阅到期提醒等邮件。</p>
                         </div>
                         <div class="panel divide-y divide-base-300/60">
-                            <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-3">
-                                <div class="sm:col-span-2">
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">启用邮件发送</div>
+                                    <p class="sub mt-1 !text-[12.5px]">关闭时不会发出任何邮件，测试邮件除外。</p>
+                                </div>
+                                <Switch v-model="notify.mail.enabled" label="启用邮件发送" />
+                            </div>
+                            <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_9rem_13rem]">
+                                <div>
                                     <label class="field-label !text-[13px] !normal-case">SMTP 主机</label>
                                     <input
-                                        v-model="form.smtp_host"
+                                        v-model="notify.mail.host"
                                         type="text"
                                         class="input input-sm num w-full"
                                         placeholder="smtp.example.com" />
@@ -285,28 +403,100 @@ const sessionOptions = [
                                 <div>
                                     <label class="field-label !text-[13px] !normal-case">端口</label>
                                     <input
-                                        v-model.number="form.smtp_port"
+                                        v-model.number="notify.mail.port"
                                         type="number"
+                                        min="1"
+                                        max="65535"
                                         class="input input-sm num w-full" />
+                                </div>
+                                <div>
+                                    <label class="field-label !text-[13px] !normal-case">加密方式</label>
+                                    <Select v-model="notify.mail.security" :options="securityOptions" />
                                 </div>
                             </div>
                             <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-2">
                                 <div>
                                     <label class="field-label !text-[13px] !normal-case">用户名</label>
-                                    <input v-model="form.smtp_user" type="text" class="input input-sm w-full" />
+                                    <input
+                                        v-model="notify.mail.username"
+                                        type="text"
+                                        autocomplete="off"
+                                        class="input input-sm w-full"
+                                        placeholder="留空表示不认证" />
                                 </div>
                                 <div>
                                     <label class="field-label !text-[13px] !normal-case">密码 / 授权码</label>
-                                    <input v-model="form.smtp_pass" type="password" class="input input-sm w-full" />
+                                    <input
+                                        v-model="notify.mail.password"
+                                        type="password"
+                                        autocomplete="new-password"
+                                        class="input input-sm w-full"
+                                        :placeholder="passwordSet ? '已保存，留空则不修改' : ''" />
+                                </div>
+                            </div>
+                            <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-2">
+                                <div>
+                                    <label class="field-label !text-[13px] !normal-case">发件人地址</label>
+                                    <input
+                                        v-model="notify.mail.from_address"
+                                        type="email"
+                                        class="input input-sm num w-full"
+                                        placeholder="noreply@example.com" />
+                                </div>
+                                <div>
+                                    <label class="field-label !text-[13px] !normal-case">发件人名称</label>
+                                    <input
+                                        v-model="notify.mail.from_name"
+                                        type="text"
+                                        class="input input-sm w-full"
+                                        placeholder="Thorn" />
                                 </div>
                             </div>
                             <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">发件人地址</label>
-                                <input
-                                    v-model="form.smtp_from"
-                                    type="email"
-                                    class="input input-sm num w-full"
-                                    placeholder="noreply@example.com" />
+                                <label class="field-label !text-[13px] !normal-case">发送测试邮件</label>
+                                <div class="flex flex-col gap-2 sm:flex-row">
+                                    <input
+                                        v-model="testMailTo"
+                                        type="email"
+                                        class="input input-sm num w-full sm:max-w-sm"
+                                        placeholder="收件地址" />
+                                    <button
+                                        v-if="canUpdate"
+                                        type="button"
+                                        class="btn btn-sm h-8 min-h-8 border-base-300 bg-base-100 px-3.5 text-[12.5px] font-normal shadow-none"
+                                        :disabled="testingMail"
+                                        @click="sendTestMail">
+                                        <span v-if="testingMail" class="loading loading-spinner loading-xs" />
+                                        发送测试邮件
+                                    </button>
+                                </div>
+                                <p class="sub mt-1.5 !text-[12.5px]">使用当前页面上的设置发送，不需要先保存。</p>
+                            </div>
+                        </div>
+                        <div class="panel divide-y divide-base-300/60">
+                            <div class="px-5 py-3.5">
+                                <h3 class="text-[14px] font-semibold">邮件通知</h3>
+                            </div>
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">订阅到期提醒</div>
+                                    <p class="sub mt-1 !text-[12.5px]">
+                                        给填写了邮箱的用户发提醒；同一个到期时间只提醒一次，续费后会重新提醒。
+                                    </p>
+                                </div>
+                                <Switch v-model="notify.events.expiry_reminder" label="订阅到期提醒" />
+                            </div>
+                            <div v-if="notify.events.expiry_reminder" class="px-5 py-4">
+                                <label class="field-label !text-[13px] !normal-case">提前天数</label>
+                                <div class="flex items-center gap-2">
+                                    <input
+                                        v-model.number="notify.events.expiry_reminder_days"
+                                        type="number"
+                                        min="1"
+                                        max="30"
+                                        class="input input-sm num w-24" />
+                                    <span class="text-[13px] text-base-content/60">天（1–30）</span>
+                                </div>
                             </div>
                         </div>
                     </section>
@@ -318,25 +508,94 @@ const sessionOptions = [
                     <section v-else class="flex flex-col gap-5">
                         <div class="panel p-5">
                             <h2 class="text-[16px] font-semibold">通知设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">Telegram 机器人推送节点异常与订阅提醒。</p>
+                            <p class="sub mt-1 !text-[12.5px]">
+                                通过 Telegram 机器人向管理员推送机器离线、下发失败与新订单。
+                            </p>
                         </div>
                         <div class="panel divide-y divide-base-300/60">
-                            <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">Bot Token</label>
-                                <input
-                                    v-model="form.tg_token"
-                                    type="password"
-                                    class="input input-sm num w-full"
-                                    placeholder="123456:ABC-DEF..." />
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">启用 Telegram 通知</div>
+                                    <p class="sub mt-1 !text-[12.5px]">关闭时不会推送任何消息，测试消息除外。</p>
+                                </div>
+                                <Switch v-model="notify.telegram.enabled" label="启用 Telegram 通知" />
+                            </div>
+                            <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-2">
+                                <div>
+                                    <label class="field-label !text-[13px] !normal-case">Bot Token</label>
+                                    <input
+                                        v-model="notify.telegram.bot_token"
+                                        type="password"
+                                        autocomplete="new-password"
+                                        class="input input-sm num w-full"
+                                        :placeholder="tokenSet ? '已保存，留空则不修改' : '123456:ABC-DEF...'" />
+                                    <p class="sub mt-1.5 !text-[12.5px]">
+                                        在 Telegram 里找 @BotFather 创建机器人获得。
+                                    </p>
+                                </div>
+                                <div>
+                                    <label class="field-label !text-[13px] !normal-case">Chat ID</label>
+                                    <input
+                                        v-model="notify.telegram.chat_id"
+                                        type="text"
+                                        class="input input-sm num w-full"
+                                        placeholder="-1001234567890" />
+                                    <p class="sub mt-1.5 !text-[12.5px]">
+                                        接收通知的群组、频道或个人；机器人需已在其中。
+                                    </p>
+                                </div>
                             </div>
                             <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">Chat ID</label>
+                                <label class="field-label !text-[13px] !normal-case">API 地址（可选）</label>
                                 <input
-                                    v-model="form.tg_chat_id"
-                                    type="text"
+                                    v-model="notify.telegram.api_base"
+                                    type="url"
                                     class="input input-sm num w-full"
-                                    placeholder="-1001234567890" />
-                                <p class="sub mt-1.5 !text-[12.5px]">群组或频道的 Chat ID，用于接收通知。</p>
+                                    placeholder="https://api.telegram.org" />
+                                <p class="sub mt-1.5 !text-[12.5px]">
+                                    面板无法直连 Telegram 时，可填反向代理地址；也可以给面板设置 HTTPS_PROXY 环境变量。
+                                </p>
+                            </div>
+                            <div v-if="canUpdate" class="px-5 py-4">
+                                <button
+                                    type="button"
+                                    class="btn btn-sm h-8 min-h-8 border-base-300 bg-base-100 px-3.5 text-[12.5px] font-normal shadow-none"
+                                    :disabled="testingTelegram"
+                                    @click="sendTestTelegram">
+                                    <span v-if="testingTelegram" class="loading loading-spinner loading-xs" />
+                                    发送测试消息
+                                </button>
+                                <span class="sub ml-2 !text-[12.5px]">使用当前页面上的设置，不需要先保存。</span>
+                            </div>
+                        </div>
+                        <div class="panel divide-y divide-base-300/60">
+                            <div class="px-5 py-3.5">
+                                <h3 class="text-[14px] font-semibold">推送哪些事件</h3>
+                            </div>
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">机器离线与恢复</div>
+                                    <p class="sub mt-1 !text-[12.5px]">
+                                        Agent 断开超过 2 分钟推送离线，重新连上后推送恢复；短暂重连不打扰。
+                                    </p>
+                                </div>
+                                <Switch v-model="notify.events.machine_offline" label="机器离线与恢复" />
+                            </div>
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">节点下发失败</div>
+                                    <p class="sub mt-1 !text-[12.5px]">
+                                        Agent 报告无法应用下发的节点配置时推送错误原因。
+                                    </p>
+                                </div>
+                                <Switch v-model="notify.events.sync_failed" label="节点下发失败" />
+                            </div>
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">新订单已支付</div>
+                                    <p class="sub mt-1 !text-[12.5px]">支付回调或手动确认收款后推送订单信息。</p>
+                                </div>
+                                <Switch v-model="notify.events.order_paid" label="新订单已支付" />
                             </div>
                         </div>
                     </section>

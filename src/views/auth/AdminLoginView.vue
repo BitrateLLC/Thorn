@@ -19,12 +19,10 @@ const { t } = useI18n()
 const username = ref('')
 const password = ref('')
 const submitting = ref(false)
-const error = ref('')
 
 async function handleSubmit() {
-    error.value = ''
     if (!username.value.trim() || !password.value) {
-        error.value = t('auth.err.credentials')
+        pushToast('error', t('auth.err.credentials'))
         return
     }
     submitting.value = true
@@ -38,7 +36,7 @@ async function handleSubmit() {
                 : firstAllowedAdminPath(res.user)
         void router.replace(target)
     } catch (err) {
-        error.value = errorText(err)
+        pushToast('error', errorText(err))
         password.value = ''
     } finally {
         submitting.value = false
@@ -48,14 +46,6 @@ async function handleSubmit() {
 
 <template>
     <AuthShell variant="admin" :title="t('auth.admin.title')" :subtitle="t('auth.admin.sub')">
-        <div
-            v-if="error"
-            role="alert"
-            class="mt-6 flex items-start gap-2 rounded-xl bg-error/10 px-3.5 py-3 text-[13.5px] text-error">
-            <span class="dot dot-error mt-1.5" />
-            <span>{{ error }}</span>
-        </div>
-
         <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
             <FormField size="md" :label="t('auth.username')" for="admin-username">
                 <input

@@ -25,7 +25,6 @@ const confirm = ref('')
 const setupToken = ref('')
 const submitting = ref(false)
 const attempted = ref(false)
-const error = ref('')
 
 const minLen = ref(getCachedAuthConfig()?.setup_min_password_len ?? 8)
 const tokenRequired = ref(getCachedAuthConfig()?.setup_token_required ?? false)
@@ -75,7 +74,6 @@ const show = (msg: string) => (attempted.value ? msg : '')
 
 async function handleSubmit() {
     attempted.value = true
-    error.value = ''
     if (usernameError.value || passwordError.value || confirmError.value || tokenError.value) return
     submitting.value = true
     try {
@@ -90,7 +88,7 @@ async function handleSubmit() {
         void router.replace(firstAllowedAdminPath(res.user))
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
-        error.value = serverText(msg)
+        pushToast('error', serverText(msg))
         // 别人抢先完成了初始化：直接去登录页
         if (msg.includes('已完成初始化')) {
             pushToast('info', serverText(msg))
@@ -104,14 +102,6 @@ async function handleSubmit() {
 
 <template>
     <AuthShell variant="setup" :title="t('auth.setup.title')" :subtitle="t('auth.setup.sub')">
-        <div
-            v-if="error"
-            role="alert"
-            class="mt-6 flex items-start gap-2 rounded-xl bg-error/10 px-3.5 py-3 text-[13.5px] text-error">
-            <span class="dot dot-error mt-1.5" />
-            <span>{{ error }}</span>
-        </div>
-
         <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
             <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <FormField

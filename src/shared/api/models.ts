@@ -589,3 +589,48 @@ export interface SubscriptionPreviewResponse {
     /** 线路缺失或不可达的原因 */
     issues: string[]
 }
+
+// ---- 邮件与 Telegram 通知 ----
+
+export type MailSecurity = 'tls' | 'starttls' | 'none'
+
+export interface MailSettings {
+    enabled: boolean
+    host: string
+    port: number
+    security: MailSecurity
+    username: string
+    /** 留空表示保留已保存的密码 */
+    password: string
+    from_address: string
+    from_name: string
+}
+
+export interface TelegramSettings {
+    enabled: boolean
+    /** 留空表示保留已保存的 Token */
+    bot_token: string
+    chat_id: string
+    /** 为空时使用 https://api.telegram.org */
+    api_base: string
+}
+
+export interface NotifyEvents {
+    machine_offline: boolean
+    sync_failed: boolean
+    order_paid: boolean
+    expiry_reminder: boolean
+    expiry_reminder_days: number
+}
+
+export interface NotificationSettingsView {
+    mail: Omit<MailSettings, 'password'> & { password_set: boolean }
+    telegram: Omit<TelegramSettings, 'bot_token'> & { bot_token_set: boolean }
+    events: NotifyEvents
+}
+
+export interface NotificationSettingsReq {
+    mail: MailSettings
+    telegram: TelegramSettings
+    events: NotifyEvents
+}

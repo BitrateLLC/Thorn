@@ -223,6 +223,7 @@ fn log_sync_error_changes(
             e.revision,
             format!("{what}: {}", e.error),
         );
+        state.notify.sync_failed(state, machine_id, &what, &e.error);
     }
     if current.is_empty() && !previous.is_empty() {
         state.logs.append(

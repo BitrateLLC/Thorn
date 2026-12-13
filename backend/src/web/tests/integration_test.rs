@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 12);
+    assert_eq!(first.len(), 13);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[11].version, 12);
+    assert_eq!(first[12].version, 13);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 12);
+    assert_eq!(second.len(), 13);
 }
 
 async fn json_call(
@@ -2875,4 +2875,159 @@ async fn only_the_super_admin_group_is_builtin() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["user"]["group_slug"], "customers");
     assert_eq!(body["user"]["can_access_portal"], true);
+}
+
+#[tokio::test]
+async fn notification_settings_keep_secrets_and_send_test_messages() {
+    use axum::extract::{Path, State};
+    use http::StatusCode;
+    use std::sync::{Arc, Mutex};
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let token = setup_first_admin(&app, "first-admin-pw").await;
+    let uri = "/api/v1/system/notifications";
+
+    // Defaults: everything off, reminders three days ahead.
+    let (status, view) = authed_call(&app, "GET", uri, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["mail"]["enabled"], false);
+    assert_eq!(view["mail"]["port"], 465);
+    assert_eq!(view["events"]["expiry_reminder_days"], 3);
+
+    // Enabling Telegram without a token is refused.
+    let (status, body) = authed_call(
+        &app,
+        "PUT",
+        uri,
+        &token,
+        json!({ "telegram": { "enabled": true, "chat_id": "42" } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("Bot Token"), "{body}");
+
+    // A mock Bot API that records what it is sent.
+    /// (bot path segment, request body) of every sendMessage call.
+    type Seen = Arc<Mutex<Vec<(String, Value)>>>;
+    let seen: Seen = Arc::default();
+    let mock = axum::Router::new()
+        .route(
+            "/{bot}/sendMessage",
+            axum::routing::post(
+                |State(seen): State<Seen>,
+                 Path(bot): Path<String>,
+                 axum::Json(body): axum::Json<Value>| async move {
+                    seen.lock().unwrap().push((bot.clone(), body));
+                    if bot == "botgood-token" {
+                        axum::Json(json!({ "ok": true, "result": {} }))
+                    } else {
+                        axum::Json(json!({ "ok": false, "description": "Unauthorized" }))
+                    }
+                },
+            ),
+        )
+        .with_state(seen.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let (status, view) = authed_call(
+        &app,
+        "PUT",
+        uri,
+        &token,
+        json!({
+            "mail": {
+                "enabled": true, "host": "smtp.example.com", "port": 587, "security": "starttls",
+                "username": "mailer", "password": "smtp-secret", "from_address": "noreply@example.com"
+            },
+            "telegram": { "enabled": true, "bot_token": "good-token", "chat_id": " 42 ", "api_base": api_base },
+            "events": { "machine_offline": true, "sync_failed": false, "order_paid": true,
+                        "expiry_reminder": true, "expiry_reminder_days": 5 }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    // Secrets never come back; only whether they are set.
+    assert_eq!(view["mail"]["password_set"], true);
+    assert_eq!(view["telegram"]["bot_token_set"], true);
+    assert!(!view.to_string().contains("smtp-secret"));
+    assert!(!view.to_string().contains("good-token"));
+    assert_eq!(view["telegram"]["chat_id"], "42");
+    assert_eq!(view["mail"]["security"], "starttls");
+
+    // Saving again with empty secrets keeps the stored ones.
+    let mut resend = view.clone();
+    resend["mail"]["password"] = json!("");
+    resend["telegram"]["bot_token"] = json!("");
+    resend["mail"]["port"] = json!(465);
+    let (status, view) = authed_call(&app, "PUT", uri, &token, resend).await;
+    assert_eq!(status, StatusCode::OK, "{view}");
+    assert_eq!(view["mail"]["password_set"], true);
+    assert_eq!(view["mail"]["port"], 465);
+
+    // The test message uses the stored token when the page leaves it empty.
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/system/notifications/test-telegram",
+        &token,
+        json!({ "telegram": { "chat_id": "42", "api_base": api_base } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "botgood-token");
+        assert_eq!(seen[0].1["chat_id"], "42");
+        assert_eq!(seen[0].1["parse_mode"], "HTML");
+    }
+
+    // A token the Bot API rejects reports Telegram's reason.
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/system/notifications/test-telegram",
+        &token,
+        json!({ "telegram": { "bot_token": "bad", "chat_id": "42", "api_base": api_base } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("Unauthorized"), "{body}");
+
+    // A bad recipient is caught before any connection is made.
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/system/notifications/test-mail",
+        &token,
+        json!({ "mail": view["mail"], "to": "not-an-address" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("收件地址"), "{body}");
+
+    // Reading needs system:read; a portal user has none.
+    let (_, user) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        &token,
+        json!({ "username": "plain", "display_name": "Plain", "password": "password123", "group_id": 2 }),
+    )
+    .await;
+    let (_, login) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "plain", "password": "password123" }),
+    )
+    .await;
+    if let Some(user_token) = login["token"].as_str() {
+        let (status, _) = authed_call(&app, "GET", uri, user_token, Value::Null).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{user}");
+    }
 }

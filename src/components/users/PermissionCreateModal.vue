@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { useToast } from '../../composables/useToast'
 import { ref, watch } from 'vue'
 import type { CreatePermissionReq } from '../../shared/api/models'
 import ModalShell from '../layout/ModalShell.vue'
+
+const { pushToast } = useToast()
 
 const props = defineProps<{
     open: boolean
@@ -18,7 +21,6 @@ const action = ref('')
 const name = ref('')
 const category = ref('custom')
 const description = ref('')
-const error = ref('')
 
 watch(
     () => props.open,
@@ -29,7 +31,6 @@ watch(
         name.value = ''
         category.value = 'custom'
         description.value = ''
-        error.value = ''
     },
 )
 
@@ -37,11 +38,11 @@ function submit() {
     const r = resource.value.trim().toLowerCase()
     const a = action.value.trim().toLowerCase()
     if (!r || !a) {
-        error.value = '请填写资源与操作（例如 gateway / read）'
+        pushToast('error', '请填写资源与操作（例如 gateway / read）')
         return
     }
     if (!name.value.trim()) {
-        error.value = '请填写权限名称'
+        pushToast('error', '请填写权限名称')
         return
     }
     emit('create', {
@@ -62,11 +63,6 @@ function submit() {
         subtitle="注册新的 PBAC 权限标识（格式 resource:action），供权限组授予或拒绝"
         width="max-w-md"
         @close="emit('close')">
-        <div v-if="error" class="mb-3 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2 text-[11.5px] text-error">
-            <span class="dot dot-error mt-1.5" />
-            {{ error }}
-        </div>
-
         <form id="perm-create-form" class="flex flex-col gap-3.5" @submit.prevent="submit">
             <div class="grid grid-cols-2 gap-3">
                 <div>

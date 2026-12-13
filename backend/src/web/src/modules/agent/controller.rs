@@ -72,6 +72,7 @@ async fn serve_socket(socket: WebSocket, state: AppState, machine_id: String, re
         None,
         format!("agent WebSocket connected from {remote_addr}"),
     );
+    state.notify.machine_connected(&state, &machine_id);
 
     let (mut ws_tx, mut ws_rx) = socket.split();
 
@@ -182,6 +183,7 @@ async fn serve_socket(socket: WebSocket, state: AppState, machine_id: String, re
         None,
         format!("agent WebSocket disconnected ({remote_addr})"),
     );
+    state.notify.machine_disconnected(&state, &machine_id);
     tracing::info!(
         event = "agent.disconnected",
         machine_id = %machine_id,

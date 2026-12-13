@@ -6,6 +6,8 @@ use axum::http::HeaderValue;
 use modules::iam::repositories::IamRepository;
 use modules::machines::repositories::MachineRepository;
 use modules::nodes::repositories::NodeRepository;
+use modules::notify::notifier::Notifier;
+use modules::notify::repositories::NotifyRepository;
 use modules::subscriptions::payment::PaymentRegistry;
 use modules::subscriptions::repositories::SubscriptionRepository;
 use modules::system::repositories::{DashboardRepository, SyncLogRepository};
@@ -31,6 +33,7 @@ pub struct AppState {
     pub trust_proxy: bool,
     pub allow_register: bool,
     pub login_limiter: LoginRateLimiter,
+    pub notify: Notifier,
 }
 
 impl AppState {
@@ -49,7 +52,8 @@ impl AppState {
             logs: SyncLogRepository::new(conn.clone()),
             dashboard: DashboardRepository::new(conn.clone()),
             iam: IamRepository::new(conn.clone()),
-            subscriptions: SubscriptionRepository::new(conn),
+            subscriptions: SubscriptionRepository::new(conn.clone()),
+            notify: Notifier::new(NotifyRepository::new(conn)),
             payments: PaymentRegistry::default(),
             hub: AgentHub::new(),
             trust_proxy,
@@ -67,6 +71,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::machines::controller::routes())
         .merge(modules::nodes::controller::routes())
         .merge(modules::subscriptions::controller::routes())
+        .merge(modules::notify::controller::routes())
         .with_state(state);
 
     let router = if let Some(dir) = static_dir {

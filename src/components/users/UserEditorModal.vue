@@ -1,8 +1,11 @@
 <script setup lang="ts">
+import { useToast } from '../../composables/useToast'
 import { computed, ref, watch } from 'vue'
 import type { CreateUserReq, PermissionGroupView, UpdateUserReq, UserView } from '../../shared/api/models'
 import ModalShell from '../layout/ModalShell.vue'
 import Select from '../ui/Select.vue'
+
+const { pushToast } = useToast()
 
 const props = defineProps<{
     open: boolean
@@ -28,13 +31,11 @@ const groupOptions = computed(() =>
 )
 const enabled = ref(true)
 const remark = ref('')
-const error = ref('')
 
 watch(
     () => [props.open, props.editing] as const,
     ([isOpen, item]) => {
         if (!isOpen) return
-        error.value = ''
         if (item) {
             username.value = item.username
             displayName.value = item.display_name
@@ -68,18 +69,17 @@ watch(
 )
 
 function submit() {
-    error.value = ''
     if (!groupId.value) {
-        error.value = '请选择所属权限组'
+        pushToast('error', '请选择所属权限组')
         return
     }
     if (props.editing) {
         if (!displayName.value.trim()) {
-            error.value = '请输入显示名称'
+            pushToast('error', '请输入显示名称')
             return
         }
         if (password.value && password.value.length < 6) {
-            error.value = '重置密码至少需要 6 位字符'
+            pushToast('error', '重置密码至少需要 6 位字符')
             return
         }
         emit('update', props.editing.id, {
@@ -94,11 +94,11 @@ function submit() {
     }
 
     if (!username.value.trim()) {
-        error.value = '请输入用户名'
+        pushToast('error', '请输入用户名')
         return
     }
     if (password.value.length < 6) {
-        error.value = '初始密码至少需要 6 位字符'
+        pushToast('error', '初始密码至少需要 6 位字符')
         return
     }
     emit('create', {
@@ -120,11 +120,6 @@ function submit() {
         subtitle="用户通过所属权限组继承 PBAC 策略与后台访问资格"
         width="max-w-lg"
         @close="emit('close')">
-        <div v-if="error" class="mb-3 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2 text-[11.5px] text-error">
-            <span class="dot dot-error mt-1.5" />
-            {{ error }}
-        </div>
-
         <form id="user-editor-form" class="flex flex-col gap-3.5" @submit.prevent="submit">
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>

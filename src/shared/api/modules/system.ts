@@ -1,5 +1,13 @@
 import { httpRequest } from '../../http/client'
-import type { DashboardView, OverviewResponse, SyncLogView } from '../models'
+import type {
+    DashboardView,
+    MailSettings,
+    NotificationSettingsReq,
+    NotificationSettingsView,
+    OverviewResponse,
+    SyncLogView,
+    TelegramSettings,
+} from '../models'
 
 export const systemApi = {
     getOverview: () => httpRequest<OverviewResponse>('/api/v1/overview'),
@@ -16,4 +24,21 @@ export const systemApi = {
         if (machineId) params.set('machine_id', machineId)
         return httpRequest<SyncLogView[]>(`/api/v1/logs?${params.toString()}`)
     },
+    getNotifications: () => httpRequest<NotificationSettingsView>('/api/v1/system/notifications'),
+    updateNotifications: (body: NotificationSettingsReq) =>
+        httpRequest<NotificationSettingsView>('/api/v1/system/notifications', {
+            method: 'PUT',
+            body: JSON.stringify(body),
+        }),
+    /** 用页面上（未必已保存）的设置发一封测试邮件 */
+    testMail: (mail: MailSettings, to: string) =>
+        httpRequest<{ ok: boolean }>('/api/v1/system/notifications/test-mail', {
+            method: 'POST',
+            body: JSON.stringify({ mail, to }),
+        }),
+    testTelegram: (telegram: TelegramSettings) =>
+        httpRequest<{ ok: boolean }>('/api/v1/system/notifications/test-telegram', {
+            method: 'POST',
+            body: JSON.stringify({ telegram }),
+        }),
 }

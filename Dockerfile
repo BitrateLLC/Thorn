@@ -7,6 +7,8 @@ COPY package.json package-lock.json* ./
 RUN npm ci
 COPY index.html tsconfig.json vite.config.ts ./
 COPY src/ ./src/
+# 侧边栏显示的版本号；镜像里没有 .git，不传时显示 dev
+ARG THORN_VERSION
 RUN npm run build
 
 # ---- Stage 2: Build Rust backend with embedded frontend dist ----

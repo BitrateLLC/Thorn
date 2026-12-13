@@ -35,6 +35,12 @@ rand.workspace = true
 sha2.workspace = true
 x25519-dalek.workspace = true
 
+# 邮件与通知
+lettre.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+webpki-roots.workspace = true
+
 # 结构化日志与观测
 tracing.workspace = true
 tracing-subscriber.workspace = true

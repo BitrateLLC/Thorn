@@ -33,7 +33,7 @@ jobs:
             is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
             is_latest_stable: ${{ steps.resolve.outputs.is_latest_stable }}
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v5
               with:
                   fetch-depth: 0
                   fetch-tags: true
@@ -88,16 +88,19 @@ jobs:
         needs: meta
         runs-on: ubuntu-24.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v5
 
             - name: Setup Node.js
-              uses: actions/setup-node@v4
+              uses: actions/setup-node@v5
               with:
                   node-version: 22
                   cache: npm
                   cache-dependency-path: package-lock.json
 
             - name: Install dependencies & build dist
+              env:
+                  # 侧边栏显示的版本号
+                  THORN_VERSION: ${{ needs.meta.outputs.version }}
               run: |
                   npm ci
                   npm run build
@@ -118,14 +121,14 @@ jobs:
                   ls -lh release-assets/
 
             - name: Upload raw frontend dist for backend embedding
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@v6
               with:
                   name: frontend-dist
                   path: dist
                   if-no-files-found: error
 
             - name: Upload frontend release archive
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@v6
               with:
                   name: release-frontend
                   path: release-assets/*
@@ -136,10 +139,10 @@ jobs:
         needs: frontend
         runs-on: ubuntu-24.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v5
 
             - name: Download built frontend dist
-              uses: actions/download-artifact@v4
+              uses: actions/download-artifact@v7
               with:
                   name: frontend-dist
                   path: dist
@@ -153,7 +156,7 @@ jobs:
               uses: dtolnay/rust-toolchain@stable
 
             - name: Cache Cargo artifacts
-              uses: actions/cache@v4
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -187,10 +190,10 @@ jobs:
                       expected_elf: 'ARM aarch64'
                       cross: true
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v5
 
             - name: Download built frontend dist
-              uses: actions/download-artifact@v4
+              uses: actions/download-artifact@v7
               with:
                   name: frontend-dist
                   path: dist
@@ -207,7 +210,7 @@ jobs:
                   sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
             - name: Cache Cargo artifacts
-              uses: actions/cache@v4
+              uses: actions/cache@v5
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -267,14 +270,14 @@ jobs:
                   ls -lh release-assets/
 
             - name: Upload release archives (${{ matrix.arch }})
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@v6
               with:
                   name: release-${{ matrix.arch }}
                   path: release-assets/*
                   if-no-files-found: error
 
             - name: Upload embedded binary for Docker (${{ matrix.arch }})
-              uses: actions/upload-artifact@v4
+              uses: actions/upload-artifact@v6
               with:
                   name: docker-bin-${{ matrix.arch }}
                   path: docker-bin/${{ matrix.arch }}/thorn-panel
@@ -288,10 +291,10 @@ jobs:
             contents: read
             packages: write
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v5
 
             - name: Download prebuilt embedded binaries
-              uses: actions/download-artifact@v4
+              uses: actions/download-artifact@v7
               with:
                   pattern: docker-bin-*
                   path: docker-bin
@@ -307,13 +310,13 @@ jobs:
                   ls -lh docker-bin/linux-*/thorn-panel
 
             - name: Set up QEMU
-              uses: docker/setup-qemu-action@v3
+              uses: docker/setup-qemu-action@v4
 
             - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@v3
+              uses: docker/setup-buildx-action@v4
 
             - name: Smoke test runtime-prebuilt image (amd64)
-              uses: docker/build-push-action@v6
+              uses: docker/build-push-action@v7
               with:
                   context: .
                   file: ./Dockerfile
@@ -343,7 +346,7 @@ jobs:
 
             - name: Log in to GitHub Container Registry (GHCR)
               if: needs.meta.outputs.is_release_tag == 'true'
-              uses: docker/login-action@v3
+              uses: docker/login-action@v4
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -351,7 +354,7 @@ jobs:
 
             - name: Extract Docker metadata
               id: docker_meta
-              uses: docker/metadata-action@v5
+              uses: docker/metadata-action@v6
               with:
                   images: ghcr.io/${{ github.repository }}
                   tags: |
@@ -360,7 +363,7 @@ jobs:
                       type=raw,value=latest,enable=${{ needs.meta.outputs.is_latest_stable == 'true' }}
 
             - name: Build and push multi-arch Docker image (port 8080)
-              uses: docker/build-push-action@v6
+              uses: docker/build-push-action@v7
               with:
                   context: .
                   file: ./Dockerfile
@@ -378,8 +381,20 @@ jobs:
         permissions:
             contents: write
         steps:
+            # Release notes are built from the commits since the previous tag,
+            # so the full history and tags are needed.
+            - uses: actions/checkout@v5
+              with:
+                  fetch-depth: 0
+
+            - name: Generate release notes
+              shell: bash
+              run: |
+                  python3 .github/scripts/release_notes.py "${GITHUB_REF_NAME}" > release-notes.md
+                  cat release-notes.md
+
             - name: Download all release archives
-              uses: actions/download-artifact@v4
+              uses: actions/download-artifact@v7
               with:
                   pattern: release-*
                   path: release-assets
@@ -393,10 +408,10 @@ jobs:
                   cat SHA256SUMS.txt
 
             - name: Create GitHub Release
-              uses: softprops/action-gh-release@v2
+              uses: softprops/action-gh-release@v3
               with:
                   prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
-                  generate_release_notes: true
+                  body_path: release-notes.md
                   files: |
                       release-assets/*.tar.gz
                       release-assets/SHA256SUMS.txt

@@ -28,6 +28,13 @@ pub async fn confirm_order_paid(
         true,
     )?;
     let _ = sync_online_node_users(state, None, "order confirmed paid").await;
+    state.notify.order_paid(
+        &order.order_no,
+        &user.username,
+        &plan.name,
+        order.amount_cents,
+        &order.currency,
+    );
 
     let users_by_id = HashMap::from([(user.id, user.username)]);
     let plans_by_id = HashMap::from([(plan.id, plan.name)]);

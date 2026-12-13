@@ -34,6 +34,12 @@ sha2 = "0.10"                                                                   
 x25519-dalek = { version = "2", features = ["static_secrets"] }                       # 由 Reality 私钥推导订阅所需公钥
 rand = "0.9"                                                                         # 生成安全随机 Machine Token
 
+# ---- 邮件与通知（rustls + ring，内置根证书，不依赖系统证书库）----
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] } # SMTP 发信
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] } # Telegram Bot API 调用
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] } # TLS（ring 作为加密后端）
+webpki-roots = "1"                                                                   # Mozilla 根证书（Docker 镜像里也能用）
+
 # ---- 结构化日志与观测 ----
 tracing = "0.1"                                                                      # 结构化事件与异步 Span 埋点
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }   # 日志过滤与 compact / JSON 格式化输出

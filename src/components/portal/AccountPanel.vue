@@ -18,8 +18,6 @@ const { t } = useI18n()
 const dialog = ref<'profile' | 'password' | null>(null)
 const saving = ref(false)
 const attempted = ref(false)
-/** 服务端返回的错误，显示在表单里而不是一闪而过的提示 */
-const serverError = ref('')
 
 const displayName = ref('')
 const email = ref('')
@@ -54,7 +52,6 @@ function open(which: 'profile' | 'password') {
     newPassword.value = ''
     confirmPassword.value = ''
     attempted.value = false
-    serverError.value = ''
     dialog.value = which
 }
 
@@ -64,13 +61,12 @@ function close() {
 
 async function save(payload: Parameters<typeof updateProfile>[0], done: string) {
     saving.value = true
-    serverError.value = ''
     try {
         await updateProfile(payload)
         dialog.value = null
         pushToast('success', done)
     } catch (err) {
-        serverError.value = errorText(err)
+        pushToast('error', errorText(err))
     } finally {
         saving.value = false
     }
@@ -149,7 +145,6 @@ function savePassword() {
                         class="input auth-input w-full"
                         placeholder="you@example.com" />
                 </FormField>
-                <p v-if="serverError" role="alert" class="text-[13.5px] text-error">{{ serverError }}</p>
             </form>
             <template #footer>
                 <button type="button" class="portal-btn-ghost" @click="close">{{ t('common.cancel') }}</button>
@@ -207,7 +202,6 @@ function savePassword() {
                         autocomplete="new-password"
                         :invalid="!!shown(confirmError)" />
                 </FormField>
-                <p v-if="serverError" role="alert" class="text-[13.5px] text-error">{{ serverError }}</p>
             </form>
             <template #footer>
                 <button type="button" class="portal-btn-ghost" @click="close">{{ t('common.cancel') }}</button>

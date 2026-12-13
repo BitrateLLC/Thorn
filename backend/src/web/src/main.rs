@@ -9,6 +9,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let log_cfg = LogConfig::from_env();
     let _log_guard = init_logging(&log_cfg)?;
 
+    // Mail and Telegram use rustls; make ring the process-wide crypto provider.
+    let _ = thorn_web::modules::notify::telegram::crypto_provider().install_default();
+
     let cfg = PanelConfig::from_env();
     let sqlite_ver = SqliteConnection::sqlite_version()?;
     tracing::info!(
@@ -57,6 +60,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     tracing::warn!(error = %err, "periodic subscription expiry reaper failed");
                 }
             }
+        }
+    });
+
+    // Subscription expiry reminders by mail; each subscription once per end date.
+    let reminder_state = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(600));
+        loop {
+            interval.tick().await;
+            reminder_state.notify.send_expiry_reminders().await;
         }
     });
 

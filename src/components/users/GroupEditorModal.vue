@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useToast } from '../../composables/useToast'
 import { ref, watch } from 'vue'
 import type {
     CreateGroupReq,
@@ -12,6 +13,8 @@ import type {
 import ModalShell from '../layout/ModalShell.vue'
 import PermissionMatrix from './PermissionMatrix.vue'
 import Select from '../ui/Select.vue'
+
+const { pushToast } = useToast()
 
 interface EditableStatement {
     effect: PolicyEffect
@@ -44,7 +47,6 @@ const isAdmin = ref(false)
 const enabled = ref(true)
 const grantState = ref<Record<string, '' | PolicyEffect>>({})
 const statements = ref<EditableStatement[]>([])
-const error = ref('')
 
 const EFFECT_OPTIONS = [
     { value: 'allow', label: '允许' },
@@ -62,7 +64,6 @@ watch(
     () => [props.open, props.editing] as const,
     ([isOpen, item]) => {
         if (!isOpen) return
-        error.value = ''
         const map: Record<string, '' | PolicyEffect> = {}
         if (item) {
             slug.value = item.slug
@@ -120,13 +121,12 @@ function removeStatement(idx: number) {
 }
 
 function submit() {
-    error.value = ''
     if (!props.editing && !slug.value.trim()) {
-        error.value = '请输入权限组标识（如 region-ops）'
+        pushToast('error', '请输入权限组标识（如 region-ops）')
         return
     }
     if (!name.value.trim()) {
-        error.value = '请输入权限组名称'
+        pushToast('error', '请输入权限组名称')
         return
     }
 
@@ -139,7 +139,7 @@ function submit() {
         const s = statements.value[i]
         const actions = splitCsv(s.actionsText)
         if (actions.length === 0) {
-            error.value = `第 ${i + 1} 条 PBAC 策略至少需要填写一个 action（如 machines:*）`
+            pushToast('error', `第 ${i + 1} 条 PBAC 策略至少需要填写一个 action（如 machines:*）`)
             return
         }
         const resources = splitCsv(s.resourcesText)
@@ -195,11 +195,6 @@ function submit() {
         subtitle="显式拒绝 (Deny) 优先于允许 (Allow)，未命中任何策略时默认拒绝"
         width="max-w-3xl"
         @close="emit('close')">
-        <div v-if="error" class="mb-3 flex items-start gap-2 rounded-lg bg-error/10 px-3 py-2 text-[11.5px] text-error">
-            <span class="dot dot-error mt-1.5" />
-            {{ error }}
-        </div>
-
         <form id="group-editor-form" class="flex flex-col gap-5" @submit.prevent="submit">
             <!-- 基本属性 -->
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

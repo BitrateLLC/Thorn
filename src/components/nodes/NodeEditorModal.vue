@@ -1,4 +1,5 @@
 ﻿<script setup lang="ts">
+import { useToast } from '../../composables/useToast'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import ModalShell from '../layout/ModalShell.vue'
 import FormField from '../ui/FormField.vue'
@@ -17,6 +18,8 @@ import {
 } from '../../shared/constants/protocols'
 import { randomBase64Bytes, randomSecret, randomUuid } from '../../shared/utils/format'
 
+const { pushToast } = useToast()
+
 const props = defineProps<{
     open: boolean
     editing: NodeView | null
@@ -32,8 +35,6 @@ const emit = defineEmits<{
 }>()
 
 const activeTab = ref<'form' | 'json'>('form')
-/** 非校验类的提示（密钥生成失败、复制失败、构建配置失败等）。 */
-const notice = ref('')
 /** 第一次点保存之后才把校验问题标红，避免一打开表单就满屏报错。 */
 const showIssues = ref(false)
 const advancedOpen = ref(false)
@@ -261,7 +262,6 @@ function splitCsv(raw: string): string[] {
 
 function resetFormForCreate() {
     activeTab.value = 'form'
-    notice.value = ''
     showIssues.value = false
     advancedOpen.value = false
     activeSection.value = 'protocol'
@@ -948,7 +948,6 @@ const KEYGEN_UNSUPPORTED =
     '当前浏览器无法生成 X25519 密钥（需要较新的浏览器且通过 HTTPS 访问），请在服务器上运行 `xray x25519` 后粘贴'
 
 async function generateRealityKeys() {
-    notice.value = ''
     try {
         const pair = (await crypto.subtle.generateKey(X25519_ALGO, true, ['deriveBits'])) as CryptoKeyPair
         const jwk = await crypto.subtle.exportKey('jwk', pair.privateKey)
@@ -956,15 +955,14 @@ async function generateRealityKeys() {
         realityPrivateKey.value = jwk.d
         realityPublicKey.value = jwk.x
     } catch {
-        notice.value = KEYGEN_UNSUPPORTED
+        pushToast('error', KEYGEN_UNSUPPORTED)
     }
 }
 
 async function derivePublicKey() {
-    notice.value = ''
     const raw = fromBase64Url(realityPrivateKey.value)
     if (!raw || raw.length !== 32) {
-        notice.value = '私钥不是有效的 base64url 32 字节 X25519 密钥，无法推导公钥'
+        pushToast('error', '私钥不是有效的 base64url 32 字节 X25519 密钥，无法推导公钥')
         return
     }
     try {
@@ -979,7 +977,7 @@ async function derivePublicKey() {
         if (!jwk.x) throw new Error('missing public key')
         realityPublicKey.value = jwk.x
     } catch {
-        notice.value = KEYGEN_UNSUPPORTED
+        pushToast('error', KEYGEN_UNSUPPORTED)
     }
 }
 
@@ -1242,14 +1240,6 @@ function rowIssue(idx: number): string | undefined {
     return issues.value.find((i) => i.field.startsWith(`user:${idx}:`))?.message
 }
 
-const bannerText = computed(() => {
-    if (notice.value) return notice.value
-    if (showIssues.value && issues.value.length > 0) return issues.value[0].message
-    return ''
-})
-
-const bannerMore = computed(() => (notice.value || !showIssues.value ? 0 : Math.max(0, issues.value.length - 1)))
-
 // ───────────────────────── 用户列表 ─────────────────────────
 
 interface UserColumn {
@@ -1409,15 +1399,16 @@ async function copyPreview() {
         copied.value = true
         setTimeout(() => (copied.value = false), 1500)
     } catch {
-        notice.value = '复制失败：浏览器未授予剪贴板权限'
+        pushToast('error', '复制失败：浏览器未授予剪贴板权限')
     }
 }
 
 function submit() {
-    notice.value = ''
     showIssues.value = true
     const first = issues.value[0]
     if (first) {
+        const more = issues.value.length - 1
+        pushToast('error', more > 0 ? `${first.message}（另有 ${more} 处需要修改）` : first.message)
         activeTab.value = 'form'
         goSection(first.section)
         return
@@ -1427,7 +1418,7 @@ function submit() {
     try {
         cfg = buildConfigObject()
     } catch (e) {
-        notice.value = `附加配置 JSON 无效：${e instanceof Error ? e.message : String(e)}`
+        pushToast('error', `附加配置 JSON 无效：${e instanceof Error ? e.message : String(e)}`)
         return
     }
 
@@ -1479,19 +1470,6 @@ function submit() {
 
         <!-- JSON 预览 -->
         <div v-if="activeTab === 'json'" class="flex flex-col gap-3 p-4">
-            <div v-if="bannerText">
-                <div class="rounded-lg border border-error/40 bg-base-100 shadow-sm">
-                    <div
-                        role="alert"
-                        class="flex items-start gap-2.5 rounded-lg bg-error/10 px-3 py-2 text-[12px] text-error">
-                        <span class="dot dot-error mt-[5px]" />
-                        <span class="min-w-0 flex-1 leading-relaxed">{{ bannerText }}</span>
-                        <span v-if="bannerMore > 0" class="num shrink-0 text-[11px] text-error/75">
-                            另有 {{ bannerMore }} 处
-                        </span>
-                    </div>
-                </div>
-            </div>
             <div class="code-surface overflow-hidden bg-base-100">
                 <div class="flex items-center justify-between gap-2 border-b border-base-300/70 px-3 py-2">
                     <span class="flex items-center gap-2">
@@ -1574,20 +1552,6 @@ function submit() {
                 class="flex min-w-0 flex-col gap-3 p-4"
                 novalidate
                 @submit.prevent="submit">
-                <!-- 提示条：吸顶，滚动时始终可见 -->
-                <div v-if="bannerText" class="sticky top-0 z-20 -mb-1 pb-1">
-                    <div class="rounded-lg border border-error/40 bg-base-100 shadow-sm">
-                        <div
-                            role="alert"
-                            class="flex items-start gap-2.5 rounded-lg bg-error/10 px-3 py-2 text-[12px] text-error">
-                            <span class="dot dot-error mt-[5px]" />
-                            <span class="min-w-0 flex-1 leading-relaxed">{{ bannerText }}</span>
-                            <span v-if="bannerMore > 0" class="num shrink-0 text-[11px] text-error/75">
-                                另有 {{ bannerMore }} 处
-                            </span>
-                        </div>
-                    </div>
-                </div>
                 <!-- ① 协议 -->
                 <EditorSection
                     id="protocol"
