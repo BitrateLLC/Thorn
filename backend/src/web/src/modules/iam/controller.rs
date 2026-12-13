@@ -156,7 +156,7 @@ async fn create_user(
     principal: AuthPrincipal,
     Json(req): Json<CreateUserReq>,
 ) -> AppResult<(StatusCode, Json<UserView>)> {
-    principal.require_admin("users:write", "users")?;
+    principal.require_admin("users:create", "users")?;
     let created =
         tokio::task::spawn_blocking(move || features::create_user(&state, &principal, req))
             .await
@@ -170,7 +170,7 @@ async fn update_user(
     Path(id): Path<i64>,
     Json(req): Json<UpdateUserReq>,
 ) -> AppResult<Json<UserView>> {
-    principal.require_admin("users:write", "users")?;
+    principal.require_admin("users:update", "users")?;
     let prev_enabled = state.iam.get_user(id)?.map(|u| u.enabled);
     let state_for_blocking = state.clone();
     let updated = tokio::task::spawn_blocking(move || {
@@ -198,7 +198,7 @@ async fn delete_user(
     principal: AuthPrincipal,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    principal.require_admin("users:write", "users")?;
+    principal.require_admin("users:delete", "users")?;
     features::delete_user(&state, &principal, id)?;
     let _ = crate::modules::subscriptions::projection::sync_online_node_users(
         &state,
@@ -213,8 +213,12 @@ async fn list_groups(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<Json<Vec<PermissionGroupView>>> {
-    // Allow either groups:read or users:write (so user managers can populate the group selector)
-    principal.require_any_admin(&[("groups:read", "groups"), ("users:write", "users")])?;
+    // The user editor needs the group list to assign a group.
+    principal.require_any_admin(&[
+        ("groups:read", "groups"),
+        ("users:create", "users"),
+        ("users:update", "users"),
+    ])?;
     Ok(Json(features::list_groups(&state)?))
 }
 
@@ -223,7 +227,7 @@ async fn create_group(
     principal: AuthPrincipal,
     Json(req): Json<CreateGroupReq>,
 ) -> AppResult<(StatusCode, Json<PermissionGroupView>)> {
-    principal.require_admin("groups:write", "groups")?;
+    principal.require_admin("groups:create", "groups")?;
     Ok((
         StatusCode::CREATED,
         Json(features::create_group(&state, req)?),
@@ -236,7 +240,7 @@ async fn update_group(
     Path(id): Path<i64>,
     Json(req): Json<UpdateGroupReq>,
 ) -> AppResult<Json<PermissionGroupView>> {
-    principal.require_admin("groups:write", "groups")?;
+    principal.require_admin("groups:update", "groups")?;
     Ok(Json(features::update_group(&state, id, req)?))
 }
 
@@ -245,7 +249,7 @@ async fn delete_group(
     principal: AuthPrincipal,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    principal.require_admin("groups:write", "groups")?;
+    principal.require_admin("groups:delete", "groups")?;
     features::delete_group(&state, id)?;
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
@@ -254,7 +258,7 @@ async fn list_permissions(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<Json<Vec<PermissionView>>> {
-    principal.require_admin("groups:read", "permissions")?;
+    principal.require_admin("groups:read", "groups")?;
     Ok(Json(features::list_permissions(&state)?))
 }
 
@@ -263,7 +267,7 @@ async fn create_permission(
     principal: AuthPrincipal,
     Json(req): Json<CreatePermissionReq>,
 ) -> AppResult<(StatusCode, Json<PermissionView>)> {
-    principal.require_admin("groups:write", "permissions")?;
+    principal.require_admin("groups:create", "groups")?;
     Ok((
         StatusCode::CREATED,
         Json(features::create_permission(&state, req)?),
@@ -275,7 +279,7 @@ async fn delete_permission(
     principal: AuthPrincipal,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    principal.require_admin("groups:write", "permissions")?;
+    principal.require_admin("groups:delete", "groups")?;
     features::delete_permission(&state, id)?;
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
@@ -285,6 +289,6 @@ async fn evaluate_pbac(
     principal: AuthPrincipal,
     Json(req): Json<EvaluatePbacReq>,
 ) -> AppResult<Json<EvalDecision>> {
-    principal.require_admin("groups:read", "pbac")?;
+    principal.require_admin("groups:read", "groups")?;
     Ok(Json(features::evaluate_pbac(&state, req)?))
 }

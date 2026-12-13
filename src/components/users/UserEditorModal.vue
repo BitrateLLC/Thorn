@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { CreateUserReq, PermissionGroupView, UpdateUserReq, UserView } from '../../shared/api/models'
 import ModalShell from '../layout/ModalShell.vue'
+import Select from '../ui/Select.vue'
 
 const props = defineProps<{
     open: boolean
@@ -21,6 +22,10 @@ const displayName = ref('')
 const email = ref('')
 const password = ref('')
 const groupId = ref<number>(0)
+
+const groupOptions = computed(() =>
+    props.groups.map((g) => ({ value: g.id, label: `${g.name}（${g.is_admin ? '管理员组' : '普通组'}）` })),
+)
 const enabled = ref(true)
 const remark = ref('')
 const error = ref('')
@@ -146,12 +151,8 @@ function submit() {
 
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
-                    <label class="field-label" for="u-group">所属权限组</label>
-                    <select id="u-group" v-model.number="groupId" class="select select-sm w-full">
-                        <option v-for="g in groups" :key="g.id" :value="g.id">
-                            {{ g.name }} ({{ g.is_admin ? '管理员组' : '普通组' }})
-                        </option>
-                    </select>
+                    <label class="field-label">所属权限组</label>
+                    <Select v-model="groupId" :options="groupOptions" placeholder="选择权限组" class="w-full" />
                 </div>
                 <div>
                     <label class="field-label" for="u-email">邮箱</label>

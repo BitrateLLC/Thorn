@@ -10,7 +10,7 @@ pub fn update_my_profile(
     principal: &AuthPrincipal,
     req: UpdateProfileReq,
 ) -> AppResult<AuthUserView> {
-    principal.require_portal("portal:profile", "portal")?;
+    principal.require_portal("profile:update", "profile")?;
     let display_name = req.display_name.trim().to_string();
     if display_name.is_empty() {
         return Err(AppError::bad_request("显示名称不能为空"));

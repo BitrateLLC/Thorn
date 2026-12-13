@@ -5,9 +5,12 @@ import Switch from '../../components/ui/Switch.vue'
 import Select from '../../components/ui/Select.vue'
 // Monaco 体积较大，切到「模板管理」时再按需加载
 const TemplateManager = defineAsyncComponent(() => import('../../components/subscriptions/TemplateManager.vue'))
+import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 
 const { pushToast } = useToast()
+const { hasPermission } = useAuth()
+const canUpdate = hasPermission('system:update')
 
 type SectionId = 'site' | 'security' | 'subscription' | 'nodes' | 'mail' | 'notify' | 'templates'
 
@@ -95,7 +98,11 @@ const sessionOptions = [
     <div class="flex min-h-full flex-col">
         <ModuleHeader title="系统设置">
             <template #actions>
-                <button type="button" class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]" @click="save">
+                <button
+                    v-if="canUpdate"
+                    type="button"
+                    class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]"
+                    @click="save">
                     保存设置
                 </button>
             </template>

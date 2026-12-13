@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 9);
+    assert_eq!(first.len(), 11);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[8].version, 9);
+    assert_eq!(first[10].version, 11);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 9);
+    assert_eq!(second.len(), 11);
 }
 
 async fn json_call(
@@ -359,7 +359,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .expect("lockout attempt");
     assert_eq!(lockout_attempt.status(), StatusCode::BAD_REQUEST);
 
-    // 6. Privilege escalation prevention: user-manager with `users:write` (no `groups:write`)
+    // 6. Privilege escalation prevention: user-manager with `users:*` (no `groups:update`)
     let um_group_resp = app
         .clone()
         .oneshot(
@@ -377,7 +377,9 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
                         "grants": [
                             { "code": "admin:access", "effect": "allow" },
                             { "code": "users:read", "effect": "allow" },
-                            { "code": "users:write", "effect": "allow" }
+                            { "code": "users:create", "effect": "allow" },
+                            { "code": "users:update", "effect": "allow" },
+                            { "code": "users:delete", "effect": "allow" }
                         ],
                         "policies": []
                     })
@@ -2670,4 +2672,137 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+}
+
+async fn authed_call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+    body: Value,
+) -> (http::StatusCode, Value) {
+    use tower::ServiceExt;
+    let resp = app
+        .clone()
+        .oneshot(
+            http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (
+        status,
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    )
+}
+
+#[tokio::test]
+async fn only_the_super_admin_group_is_builtin() {
+    use http::StatusCode;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let token = setup_first_admin(&app, "first-admin-pw").await;
+
+    let (status, groups) = authed_call(&app, "GET", "/api/v1/groups", &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let id_of = |slug: &str| {
+        groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["slug"] == slug)
+            .unwrap_or_else(|| panic!("group {slug} missing"))["id"]
+            .as_i64()
+            .unwrap()
+    };
+    for g in groups.as_array().unwrap() {
+        assert_eq!(
+            g["is_system"],
+            g["slug"] == "administrators",
+            "is_system of {}",
+            g["slug"]
+        );
+    }
+    let (admins, operators, members) = (
+        id_of("administrators"),
+        id_of("operators"),
+        id_of("members"),
+    );
+
+    let (status, body) = authed_call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/groups/{admins}"),
+        &token,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    for id in [operators, members] {
+        let (status, body) = authed_call(
+            &app,
+            "DELETE",
+            &format!("/api/v1/groups/{id}"),
+            &token,
+            Value::Null,
+        )
+        .await;
+        assert!(status.is_success(), "delete group #{id}: {status} {body}");
+    }
+
+    // With no non-admin group left, registration is refused with a clear error.
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        json!({ "username": "early", "password": "password123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // Once another portal group exists, new users join it instead of the deleted members group.
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/groups",
+        &token,
+        json!({
+            "slug": "customers",
+            "name": "Customers",
+            "description": "",
+            "is_admin": false,
+            "enabled": true,
+            "grants": [
+                { "code": "portal:access", "effect": "allow" },
+                { "code": "profile:update", "effect": "allow" }
+            ],
+            "policies": []
+        }),
+    )
+    .await;
+    assert!(status.is_success(), "create group: {status} {body}");
+    assert_eq!(body["is_system"], false);
+
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        json!({ "username": "late", "password": "password123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["user"]["group_slug"], "customers");
+    assert_eq!(body["user"]["can_access_portal"], true);
 }

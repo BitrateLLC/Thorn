@@ -35,10 +35,20 @@ pub fn register(
         return Err(AppError::conflict(format!("用户名 '{username}' 已被占用")));
     }
 
-    let member_group = state
-        .iam
-        .get_group_by_slug(DEFAULT_MEMBER_GROUP_SLUG)?
-        .ok_or_else(|| AppError::internal("default members group missing"))?;
+    // New users join the members group. Admins may delete it, so fall back to the
+    // first non-admin group rather than refusing every registration.
+    let member_group = match state.iam.get_group_by_slug(DEFAULT_MEMBER_GROUP_SLUG)? {
+        Some(group) => group,
+        None => state
+            .iam
+            .list_groups()?
+            .into_iter()
+            .filter(|g| !g.is_admin)
+            .min_by_key(|g| (!g.enabled, g.id))
+            .ok_or_else(|| {
+                AppError::conflict("没有可分配给新注册用户的前台用户组，请联系管理员")
+            })?,
+    };
 
     let pw_hash = hash_password(&req.password);
     let user = state.iam.create_user(

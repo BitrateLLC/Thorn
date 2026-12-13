@@ -2,6 +2,10 @@
 import { computed, ref } from 'vue'
 import ModalShell from '../layout/ModalShell.vue'
 import type { MachineView } from '../../shared/api/models'
+import { useAuth } from '../../composables/useAuth'
+
+/** 按钮级权限 */
+const { hasPermission: can } = useAuth()
 
 const props = defineProps<{
     open: boolean
@@ -109,7 +113,9 @@ async function copyText(key: string, text: string) {
             <div class="flex items-center justify-between gap-2 border-b border-base-300/70 px-3 py-1.5">
                 <span class="micro">01 · agent.json</span>
                 <div class="flex items-center gap-0.5">
-                    <button class="act" @click="machine && emit('rotateToken', machine)">轮换 Token</button>
+                    <button v-if="can('machines:update')" class="act" @click="machine && emit('rotateToken', machine)">
+                        轮换 Token
+                    </button>
                     <button class="act !text-primary" @click="copyText('json', agentJson)">
                         {{ copiedKey === 'json' ? '已复制' : '复制' }}
                     </button>

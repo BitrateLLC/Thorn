@@ -3,6 +3,10 @@ import MachineFilter from '../../components/machines/MachineFilter.vue'
 import NodeTable from '../../components/nodes/NodeTable.vue'
 import OverviewBar from '../../components/nodes/OverviewBar.vue'
 import type { MachineView, NodeView, OverviewResponse } from '../../shared/api/models'
+import { useAuth } from '../../composables/useAuth'
+
+/** 按钮级权限 */
+const { hasPermission: can } = useAuth()
 
 defineProps<{
     machines: MachineView[]
@@ -50,13 +54,17 @@ const emit = defineEmits<{
                             下发 JSON
                         </button>
                         <button
+                            v-if="can('machines:sync')"
                             class="btn btn-sm h-9 min-h-9 border-base-300 bg-transparent px-3 text-[13.5px] font-normal text-base-content/85 hover:border-primary/60 hover:bg-primary/10"
                             :disabled="busyMachineId === selectedMachine.machine_id"
                             @click="emit('sync', selectedMachine)">
                             立即下发
                         </button>
                     </template>
-                    <button class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13.5px]" @click="emit('createNode')">
+                    <button
+                        v-if="can('nodes:create')"
+                        class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13.5px]"
+                        @click="emit('createNode')">
                         <svg
                             viewBox="0 0 24 24"
                             class="h-3.5 w-3.5"

@@ -33,9 +33,9 @@ pub(super) fn enforce_user_privilege_boundary(
     }
 
     let touches_admin_group = target_group.is_admin || existing_group.is_some_and(|g| g.is_admin);
-    if touches_admin_group && !actor.has_admin_permission("groups:write", "groups") {
+    if touches_admin_group && !actor.has_admin_permission("groups:update", "groups") {
         return Err(AppError::forbidden(
-            "管理管理员组账户或将用户提升为管理员需要 groups:write 权限",
+            "管理管理员组账户或将用户提升为管理员需要 groups:update 权限",
         ));
     }
 

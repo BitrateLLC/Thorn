@@ -37,8 +37,8 @@ pub fn update_group(
         };
         for &(action, resource) in &[
             ("admin:access", "admin"),
-            ("users:write", "users"),
-            ("groups:write", "groups"),
+            ("users:update", "users"),
+            ("groups:update", "groups"),
         ] {
             let res = pbac::evaluate(
                 &simulated,

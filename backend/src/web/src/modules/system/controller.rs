@@ -64,12 +64,12 @@ async fn dashboard(
     Query(query): Query<DashboardQuery>,
 ) -> AppResult<Json<DashboardView>> {
     principal.require_any_admin(&[
-        ("subscriptions:read", "subscriptions"),
+        ("orders:read", "orders"),
         ("users:read", "users"),
         ("machines:read", "machines"),
     ])?;
     let access = features::DashboardAccess {
-        revenue: principal.has_admin_permission("subscriptions:read", "subscriptions"),
+        revenue: principal.has_admin_permission("orders:read", "orders"),
         users: principal.has_admin_permission("users:read", "users"),
         traffic: principal.has_admin_permission("machines:read", "machines"),
     };

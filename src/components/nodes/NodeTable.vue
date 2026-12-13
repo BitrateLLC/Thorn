@@ -6,6 +6,10 @@ import { useDataTable } from '../../composables/useDataTable'
 import Switch from '../ui/Switch.vue'
 import SortableTh from '../common/SortableTh.vue'
 import TablePagination from '../common/TablePagination.vue'
+import { useAuth } from '../../composables/useAuth'
+
+/** 按钮级权限 */
+const { hasPermission: can } = useAuth()
 
 const props = defineProps<{
     nodes: NodeView[]
@@ -99,7 +103,10 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
         <p class="mt-1.5 max-w-md text-[13.5px] text-base-content/60">
             创建节点后，Thorn 会通过 WebSocket 把配置实时推给在线的 Rose Agent。
         </p>
-        <button class="btn btn-primary btn-sm mt-4 h-9 min-h-9 px-3.5 text-[13.5px]" @click="emit('create')">
+        <button
+            v-if="can('nodes:create')"
+            class="btn btn-primary btn-sm mt-4 h-9 min-h-9 px-3.5 text-[13.5px]"
+            @click="emit('create')">
             新增第一个节点
         </button>
     </div>
@@ -114,6 +121,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         type="button"
                         class="truncate text-left text-[15px] font-medium"
                         :class="!n.enabled && 'text-base-content/60'"
+                        :disabled="!can('nodes:update')"
                         @click="emit('edit', n)">
                         {{ n.name }}
                     </button>
@@ -121,7 +129,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         class="ml-auto"
                         :model-value="n.enabled"
                         size="sm"
-                        :disabled="togglingNodeId === n.id"
+                        :disabled="togglingNodeId === n.id || !can('nodes:update')"
                         :label="`启用节点 ${n.name}`"
                         @update:model-value="emit('toggle', n)" />
                 </div>
@@ -152,10 +160,14 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         </div>
                     </div>
                     <div class="flex shrink-0 items-center gap-1">
-                        <button class="act border border-base-300/70 px-3 py-1.5 text-[13px]" @click="emit('edit', n)">
+                        <button
+                            v-if="can('nodes:update')"
+                            class="act border border-base-300/70 px-3 py-1.5 text-[13px]"
+                            @click="emit('edit', n)">
                             编辑
                         </button>
                         <button
+                            v-if="can('nodes:delete')"
                             class="act border border-base-300/70 px-3 py-1.5 text-[13px] text-error hover:!bg-error/10 hover:!text-error"
                             @click="emit('delete', n)">
                             删除
@@ -190,9 +202,10 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         <td class="td">
                             <button
                                 type="button"
-                                class="text-left text-[14.5px] leading-tight font-medium decoration-base-content/30 underline-offset-2 hover:underline"
+                                class="text-left text-[14.5px] leading-tight font-medium decoration-base-content/30 underline-offset-2 hover:underline disabled:cursor-default disabled:no-underline"
                                 :class="!n.enabled && 'text-base-content/60'"
                                 title="编辑节点"
+                                :disabled="!can('nodes:update')"
                                 @click="emit('edit', n)">
                                 {{ n.name }}
                             </button>
@@ -247,7 +260,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                             <Switch
                                 :model-value="n.enabled"
                                 size="sm"
-                                :disabled="togglingNodeId === n.id"
+                                :disabled="togglingNodeId === n.id || !can('nodes:update')"
                                 :label="`启用节点 ${n.name}`"
                                 @update:model-value="emit('toggle', n)" />
                         </td>
@@ -255,6 +268,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         <td class="td text-right">
                             <div class="flex items-center justify-end gap-0.5">
                                 <button
+                                    v-if="can('nodes:update')"
                                     class="act p-1.5"
                                     title="编辑节点"
                                     aria-label="编辑节点"
@@ -273,6 +287,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                                     </svg>
                                 </button>
                                 <button
+                                    v-if="can('nodes:delete')"
                                     class="act p-1.5 text-error hover:!bg-error/10 hover:!text-error"
                                     title="删除节点"
                                     aria-label="删除节点"

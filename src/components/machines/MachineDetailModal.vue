@@ -7,6 +7,10 @@ import UsageBar from './UsageBar.vue'
 import type { MachineView, NodeView, SyncErrorReport, SyncLogView } from '../../shared/api/models'
 import { formatBytes, formatRate, formatTimeAgo, formatUptime } from '../../shared/utils/format'
 import { cpuUsage, diskUsage, memUsage, swapUsage } from '../../shared/utils/machineMetrics'
+import { useAuth } from '../../composables/useAuth'
+
+/** 按钮级权限 */
+const { hasPermission: can } = useAuth()
 
 const props = defineProps<{
     open: boolean
@@ -333,7 +337,7 @@ function syncErrorTitle(e: SyncErrorReport): string {
 
         <template #footer>
             <button
-                v-if="machine"
+                v-if="machine && can('machines:delete')"
                 class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-error hover:bg-error/10"
                 @click="emit('delete', machine)">
                 删除机器
@@ -346,12 +350,14 @@ function syncErrorTitle(e: SyncErrorReport): string {
                         接入配置
                     </button>
                     <button
+                        v-if="can('machines:sync')"
                         class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-base-content/70"
                         :disabled="!machine.online"
                         @click="emit('forceReport', machine)">
                         立即上报
                     </button>
                     <button
+                        v-if="can('machines:update')"
                         class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-base-content/70"
                         @click="emit('edit', machine)">
                         编辑
@@ -361,7 +367,7 @@ function syncErrorTitle(e: SyncErrorReport): string {
                     关闭
                 </button>
                 <button
-                    v-if="machine"
+                    v-if="machine && can('machines:sync')"
                     class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[13px]"
                     @click="emit('sync', machine)">
                     立即下发

@@ -129,13 +129,13 @@ const routes: RouteRecordRaw[] = [
                 path: 'subscriptions/endpoints',
                 name: 'admin-sub-endpoints',
                 component: SubscriptionsView,
-                meta: { area: 'admin', module: 'subscriptions', child: 'endpoints', permission: 'subscriptions:read' },
+                meta: { area: 'admin', module: 'subscriptions', child: 'endpoints', permission: 'endpoints:read' },
             },
             {
                 path: 'subscriptions/plans',
                 name: 'admin-sub-plans',
                 component: SubscriptionsView,
-                meta: { area: 'admin', module: 'subscriptions', child: 'plans', permission: 'subscriptions:read' },
+                meta: { area: 'admin', module: 'subscriptions', child: 'plans', permission: 'plans:read' },
             },
             {
                 path: 'subscriptions/users',
@@ -147,7 +147,7 @@ const routes: RouteRecordRaw[] = [
                 path: 'subscriptions/orders',
                 name: 'admin-sub-orders',
                 component: SubscriptionsView,
-                meta: { area: 'admin', module: 'subscriptions', child: 'orders', permission: 'subscriptions:read' },
+                meta: { area: 'admin', module: 'subscriptions', child: 'orders', permission: 'orders:read' },
             },
             {
                 // 模板管理已并入系统设置

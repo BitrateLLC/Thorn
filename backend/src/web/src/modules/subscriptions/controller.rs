@@ -283,7 +283,7 @@ async fn admin_list_endpoints(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:read", "subscriptions")?;
+    principal.require_admin("endpoints:read", "endpoints")?;
     Ok(Json(features::list_endpoints(&state).await?))
 }
 
@@ -292,7 +292,7 @@ async fn admin_create_endpoint(
     principal: AuthPrincipal,
     Json(req): Json<UpsertEndpointReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("endpoints:create", "endpoints")?;
     let ep = features::create_endpoint(&state, req).await?;
     Ok((StatusCode::CREATED, Json(ep)))
 }
@@ -303,7 +303,7 @@ async fn admin_update_endpoint(
     Path(id): Path<i64>,
     Json(req): Json<UpsertEndpointReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("endpoints:update", "endpoints")?;
     Ok(Json(features::update_endpoint(&state, id, req).await?))
 }
 
@@ -312,7 +312,7 @@ async fn admin_delete_endpoint(
     principal: AuthPrincipal,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("endpoints:delete", "endpoints")?;
     features::delete_endpoint(&state, id).await?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -321,7 +321,7 @@ async fn admin_list_plans(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:read", "subscriptions")?;
+    principal.require_admin("plans:read", "plans")?;
     Ok(Json(features::list_plans(&state, false)?))
 }
 
@@ -330,7 +330,7 @@ async fn admin_create_plan(
     principal: AuthPrincipal,
     Json(req): Json<UpsertPlanReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("plans:create", "plans")?;
     let plan = features::create_plan(&state, req).await?;
     Ok((StatusCode::CREATED, Json(plan)))
 }
@@ -341,7 +341,7 @@ async fn admin_update_plan(
     Path(id): Path<i64>,
     Json(req): Json<UpsertPlanReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("plans:update", "plans")?;
     Ok(Json(features::update_plan(&state, id, req).await?))
 }
 
@@ -350,7 +350,7 @@ async fn admin_delete_plan(
     principal: AuthPrincipal,
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("plans:delete", "plans")?;
     features::delete_plan(&state, id).await?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -368,7 +368,7 @@ async fn admin_grant_subscription(
     principal: AuthPrincipal,
     Json(req): Json<GrantSubscriptionReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("subscriptions:create", "subscriptions")?;
     let sub = features::grant_subscription(&state, req).await?;
     Ok((StatusCode::CREATED, Json(sub)))
 }
@@ -379,7 +379,7 @@ async fn admin_update_subscription(
     Path(user_id): Path<i64>,
     Json(req): Json<UpdateSubscriptionReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("subscriptions:update", "subscriptions")?;
     Ok(Json(
         features::update_subscription(&state, user_id, req).await?,
     ))
@@ -391,7 +391,7 @@ async fn admin_reset_token(
     Path(user_id): Path<i64>,
     Query(q): Query<ResetTokenQuery>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("subscriptions:update", "subscriptions")?;
     Ok(Json(
         features::reset_subscription_token(&state, user_id, q.rotate_credentials).await?,
     ))
@@ -402,7 +402,7 @@ async fn admin_delete_subscription(
     principal: AuthPrincipal,
     Path(user_id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("subscriptions:delete", "subscriptions")?;
     features::delete_subscription(&state, user_id).await?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -428,7 +428,7 @@ async fn admin_list_orders(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:read", "subscriptions")?;
+    principal.require_admin("orders:read", "orders")?;
     Ok(Json(features::list_orders(&state, None)?))
 }
 
@@ -438,7 +438,7 @@ async fn admin_confirm_order(
     Path(order_no): Path<String>,
     req: Option<Json<ConfirmOrderReq>>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("orders:update", "orders")?;
     let body = req.map(|Json(v)| v).unwrap_or(ConfirmOrderReq {
         provider_trade_no: None,
     });
@@ -452,7 +452,7 @@ async fn admin_cancel_order(
     principal: AuthPrincipal,
     Path(order_no): Path<String>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("orders:update", "orders")?;
     Ok(Json(features::cancel_order(&state, &order_no, None)?))
 }
 
@@ -460,7 +460,7 @@ async fn admin_list_templates(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:read", "subscriptions")?;
+    principal.require_admin("system:read", "system")?;
     Ok(Json(features::list_templates(&state)?))
 }
 
@@ -470,7 +470,7 @@ async fn admin_update_template(
     Path(client_type): Path<String>,
     Json(req): Json<UpdateTemplateReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("system:update", "system")?;
     Ok(Json(features::update_template(&state, &client_type, req)?))
 }
 
@@ -479,6 +479,6 @@ async fn admin_reset_template(
     principal: AuthPrincipal,
     Path(client_type): Path<String>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:write", "subscriptions")?;
+    principal.require_admin("system:update", "system")?;
     Ok(Json(features::reset_template(&state, &client_type)?))
 }

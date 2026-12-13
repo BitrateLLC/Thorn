@@ -66,6 +66,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0009_traffic_daily",
         sql: include_str!("../../../migrations/0009_traffic_daily.sql"),
     },
+    Migration {
+        version: 10,
+        name: "0010_only_superadmin_group_is_builtin",
+        sql: include_str!("../../../migrations/0010_only_superadmin_group_is_builtin.sql"),
+    },
+    Migration {
+        version: 11,
+        name: "0011_structured_permissions",
+        sql: include_str!("../../../migrations/0011_structured_permissions.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {
@@ -155,4 +165,151 @@ pub fn list_applied_migrations(conn: &SqliteConnection) -> Result<Vec<AppliedMig
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grants_of(conn: &SqliteConnection, slug: &str) -> Vec<String> {
+        conn.query(
+            "SELECT gp.permission_code || '=' || gp.effect
+             FROM permission_group_permissions gp
+             JOIN permission_groups g ON g.id = gp.group_id
+             WHERE g.slug = ?1
+             ORDER BY gp.permission_code",
+            &[SqlValue::from(slug)],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get_string(0).unwrap())
+        .collect()
+    }
+
+    #[test]
+    fn structured_permissions_migration_carries_grants_and_policies_over() {
+        let conn = SqliteConnection::open(":memory:").unwrap();
+        let (old, rest) = MIGRATIONS.split_at(10);
+        assert_eq!(rest[0].name, "0011_structured_permissions");
+        for m in old {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO permission_groups (slug, name, is_admin, enabled, policies_json, created_at, updated_at)
+             VALUES ('sales', 'Sales', 1, 1,
+                     '[{\"effect\":\"allow\",\"actions\":[\"subscriptions:write\",\"nodes:read\"],\"resources\":[\"subscriptions\"]},{\"effect\":\"deny\",\"actions\":[\"subscriptions:*\"],\"resources\":[\"*\"],\"conditions\":{\"regions\":[\"HK\"]}}]',
+                     0, 0);
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'admin:access', 'allow' FROM permission_groups WHERE slug = 'sales';
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'subscriptions:read', 'allow' FROM permission_groups WHERE slug = 'sales';
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'users:write', 'deny' FROM permission_groups WHERE slug = 'sales';",
+        )
+        .unwrap();
+
+        conn.exec_batch(rest[0].sql).unwrap();
+
+        assert_eq!(
+            grants_of(&conn, "sales"),
+            [
+                "admin:access=allow",
+                "endpoints:read=allow",
+                "orders:read=allow",
+                "plans:read=allow",
+                "subscriptions:read=allow",
+                "system:read=allow",
+                "users:create=deny",
+                "users:delete=deny",
+                "users:update=deny",
+            ]
+        );
+        assert_eq!(
+            grants_of(&conn, "members"),
+            [
+                "admin:access=deny",
+                "portal:access=allow",
+                "profile:update=allow"
+            ]
+        );
+        let operators = grants_of(&conn, "operators");
+        for code in [
+            "machines:create",
+            "machines:update",
+            "machines:delete",
+            "nodes:delete",
+        ] {
+            assert!(
+                operators.contains(&format!("{code}=allow")),
+                "{operators:?}"
+            );
+        }
+        assert!(!operators.iter().any(|g| g.starts_with("users:create")));
+
+        // The super administrator group holds every built-in permission.
+        let total: i64 = conn
+            .query_one("SELECT COUNT(*) FROM permissions WHERE is_system = 1", &[])
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(grants_of(&conn, "administrators").len() as i64, total);
+
+        let retired: i64 = conn
+            .query_one(
+                "SELECT COUNT(*) FROM permissions WHERE code LIKE '%:write' OR code = 'portal:profile'",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(retired, 0);
+
+        let policies = conn
+            .query_one(
+                "SELECT policies_json FROM permission_groups WHERE slug = 'sales'",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_string(0)
+            .unwrap();
+        let policies: serde_json::Value = serde_json::from_str(&policies).unwrap();
+        assert_eq!(
+            policies[0]["actions"],
+            serde_json::json!([
+                "endpoints:create",
+                "endpoints:update",
+                "endpoints:delete",
+                "plans:create",
+                "plans:update",
+                "plans:delete",
+                "subscriptions:create",
+                "subscriptions:update",
+                "subscriptions:delete",
+                "orders:update",
+                "system:update",
+                "nodes:read"
+            ])
+        );
+        assert_eq!(
+            policies[0]["resources"],
+            serde_json::json!(["endpoints", "plans", "subscriptions", "orders", "system"])
+        );
+        assert_eq!(
+            policies[1]["actions"],
+            serde_json::json!([
+                "endpoints:*",
+                "plans:*",
+                "subscriptions:*",
+                "orders:*",
+                "system:*"
+            ])
+        );
+        assert_eq!(
+            policies[1]["conditions"]["regions"],
+            serde_json::json!(["HK"])
+        );
+    }
 }

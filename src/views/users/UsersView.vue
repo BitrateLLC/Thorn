@@ -43,7 +43,9 @@ const filterGroupId = ref<number | 'all'>('all')
 const userModalOpen = ref(false)
 const editingUser = ref<UserView | null>(null)
 
-const canWriteUsers = computed(() => hasPermission('users:write'))
+const canCreateUser = computed(() => hasPermission('users:create'))
+const canUpdateUser = computed(() => hasPermission('users:update'))
+const canDeleteUser = computed(() => hasPermission('users:delete'))
 
 const filteredUsers = computed(() => {
     const q = search.value.trim().toLowerCase()
@@ -63,7 +65,8 @@ async function refreshAll() {
     loading.value = true
     try {
         const canReadUsers = hasPermission('users:read')
-        const canReadGroups = hasPermission('groups:read') || hasPermission('users:write')
+        const canReadGroups =
+            hasPermission('groups:read') || hasPermission('users:create') || hasPermission('users:update')
         const [uRes, gRes] = await Promise.allSettled([
             canReadUsers ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
             canReadGroups ? iamApi.listGroups() : Promise.resolve([] as PermissionGroupView[]),
@@ -196,7 +199,7 @@ onMounted(() => {
                         placeholder="搜索用户名 / 名称 / 邮箱" />
                     <Select v-model="filterGroupId" size="md" class="w-48" :options="groupFilterOptions" />
                     <button
-                        v-if="canWriteUsers"
+                        v-if="canCreateUser"
                         type="button"
                         class="btn btn-primary btn-sm ml-auto h-9 min-h-9 px-3.5 text-[13.5px]"
                         @click="openCreateUser">
@@ -277,14 +280,16 @@ onMounted(() => {
                                     {{ u.remark || '—' }}
                                 </td>
                                 <td class="td text-right whitespace-nowrap">
-                                    <template v-if="canWriteUsers">
+                                    <template v-if="canUpdateUser || canDeleteUser">
                                         <button
+                                            v-if="canUpdateUser"
                                             type="button"
                                             class="act px-2.5 py-1.5 text-[13px]"
                                             @click="openEditUser(u)">
                                             编辑
                                         </button>
                                         <button
+                                            v-if="canDeleteUser"
                                             type="button"
                                             class="act px-2.5 py-1.5 text-[13px] text-error hover:!bg-error/10 hover:!text-error"
                                             @click="handleDeleteUser(u)">

@@ -88,7 +88,7 @@ async fn create(
 ) -> AppResult<(StatusCode, Json<MachineView>)> {
     let target_region = normalized_opt_region(req.region.as_deref());
     principal.require_admin_with_ctx(
-        "machines:write",
+        "machines:create",
         "machines",
         target_region.as_deref(),
         Some(req.machine_id.trim()),
@@ -106,7 +106,7 @@ async fn update(
     let existing_region = existing_machine_region(&state, &machine_id)?;
     // Enforce PBAC on the machine's CURRENT region first (prevents bypassing Deny by changing region in body)
     principal.require_admin_with_ctx(
-        "machines:write",
+        "machines:update",
         "machines",
         existing_region.as_deref(),
         Some(&machine_id),
@@ -115,7 +115,7 @@ async fn update(
     let target_region = normalized_opt_region(req.region.as_deref());
     if target_region != existing_region {
         principal.require_admin_with_ctx(
-            "machines:write",
+            "machines:update",
             "machines",
             target_region.as_deref(),
             Some(&machine_id),
@@ -133,7 +133,7 @@ async fn rotate_token(
 ) -> AppResult<Json<MachineView>> {
     let region = existing_machine_region(&state, &machine_id)?;
     principal.require_admin_with_ctx(
-        "machines:write",
+        "machines:update",
         "machines",
         region.as_deref(),
         Some(&machine_id),
@@ -149,7 +149,7 @@ async fn update_routing(
 ) -> AppResult<Json<DispatchResult>> {
     let region = existing_machine_region(&state, &machine_id)?;
     principal.require_admin_with_ctx(
-        "machines:write",
+        "machines:update",
         "machines",
         region.as_deref(),
         Some(&machine_id),
@@ -166,7 +166,7 @@ async fn remove(
 ) -> AppResult<Json<Value>> {
     let region = existing_machine_region(&state, &machine_id)?;
     principal.require_admin_with_ctx(
-        "machines:write",
+        "machines:delete",
         "machines",
         region.as_deref(),
         Some(&machine_id),

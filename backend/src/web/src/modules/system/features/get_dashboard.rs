@@ -12,7 +12,7 @@ const DEFAULT_RANGE_DAYS: u64 = 30;
 /// Which dashboard sections the caller may see; hidden sections are returned as zeros.
 #[derive(Clone, Copy, Debug)]
 pub struct DashboardAccess {
-    /// Orders and revenue (`subscriptions:read`).
+    /// Orders and revenue (`orders:read`).
     pub revenue: bool,
     /// User counts (`users:read`).
     pub users: bool,

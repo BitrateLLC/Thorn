@@ -21,6 +21,7 @@ import type {
 } from '../../shared/api/models'
 import { iamApi } from '../../shared/api/modules/iam'
 import { findModule } from '../../shared/constants/modules'
+import PermissionMatrix from '../../components/users/PermissionMatrix.vue'
 import { groupByCategory, permissionCategoryLabel } from '../../shared/constants/permissions'
 
 type Pane = 'group' | 'catalog' | 'simulate'
@@ -41,7 +42,9 @@ const permissions = ref<PermissionView[]>([])
 const loading = ref(false)
 const saving = ref(false)
 
-const canWrite = computed(() => hasPermission('groups:write'))
+const canCreate = computed(() => hasPermission('groups:create'))
+const canUpdate = computed(() => hasPermission('groups:update'))
+const canDelete = computed(() => hasPermission('groups:delete'))
 const canReadUsers = computed(() => hasPermission('users:read'))
 
 // ---- 当前视图：某个权限组 / 权限目录 / 策略评估，记在地址栏里刷新不丢 ----
@@ -107,8 +110,6 @@ async function refreshAll() {
 }
 
 // ---- 权限组详情 ----
-const ORPHAN = '__orphan'
-
 function grantsOf(g: PermissionGroupView | null) {
     const map = new Map<string, PolicyEffect>()
     for (const gr of g?.grants ?? []) map.set(gr.code, gr.effect)
@@ -117,8 +118,8 @@ function grantsOf(g: PermissionGroupView | null) {
 
 const selectedGrants = computed(() => grantsOf(selectedGroup.value))
 
-/** 权限目录按分类展开，并附上组里授予了但目录里已经没有的权限 */
-const selectedCategories = computed(() => {
+/** 权限目录，并附上组里授予了但目录里已经没有的权限 */
+const selectedMatrixPermissions = computed(() => {
     const known = new Set(permissions.value.map((p) => p.code))
     const orphans: PermissionView[] = (selectedGroup.value?.grants ?? [])
         .filter((gr) => !known.has(gr.code))
@@ -126,26 +127,20 @@ const selectedCategories = computed(() => {
             id: -1,
             code: gr.code,
             name: gr.code,
-            resource: '',
-            action: '',
-            category: ORPHAN,
+            resource: gr.code.split(':')[0],
+            action: gr.code.split(':')[1] ?? '',
+            category: '__orphan',
             description: '',
             is_system: false,
             created_at: 0,
         }))
-    return groupByCategory([...permissions.value, ...orphans])
+    return [...permissions.value, ...orphans]
 })
 
-function categoryLabel(c: string) {
-    return c === ORPHAN ? '目录中不存在的权限' : permissionCategoryLabel(c)
-}
+const selectedGrantRecord = computed(() => Object.fromEntries(selectedGrants.value))
 
 function countEffect(g: PermissionGroupView | null, effect: PolicyEffect) {
     return (g?.grants ?? []).filter((gr) => gr.effect === effect).length
-}
-
-function grantedIn(list: PermissionView[]) {
-    return list.filter((p) => selectedGrants.value.has(p.code)).length
 }
 
 const members = computed(() => users.value.filter((u) => u.group_id === selectedGroup.value?.id))
@@ -247,7 +242,7 @@ function testGroup(g: PermissionGroupView) {
 async function runSimulator() {
     const action = simAction.value.trim()
     if (!action) {
-        pushToast('warning', '请输入要评估的操作（如 machines:write）')
+        pushToast('warning', '请输入要评估的操作（如 machines:update）')
         return
     }
     const target =
@@ -341,7 +336,8 @@ function handleUpdateGroup(id: number, payload: UpdateGroupReq) {
 }
 
 async function handleDeleteGroup(g: PermissionGroupView) {
-    if (!window.confirm(`确定删除权限组「${g.name} (${g.slug})」？`)) return
+    const note = g.slug === 'members' ? '\n\n新注册的用户默认加入这个组，删除后会改为加入其他前台用户组。' : ''
+    if (!window.confirm(`确定删除权限组「${g.name} (${g.slug})」？${note}`)) return
     try {
         await iamApi.deleteGroup(g.id)
         pushToast('info', `已删除权限组 ${g.name}`)
@@ -429,7 +425,7 @@ onMounted(async () => {
                 <div class="flex items-center justify-between px-4 pt-3.5 pb-1.5">
                     <span class="micro">权限组 · {{ groups.length }}</span>
                     <button
-                        v-if="canWrite"
+                        v-if="canCreate"
                         type="button"
                         class="act inline-flex items-center gap-1 !text-[12.5px] !text-primary hover:!bg-primary/10"
                         @click="openCreateGroup">
@@ -600,7 +596,7 @@ onMounted(async () => {
                                 测试
                             </button>
                             <button
-                                v-if="canWrite && !selectedGroup.is_system"
+                                v-if="canDelete && !selectedGroup.is_system"
                                 type="button"
                                 class="btn btn-sm h-9 min-h-9 border-base-300 bg-base-100 px-3 text-[13px] font-normal text-error shadow-none hover:border-error/40 hover:bg-error/10 disabled:border-base-300 disabled:bg-base-100"
                                 :disabled="selectedGroup.user_count > 0"
@@ -609,7 +605,7 @@ onMounted(async () => {
                                 删除
                             </button>
                             <button
-                                v-if="canWrite"
+                                v-if="canUpdate"
                                 type="button"
                                 class="btn btn-primary btn-sm h-9 min-h-9 px-4 text-[13px]"
                                 @click="openEditGroup(selectedGroup)">
@@ -665,10 +661,10 @@ onMounted(async () => {
                                         viewBox="0 0 16 16"
                                         fill="none"
                                         stroke="currentColor"
-                                        stroke-width="2"
+                                        stroke-width="2.2"
                                         stroke-linecap="round"
                                         stroke-linejoin="round">
-                                        <path d="m4.5 8.2 2.3 2.3 4.7-4.9" />
+                                        <path d="m4 8.4 2.6 2.6L12 5.4" />
                                     </svg>
                                 </span>
                                 允许
@@ -679,9 +675,9 @@ onMounted(async () => {
                                         viewBox="0 0 16 16"
                                         fill="none"
                                         stroke="currentColor"
-                                        stroke-width="2"
+                                        stroke-width="2.2"
                                         stroke-linecap="round">
-                                        <path d="M5 8h6" />
+                                        <path d="M5 5l6 6M11 5l-6 6" />
                                     </svg>
                                 </span>
                                 拒绝
@@ -692,73 +688,8 @@ onMounted(async () => {
                             </span>
                         </div>
                     </header>
-                    <div class="gap-8 px-5 pt-4 pb-1 xl:columns-2">
-                        <div v-for="[cat, list] in selectedCategories" :key="cat" class="mb-4 break-inside-avoid">
-                            <div class="mb-1.5 flex items-center justify-between">
-                                <span class="micro">{{ categoryLabel(cat) }}</span>
-                                <span class="num text-[12px] text-base-content/40">
-                                    {{ grantedIn(list) }} / {{ list.length }}
-                                </span>
-                            </div>
-                            <ul
-                                class="divide-y divide-base-300/50 overflow-hidden rounded-lg border border-base-300/70">
-                                <li
-                                    v-for="p in list"
-                                    :key="p.code"
-                                    class="flex items-center gap-3 px-3 py-2"
-                                    :class="selectedGrants.get(p.code) === 'deny' ? 'bg-error/[0.035]' : ''">
-                                    <span
-                                        class="state"
-                                        :class="{
-                                            'state-allow': selectedGrants.get(p.code) === 'allow',
-                                            'state-deny': selectedGrants.get(p.code) === 'deny',
-                                            'state-none': !selectedGrants.has(p.code),
-                                        }">
-                                        <svg
-                                            v-if="selectedGrants.get(p.code) === 'allow'"
-                                            viewBox="0 0 16 16"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                            stroke-linecap="round"
-                                            stroke-linejoin="round">
-                                            <path d="m4.5 8.2 2.3 2.3 4.7-4.9" />
-                                        </svg>
-                                        <svg
-                                            v-else-if="selectedGrants.get(p.code) === 'deny'"
-                                            viewBox="0 0 16 16"
-                                            fill="none"
-                                            stroke="currentColor"
-                                            stroke-width="2"
-                                            stroke-linecap="round">
-                                            <path d="M5 8h6" />
-                                        </svg>
-                                    </span>
-                                    <div
-                                        class="flex min-w-0 flex-1 items-baseline gap-3"
-                                        :title="p.description || undefined">
-                                        <span
-                                            class="shrink-0 text-[13.5px]"
-                                            :class="
-                                                selectedGrants.has(p.code)
-                                                    ? 'text-base-content'
-                                                    : 'text-base-content/45'
-                                            ">
-                                            {{ p.name }}
-                                        </span>
-                                        <code
-                                            class="ml-auto min-w-0 truncate text-right font-mono text-[11.5px] text-base-content/40">
-                                            {{ p.code }}
-                                        </code>
-                                    </div>
-                                    <span
-                                        v-if="selectedGrants.get(p.code) === 'deny'"
-                                        class="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] font-medium text-error">
-                                        显式拒绝
-                                    </span>
-                                </li>
-                            </ul>
-                        </div>
+                    <div class="px-5 pb-3">
+                        <PermissionMatrix :permissions="selectedMatrixPermissions" :grants="selectedGrantRecord" />
                     </div>
                 </section>
 
@@ -874,7 +805,7 @@ onMounted(async () => {
                         class="input input-sm h-9 w-full text-[13.5px] sm:w-56"
                         placeholder="搜索名称 / 标识 / 说明" />
                     <button
-                        v-if="canWrite"
+                        v-if="canCreate"
                         type="button"
                         class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13px] max-sm:w-full"
                         @click="permModalOpen = true">
@@ -930,7 +861,7 @@ onMounted(async () => {
                                     </span>
                                 </div>
                                 <button
-                                    v-if="!p.is_system && canWrite"
+                                    v-if="!p.is_system && canDelete"
                                     type="button"
                                     class="act shrink-0 !text-[12.5px] text-error hover:!bg-error/10 hover:!text-error"
                                     @click="handleDeletePermission(p)">
@@ -1005,7 +936,7 @@ onMounted(async () => {
                                 list="pbac-action-list"
                                 type="text"
                                 class="input input-sm h-9 w-full font-mono text-[13px]"
-                                placeholder="machines:write" />
+                                placeholder="machines:update" />
                             <datalist id="pbac-action-list">
                                 <option v-for="p in permissions" :key="p.code" :value="p.code">{{ p.name }}</option>
                             </datalist>

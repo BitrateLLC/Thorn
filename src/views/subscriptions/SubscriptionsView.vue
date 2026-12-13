@@ -21,6 +21,7 @@ import { iamApi } from '../../shared/api/modules/iam'
 import { nodeApi } from '../../shared/api/modules/nodes'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { formatBytes, formatTimeAgo } from '../../shared/utils/format'
+import Select from '../../components/ui/Select.vue'
 
 const GIB = 1024 * 1024 * 1024
 
@@ -37,7 +38,8 @@ const pageTitle = computed(() => {
     const current = mod?.children.find((c) => c.id === activeTab.value)
     return current ? t(current.label) : t('nav.subscriptions')
 })
-const canWrite = computed(() => hasPermission('subscriptions:write'))
+/** 按钮级权限：每个按钮对应一个 资源:动作 */
+const can = (code: string) => hasPermission(code)
 
 const loading = ref(false)
 const endpoints = ref<SubEndpointView[]>([])
@@ -51,10 +53,13 @@ async function refreshAll() {
     loading.value = true
     try {
         const [eps, pls, subs, ords, nodesRes, usersRes] = await Promise.allSettled([
-            subscriptionApi.listEndpoints(),
-            subscriptionApi.listPlans(),
-            subscriptionApi.listUserSubscriptions(),
-            subscriptionApi.listOrders(),
+            // 只拉有查看权限的数据，避免分页面授权后出现无权限报错
+            can('endpoints:read') ? subscriptionApi.listEndpoints() : Promise.resolve([] as SubEndpointView[]),
+            can('plans:read') ? subscriptionApi.listPlans() : Promise.resolve([] as SubPlanView[]),
+            can('subscriptions:read')
+                ? subscriptionApi.listUserSubscriptions()
+                : Promise.resolve([] as typeof userSubs.value),
+            can('orders:read') ? subscriptionApi.listOrders() : Promise.resolve([] as typeof orders.value),
             hasPermission('nodes:read') ? nodeApi.list() : Promise.resolve([] as NodeView[]),
             hasPermission('users:read') ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
         ])
@@ -612,6 +617,17 @@ function formatExpiry(ts: number | null): string {
 function nodeOptionLabel(n: NodeView): string {
     return `#${n.id} [${n.machine_id}] ${n.name} (${n.protocol.toUpperCase()}:${n.port})${n.enabled ? '' : ' [禁用]'}`
 }
+
+const physicalNodeOptions = computed(() => physicalNodes.value.map((n) => ({ value: n.id, label: nodeOptionLabel(n) })))
+const grantUserOptions = computed(() =>
+    allUsers.value.map((u) => ({ value: u.id, label: `${u.display_name}（${u.username}）` })),
+)
+const grantPlanOptions = computed(() =>
+    plans.value.map((p) => ({
+        value: p.id,
+        label: `${p.name}（${formatPrice(p.price_cents, p.currency)} / ${p.duration_days ? `${p.duration_days} 天` : '永久'}）`,
+    })),
+)
 </script>
 
 <template>
@@ -627,21 +643,21 @@ function nodeOptionLabel(n: NodeView): string {
                     刷新
                 </button>
                 <button
-                    v-if="activeTab === 'endpoints' && canWrite"
+                    v-if="activeTab === 'endpoints' && can('endpoints:create')"
                     type="button"
                     class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
                     @click="openCreateEndpoint">
                     + 新增发布线路
                 </button>
                 <button
-                    v-if="activeTab === 'plans' && canWrite"
+                    v-if="activeTab === 'plans' && can('plans:create')"
                     type="button"
                     class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
                     @click="openCreatePlan">
                     + 新增套餐
                 </button>
                 <button
-                    v-if="activeTab === 'users' && canWrite"
+                    v-if="activeTab === 'users' && can('subscriptions:create')"
                     type="button"
                     class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
                     @click="openGrantModal">
@@ -736,11 +752,15 @@ function nodeOptionLabel(n: NodeView): string {
                                 </td>
                                 <td class="text-right">
                                     <div class="inline-flex gap-1">
-                                        <button v-if="canWrite" type="button" class="act" @click="openEditEndpoint(ep)">
+                                        <button
+                                            v-if="can('endpoints:update')"
+                                            type="button"
+                                            class="act"
+                                            @click="openEditEndpoint(ep)">
                                             编辑
                                         </button>
                                         <button
-                                            v-if="canWrite"
+                                            v-if="can('endpoints:delete')"
                                             type="button"
                                             class="act text-error hover:!bg-error/10"
                                             @click="removeEndpoint(ep)">
@@ -802,7 +822,7 @@ function nodeOptionLabel(n: NodeView): string {
                         class="flex items-center justify-between gap-3 rounded-lg bg-error/10 px-3 py-2 text-[12px] text-error">
                         没有包含线路，用户的订阅是空的
                         <button
-                            v-if="canWrite"
+                            v-if="can('plans:update')"
                             type="button"
                             class="shrink-0 font-medium hover:underline"
                             @click="openEditPlan(p)">
@@ -819,9 +839,15 @@ function nodeOptionLabel(n: NodeView): string {
                                 {{ p.visible ? '前台可见' : '隐藏' }}
                             </span>
                         </div>
-                        <div v-if="canWrite" class="flex gap-1">
-                            <button type="button" class="act" @click="openEditPlan(p)">编辑</button>
-                            <button type="button" class="act text-error hover:!bg-error/10" @click="removePlan(p)">
+                        <div class="flex gap-1">
+                            <button v-if="can('plans:update')" type="button" class="act" @click="openEditPlan(p)">
+                                编辑
+                            </button>
+                            <button
+                                v-if="can('plans:delete')"
+                                type="button"
+                                class="act text-error hover:!bg-error/10"
+                                @click="removePlan(p)">
                                 删除
                             </button>
                         </div>
@@ -891,17 +917,21 @@ function nodeOptionLabel(n: NodeView): string {
                                             复制链接
                                         </button>
                                         <button
-                                            v-if="canWrite"
+                                            v-if="can('subscriptions:update')"
                                             type="button"
                                             class="act"
                                             @click="resetSubToken(s, true)">
                                             重置密钥
                                         </button>
-                                        <button v-if="canWrite" type="button" class="act" @click="toggleSubSuspend(s)">
+                                        <button
+                                            v-if="can('subscriptions:update')"
+                                            type="button"
+                                            class="act"
+                                            @click="toggleSubSuspend(s)">
                                             {{ s.status === 'suspended' ? '恢复' : '暂停' }}
                                         </button>
                                         <button
-                                            v-if="canWrite"
+                                            v-if="can('subscriptions:delete')"
                                             type="button"
                                             class="act text-error hover:!bg-error/10"
                                             @click="removeSubscription(s)">
@@ -965,7 +995,9 @@ function nodeOptionLabel(n: NodeView): string {
                                 </td>
                                 <td class="sub num text-[11px]">{{ formatTimeAgo(o.created_at) }}</td>
                                 <td class="text-right">
-                                    <div v-if="o.status === 'pending' && canWrite" class="inline-flex gap-1">
+                                    <div
+                                        v-if="o.status === 'pending' && can('orders:update')"
+                                        class="inline-flex gap-1">
                                         <button type="button" class="act !text-success" @click="confirmOrderPaid(o)">
                                             确认收款并开通
                                         </button>
@@ -1034,12 +1066,11 @@ function nodeOptionLabel(n: NodeView): string {
                 <!-- 节点选择：直连 vs 链式 Relay -->
                 <div v-if="epMode === 'direct'">
                     <label class="field-label">绑定物理节点</label>
-                    <select v-model="epDirectNodeId" class="select select-sm num w-full text-[12px]">
-                        <option value="" disabled>选择物理节点</option>
-                        <option v-for="n in physicalNodes" :key="n.id" :value="n.id">
-                            {{ nodeOptionLabel(n) }}
-                        </option>
-                    </select>
+                    <Select
+                        v-model="epDirectNodeId"
+                        :options="physicalNodeOptions"
+                        placeholder="选择物理节点"
+                        class="num w-full" />
                 </div>
 
                 <div v-else class="flex flex-col gap-2 rounded-lg border border-base-300/60 bg-base-200/35 p-3">
@@ -1069,12 +1100,11 @@ function nodeOptionLabel(n: NodeView): string {
                                       : `中转 #${idx + 1}`
                             }}
                         </span>
-                        <select v-model="epChainNodeIds[idx]" class="select select-sm num w-full text-[12px]">
-                            <option value="" disabled>选择物理节点</option>
-                            <option v-for="n in physicalNodes" :key="n.id" :value="n.id">
-                                {{ nodeOptionLabel(n) }}
-                            </option>
-                        </select>
+                        <Select
+                            v-model="epChainNodeIds[idx]"
+                            :options="physicalNodeOptions"
+                            placeholder="选择物理节点"
+                            class="num min-w-0 flex-1" />
                         <button type="button" class="act" :disabled="idx === 0" @click="moveChainHop(idx, -1)">
                             ↑
                         </button>
@@ -1347,22 +1377,11 @@ function nodeOptionLabel(n: NodeView): string {
             <div class="flex flex-col gap-3.5">
                 <div>
                     <label class="field-label">目标用户</label>
-                    <select v-model="grantUserId" class="select select-sm w-full">
-                        <option value="" disabled>选择用户</option>
-                        <option v-for="u in allUsers" :key="u.id" :value="u.id">
-                            {{ u.display_name }} ({{ u.username }})
-                        </option>
-                    </select>
+                    <Select v-model="grantUserId" :options="grantUserOptions" placeholder="选择用户" class="w-full" />
                 </div>
                 <div>
                     <label class="field-label">分配套餐</label>
-                    <select v-model="grantPlanId" class="select select-sm w-full">
-                        <option value="" disabled>选择套餐</option>
-                        <option v-for="p in plans" :key="p.id" :value="p.id">
-                            {{ p.name }} ({{ formatPrice(p.price_cents, p.currency) }} /
-                            {{ p.duration_days || '永久' }}天)
-                        </option>
-                    </select>
+                    <Select v-model="grantPlanId" :options="grantPlanOptions" placeholder="选择套餐" class="w-full" />
                 </div>
                 <div>
                     <label class="field-label">自定义有效天数（留空按套餐默认）</label>

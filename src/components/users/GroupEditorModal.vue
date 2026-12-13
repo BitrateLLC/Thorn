@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import type {
     CreateGroupReq,
     PermissionGrant,
@@ -10,7 +10,8 @@ import type {
     UpdateGroupReq,
 } from '../../shared/api/models'
 import ModalShell from '../layout/ModalShell.vue'
-import { groupByCategory, permissionCategoryLabel } from '../../shared/constants/permissions'
+import PermissionMatrix from './PermissionMatrix.vue'
+import Select from '../ui/Select.vue'
 
 interface EditableStatement {
     effect: PolicyEffect
@@ -45,7 +46,10 @@ const grantState = ref<Record<string, '' | PolicyEffect>>({})
 const statements = ref<EditableStatement[]>([])
 const error = ref('')
 
-const groupedPermissions = computed(() => groupByCategory(props.permissions))
+const EFFECT_OPTIONS = [
+    { value: 'allow', label: '允许' },
+    { value: 'deny', label: '拒绝' },
+]
 
 function splitCsv(raw: string): string[] {
     return raw
@@ -86,7 +90,7 @@ watch(
             isAdmin.value = false
             enabled.value = true
             map['portal:access'] = 'allow'
-            map['portal:profile'] = 'allow'
+            map['profile:update'] = 'allow'
             statements.value = []
         }
         grantState.value = map
@@ -94,8 +98,8 @@ watch(
     { immediate: true },
 )
 
-function setGrant(code: string, next: '' | PolicyEffect) {
-    grantState.value = { ...grantState.value, [code]: next }
+function setGrants(changes: Record<string, '' | PolicyEffect>) {
+    grantState.value = { ...grantState.value, ...changes }
 }
 
 function addStatement() {
@@ -251,64 +255,17 @@ function submit() {
                 </label>
             </div>
 
-            <!-- 原子权限三态矩阵 -->
+            <!-- 权限矩阵 -->
             <div>
-                <div class="mb-2 flex items-center gap-2">
-                    <span class="micro">原子权限授予（未设置 / 允许 / 显式拒绝）</span>
+                <div class="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span class="micro">权限</span>
                     <span class="h-px flex-1 bg-base-300/60" />
+                    <span class="text-[11.5px] text-base-content/50">
+                        点格子切换 未授予 → 允许 → 拒绝；点资源名整行允许或清空
+                    </span>
                 </div>
-                <div class="flex flex-col gap-3">
-                    <div v-for="[cat, list] in groupedPermissions" :key="cat" class="rounded-lg bg-base-200/50 p-3">
-                        <div class="mb-2 text-[11px] font-semibold text-base-content/70">
-                            {{ permissionCategoryLabel(cat) }}
-                        </div>
-                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                            <div
-                                v-for="perm in list"
-                                :key="perm.code"
-                                class="flex items-center justify-between gap-2 rounded-md bg-base-100/40 px-2.5 py-1.5">
-                                <div class="min-w-0">
-                                    <div class="truncate text-[12px] font-medium">{{ perm.name }}</div>
-                                    <div class="num truncate text-[10.5px] text-base-content/55">{{ perm.code }}</div>
-                                </div>
-                                <div class="flex shrink-0 rounded bg-base-200/80 p-0.5 text-[10.5px]">
-                                    <button
-                                        type="button"
-                                        class="rounded px-1.5 py-0.5 transition-colors"
-                                        :class="
-                                            !grantState[perm.code]
-                                                ? 'bg-base-300/90 text-base-content'
-                                                : 'text-base-content/50 hover:text-base-content'
-                                        "
-                                        @click="setGrant(perm.code, '')">
-                                        默认
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="rounded px-1.5 py-0.5 transition-colors"
-                                        :class="
-                                            grantState[perm.code] === 'allow'
-                                                ? 'bg-success/20 font-medium text-success'
-                                                : 'text-base-content/50 hover:text-success'
-                                        "
-                                        @click="setGrant(perm.code, 'allow')">
-                                        允许
-                                    </button>
-                                    <button
-                                        type="button"
-                                        class="rounded px-1.5 py-0.5 transition-colors"
-                                        :class="
-                                            grantState[perm.code] === 'deny'
-                                                ? 'bg-error/20 font-medium text-error'
-                                                : 'text-base-content/50 hover:text-error'
-                                        "
-                                        @click="setGrant(perm.code, 'deny')">
-                                        拒绝
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                <div class="rounded-lg border border-base-300/70 px-3 pb-2">
+                    <PermissionMatrix :permissions="permissions" :grants="grantState" editable @set="setGrants" />
                 </div>
             </div>
 
@@ -337,10 +294,7 @@ function submit() {
                         <div class="mb-2.5 flex items-center justify-between gap-2">
                             <div class="flex items-center gap-2">
                                 <span class="num text-[11px] text-base-content/55">#{{ idx + 1 }}</span>
-                                <select v-model="stmt.effect" class="select select-xs w-24">
-                                    <option value="allow">Allow 允许</option>
-                                    <option value="deny">Deny 拒绝</option>
-                                </select>
+                                <Select v-model="stmt.effect" :options="EFFECT_OPTIONS" size="xs" class="w-24" />
                                 <input
                                     v-model="stmt.description"
                                     type="text"

@@ -2,6 +2,10 @@
 import MachineCard from '../../components/machines/MachineCard.vue'
 import OverviewBar from '../../components/nodes/OverviewBar.vue'
 import type { MachineView, OverviewResponse } from '../../shared/api/models'
+import { useAuth } from '../../composables/useAuth'
+
+/** 按钮级权限 */
+const { hasPermission: can } = useAuth()
 
 defineProps<{
     machines: MachineView[]
@@ -32,7 +36,10 @@ const emit = defineEmits<{
                 <span class="text-[14px] font-semibold">机器</span>
                 <span class="num text-[13px] text-base-content/60">{{ machines.length }}</span>
             </div>
-            <button class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13px]" @click="emit('create')">
+            <button
+                v-if="can('machines:create')"
+                class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13px]"
+                @click="emit('create')">
                 <svg
                     viewBox="0 0 24 24"
                     class="h-3.5 w-3.5"
@@ -78,7 +85,10 @@ const emit = defineEmits<{
             </svg>
             <p class="mt-3 text-[13px] text-base-content/75">还没有注册任何机器</p>
             <p class="sub mt-1 max-w-sm">注册后会拿到 agent.json，粘贴给 Rose 即可建立长连接。</p>
-            <button class="btn btn-primary btn-sm mt-4 h-7 min-h-7 px-3 text-[11.5px]" @click="emit('create')">
+            <button
+                v-if="can('machines:create')"
+                class="btn btn-primary btn-sm mt-4 h-7 min-h-7 px-3 text-[11.5px]"
+                @click="emit('create')">
                 添加第一台机器
             </button>
         </div>

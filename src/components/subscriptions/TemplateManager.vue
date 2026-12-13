@@ -8,7 +8,7 @@ import CodeEditor from '../ui/CodeEditor.vue'
 
 const { pushToast } = useToast()
 const { hasPermission } = useAuth()
-const canWrite = hasPermission('subscriptions:write')
+const canWrite = hasPermission('system:update')
 
 const templates = ref<SubTemplateView[]>([])
 const selectedType = ref('')

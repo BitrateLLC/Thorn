@@ -884,6 +884,26 @@ function setSsMethod(value: string | number | undefined) {
     onSsMethodChange()
 }
 
+const XVER_OPTIONS = [
+    { value: 0, label: '0' },
+    { value: 1, label: '1' },
+    { value: 2, label: '2' },
+]
+
+/** 下拉不允许空字符串作为值，"无" 用占位值代替 */
+const FLOW_NONE = 'none'
+
+function flowOptions(current: unknown) {
+    const options = [
+        { value: FLOW_NONE, label: '无' },
+        { value: 'xtls-rprx-vision', label: 'Vision' },
+    ]
+    if (typeof current === 'string' && current && current !== 'xtls-rprx-vision') {
+        options.push({ value: current, label: current })
+    }
+    return options
+}
+
 function setFlow(u: Record<string, unknown>, value: string) {
     u.flow = value
 }
@@ -1852,14 +1872,13 @@ function submit() {
                                                     type="text"
                                                     :class="[MONO, 'md:col-span-2']"
                                                     placeholder="/" />
-                                                <select
-                                                    v-model.number="f.xver"
-                                                    class="select select-sm w-full text-[12px] md:col-span-1"
-                                                    title="向回落目标发送的 PROXY protocol 版本">
-                                                    <option :value="null">0</option>
-                                                    <option :value="1">1</option>
-                                                    <option :value="2">2</option>
-                                                </select>
+                                                <div class="md:col-span-1" title="向回落目标发送的 PROXY protocol 版本">
+                                                    <Select
+                                                        :model-value="f.xver ?? 0"
+                                                        :options="XVER_OPTIONS"
+                                                        class="w-full"
+                                                        @update:model-value="f.xver = Number($event) || null" />
+                                                </div>
                                             </div>
                                             <button
                                                 type="button"
@@ -2479,24 +2498,15 @@ function submit() {
                                         <span class="mb-1 block text-[11px] text-base-content/55 md:hidden">
                                             {{ col.label }}
                                         </span>
-                                        <select
+                                        <Select
                                             v-if="col.type === 'flow'"
-                                            class="select select-sm w-full text-[12px]"
-                                            :class="fe(`user:${idx}:flow`) && 'border-error/70'"
-                                            :value="typeof u.flow === 'string' ? u.flow : ''"
-                                            @change="setFlow(u, ($event.target as HTMLSelectElement).value)">
-                                            <option value="">无</option>
-                                            <option value="xtls-rprx-vision">Vision</option>
-                                            <option
-                                                v-if="
-                                                    typeof u.flow === 'string' &&
-                                                    u.flow &&
-                                                    u.flow !== 'xtls-rprx-vision'
-                                                "
-                                                :value="u.flow">
-                                                {{ u.flow }}
-                                            </option>
-                                        </select>
+                                            :model-value="typeof u.flow === 'string' && u.flow ? u.flow : FLOW_NONE"
+                                            :options="flowOptions(u.flow)"
+                                            class="w-full"
+                                            :class="fe(`user:${idx}:flow`) ? '!border-error/70' : ''"
+                                            @update:model-value="
+                                                setFlow(u, $event === FLOW_NONE ? '' : String($event))
+                                            " />
                                         <input
                                             v-else-if="col.type === 'number'"
                                             v-model.number="u[col.key]"

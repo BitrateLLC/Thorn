@@ -89,7 +89,7 @@ async fn create(
         .get(req.machine_id.trim())?
         .and_then(|m| m.region);
     principal.require_admin_with_ctx(
-        "nodes:write",
+        "nodes:create",
         "nodes",
         region.as_deref(),
         Some(req.machine_id.trim()),
@@ -107,7 +107,7 @@ async fn update(
     let (region, machine_id) = node_owner_context(&state, id)?;
     let fallback_id = id.to_string();
     principal.require_admin_with_ctx(
-        "nodes:write",
+        "nodes:update",
         "nodes",
         region.as_deref(),
         Some(machine_id.as_deref().unwrap_or(&fallback_id)),
@@ -124,7 +124,7 @@ async fn toggle(
     let (region, machine_id) = node_owner_context(&state, id)?;
     let fallback_id = id.to_string();
     principal.require_admin_with_ctx(
-        "nodes:write",
+        "nodes:update",
         "nodes",
         region.as_deref(),
         Some(machine_id.as_deref().unwrap_or(&fallback_id)),
@@ -142,7 +142,7 @@ async fn update_users(
     let (region, machine_id) = node_owner_context(&state, id)?;
     let fallback_id = id.to_string();
     principal.require_admin_with_ctx(
-        "nodes:write",
+        "nodes:update",
         "nodes",
         region.as_deref(),
         Some(machine_id.as_deref().unwrap_or(&fallback_id)),
@@ -158,7 +158,7 @@ async fn remove(
     let (region, machine_id) = node_owner_context(&state, id)?;
     let fallback_id = id.to_string();
     principal.require_admin_with_ctx(
-        "nodes:write",
+        "nodes:delete",
         "nodes",
         region.as_deref(),
         Some(machine_id.as_deref().unwrap_or(&fallback_id)),
