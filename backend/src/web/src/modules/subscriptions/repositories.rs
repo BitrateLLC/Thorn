@@ -5,6 +5,31 @@ use thorn_data::entities::{
 };
 use thorn_data::{SqlRow, SqlValue, SqliteConnection};
 
+/// An order about to be inserted by [`SubscriptionRepository::insert_order_checked`].
+pub struct NewOrder<'a> {
+    pub order_no: &'a str,
+    pub user_id: i64,
+    pub plan_id: i64,
+    /// The plan's own price; 0 marks a free plan and its single-claim rules.
+    pub list_price_cents: i64,
+    /// What the user pays after the coupon.
+    pub amount_cents: i64,
+    pub currency: &'a str,
+    pub payment_provider: &'a str,
+    pub metadata_json: &'a str,
+    pub max_pending_per_user: usize,
+    pub coupon: Option<OrderCoupon<'a>>,
+}
+
+/// The coupon applied to a new order, with the limits checked when it is inserted.
+pub struct OrderCoupon<'a> {
+    pub id: i64,
+    pub code: &'a str,
+    pub discount_cents: i64,
+    pub max_uses: Option<i64>,
+    pub per_user_limit: Option<i64>,
+}
+
 #[derive(Clone)]
 pub struct SubscriptionRepository {
     conn: SqliteConnection,
@@ -799,25 +824,23 @@ impl SubscriptionRepository {
         let rows = if let Some(uid) = user_id {
             self.conn
                 .query(
-                    "SELECT id, order_no, user_id, plan_id, amount_cents, currency,
-                            payment_provider, provider_trade_no, status, paid_at,
-                            metadata_json, created_at, updated_at
-                     FROM sub_orders
+                    &format!(
+                        "SELECT {ORDER_COLUMNS} FROM sub_orders
                      WHERE user_id = ?1
                      ORDER BY created_at DESC, id DESC
-                     LIMIT 200",
+                     LIMIT 200"
+                    ),
                     &[SqlValue::from(uid)],
                 )
                 .map_err(AppError::internal)?
         } else {
             self.conn
                 .query(
-                    "SELECT id, order_no, user_id, plan_id, amount_cents, currency,
-                            payment_provider, provider_trade_no, status, paid_at,
-                            metadata_json, created_at, updated_at
-                     FROM sub_orders
+                    &format!(
+                        "SELECT {ORDER_COLUMNS} FROM sub_orders
                      ORDER BY created_at DESC, id DESC
-                     LIMIT 200",
+                     LIMIT 200"
+                    ),
                     &[],
                 )
                 .map_err(AppError::internal)?
@@ -829,10 +852,7 @@ impl SubscriptionRepository {
         let row = self
             .conn
             .query_one(
-                "SELECT id, order_no, user_id, plan_id, amount_cents, currency,
-                        payment_provider, provider_trade_no, status, paid_at,
-                        metadata_json, created_at, updated_at
-                 FROM sub_orders WHERE order_no = ?1",
+                &format!("SELECT {ORDER_COLUMNS} FROM sub_orders WHERE order_no = ?1"),
                 &[SqlValue::from(order_no)],
             )
             .map_err(AppError::internal)?;
@@ -844,22 +864,15 @@ impl SubscriptionRepository {
             .ok_or_else(|| AppError::not_found(format!("order '{order_no}' not found")))
     }
 
-    /// Atomically enforces per-user pending order limit and 0-cost free-plan single-claim /
-    /// no-overwrite guards before inserting a new order inside one SQLite `IMMEDIATE` transaction,
-    /// closing concurrent TOCTOU races.
-    #[allow(clippy::too_many_arguments)]
-    pub fn insert_order_checked(
-        &self,
-        order_no: &str,
-        user_id: i64,
-        plan_id: i64,
-        amount_cents: i64,
-        currency: &str,
-        payment_provider: &str,
-        metadata_json: &str,
-        max_pending_per_user: usize,
-    ) -> AppResult<SubOrderEntity> {
+    /// Inserts a pending order inside one SQLite `IMMEDIATE` transaction, after checking
+    /// the per-user pending limit, the free-plan guards (one claim per account, never over
+    /// an active subscription) and the coupon's usage limits, so concurrent requests
+    /// cannot slip past them.
+    pub fn insert_order_checked(&self, order: &NewOrder<'_>) -> AppResult<SubOrderEntity> {
         let now = Utc::now().timestamp();
+        let user_id = order.user_id;
+        let plan_id = order.plan_id;
+        let max_pending_per_user = order.max_pending_per_user;
         self.conn
             .transaction(|tx| {
                 let pending_count = tx
@@ -875,7 +888,8 @@ impl SubscriptionRepository {
                     ));
                 }
 
-                if amount_cents <= 0 {
+                // A free plan, not an order a coupon brought down to zero.
+                if order.list_price_cents <= 0 {
                     // Reject if user currently has any effectively active subscription.
                     let active_sub = tx.query_one(
                         "SELECT 1 FROM user_subscriptions
@@ -904,20 +918,57 @@ impl SubscriptionRepository {
                     }
                 }
 
+                if let Some(coupon) = &order.coupon {
+                    let count = |sql: &str, params: &[SqlValue]| -> Result<i64, String> {
+                        Ok(tx
+                            .query_one(sql, params)?
+                            .map(|r| r.get_i64(0).unwrap_or(0))
+                            .unwrap_or(0))
+                    };
+                    if let Some(max) = coupon.max_uses {
+                        let used = count(
+                            "SELECT COUNT(*) FROM sub_orders
+                             WHERE coupon_id = ?1 AND status IN ('pending', 'paid')",
+                            &[SqlValue::from(coupon.id)],
+                        )?;
+                        if used >= max {
+                            return Err("CONFLICT:优惠码已被用完".to_string());
+                        }
+                    }
+                    if let Some(max) = coupon.per_user_limit {
+                        let used = count(
+                            "SELECT COUNT(*) FROM sub_orders
+                             WHERE coupon_id = ?1 AND user_id = ?2 AND status IN ('pending', 'paid')",
+                            &[SqlValue::from(coupon.id), SqlValue::from(user_id)],
+                        )?;
+                        if used >= max {
+                            return Err("CONFLICT:你已用过这个优惠码".to_string());
+                        }
+                    }
+                }
+
+                let (coupon_id, coupon_code, discount) = match &order.coupon {
+                    Some(c) => (Some(c.id), Some(c.code), c.discount_cents),
+                    None => (None, None, 0),
+                };
                 tx.execute(
                     "INSERT INTO sub_orders (
                         order_no, user_id, plan_id, amount_cents, currency,
-                        payment_provider, status, metadata_json, created_at, updated_at
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?8)",
+                        payment_provider, status, metadata_json, created_at, updated_at,
+                        coupon_id, coupon_code, discount_cents
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?8, ?9, ?10, ?11)",
                     &[
-                        SqlValue::from(order_no),
+                        SqlValue::from(order.order_no),
                         SqlValue::from(user_id),
                         SqlValue::from(plan_id),
-                        SqlValue::from(amount_cents),
-                        SqlValue::from(currency),
-                        SqlValue::from(payment_provider),
-                        SqlValue::from(metadata_json),
+                        SqlValue::from(order.amount_cents),
+                        SqlValue::from(order.currency),
+                        SqlValue::from(order.payment_provider),
+                        SqlValue::from(order.metadata_json),
                         SqlValue::from(now),
+                        SqlValue::from(coupon_id),
+                        SqlValue::from(coupon_code),
+                        SqlValue::from(discount),
                     ],
                 )?;
                 Ok(())
@@ -931,7 +982,120 @@ impl SubscriptionRepository {
                     AppError::from_db(e)
                 }
             })?;
-        self.require_order_by_no(order_no)
+        self.require_order_by_no(order.order_no)
+    }
+
+    // ---- Coupons ----
+
+    pub fn list_coupons(&self) -> AppResult<Vec<CouponEntity>> {
+        let rows = self
+            .conn
+            .query(
+                &format!("SELECT {COUPON_COLUMNS} FROM coupons c ORDER BY c.id DESC"),
+                &[],
+            )
+            .map_err(AppError::internal)?;
+        rows.into_iter().map(row_to_coupon).collect()
+    }
+
+    pub fn get_coupon(&self, id: i64) -> AppResult<Option<CouponEntity>> {
+        let row = self
+            .conn
+            .query_one(
+                &format!("SELECT {COUPON_COLUMNS} FROM coupons c WHERE c.id = ?1"),
+                &[SqlValue::from(id)],
+            )
+            .map_err(AppError::internal)?;
+        row.map(row_to_coupon).transpose()
+    }
+
+    pub fn get_coupon_by_code(&self, code: &str) -> AppResult<Option<CouponEntity>> {
+        let row = self
+            .conn
+            .query_one(
+                &format!("SELECT {COUPON_COLUMNS} FROM coupons c WHERE c.code = ?1"),
+                &[SqlValue::from(code)],
+            )
+            .map_err(AppError::internal)?;
+        row.map(row_to_coupon).transpose()
+    }
+
+    /// Pending and paid orders by this user that used the coupon.
+    pub fn coupon_uses_by(&self, coupon_id: i64, user_id: i64) -> AppResult<i64> {
+        let row = self
+            .conn
+            .query_one(
+                "SELECT COUNT(*) FROM sub_orders
+                 WHERE coupon_id = ?1 AND user_id = ?2 AND status IN ('pending', 'paid')",
+                &[SqlValue::from(coupon_id), SqlValue::from(user_id)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(row.map(|r| r.get_i64(0).unwrap_or(0)).unwrap_or(0))
+    }
+
+    pub fn insert_coupon(&self, c: &CouponFields) -> AppResult<CouponEntity> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .execute(
+                "INSERT INTO coupons (code, name, kind, value, plan_ids_json, max_uses,
+                     per_user_limit, starts_at, expires_at, enabled, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                &[
+                    SqlValue::from(c.code.as_str()),
+                    SqlValue::from(c.name.as_str()),
+                    SqlValue::from(c.kind.as_str()),
+                    SqlValue::from(c.value),
+                    SqlValue::from(plan_ids_json(&c.plan_ids)),
+                    SqlValue::from(c.max_uses),
+                    SqlValue::from(c.per_user_limit),
+                    SqlValue::from(c.starts_at),
+                    SqlValue::from(c.expires_at),
+                    SqlValue::from(c.enabled),
+                    SqlValue::from(now),
+                ],
+            )
+            .map_err(AppError::from_db)?;
+        self.get_coupon_by_code(&c.code)?
+            .ok_or_else(|| AppError::internal("coupon vanished after insert"))
+    }
+
+    pub fn update_coupon(&self, id: i64, c: &CouponFields) -> AppResult<CouponEntity> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE coupons SET code = ?1, name = ?2, kind = ?3, value = ?4, plan_ids_json = ?5,
+                     max_uses = ?6, per_user_limit = ?7, starts_at = ?8, expires_at = ?9,
+                     enabled = ?10, updated_at = ?11
+                 WHERE id = ?12",
+                &[
+                    SqlValue::from(c.code.as_str()),
+                    SqlValue::from(c.name.as_str()),
+                    SqlValue::from(c.kind.as_str()),
+                    SqlValue::from(c.value),
+                    SqlValue::from(plan_ids_json(&c.plan_ids)),
+                    SqlValue::from(c.max_uses),
+                    SqlValue::from(c.per_user_limit),
+                    SqlValue::from(c.starts_at),
+                    SqlValue::from(c.expires_at),
+                    SqlValue::from(c.enabled),
+                    SqlValue::from(Utc::now().timestamp()),
+                    SqlValue::from(id),
+                ],
+            )
+            .map_err(AppError::from_db)?;
+        if changed.0 == 0 {
+            return Err(AppError::not_found(format!("coupon {id} not found")));
+        }
+        self.get_coupon(id)?
+            .ok_or_else(|| AppError::not_found(format!("coupon {id} not found")))
+    }
+
+    pub fn delete_coupon(&self, id: i64) -> AppResult<bool> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM coupons WHERE id = ?1", &[SqlValue::from(id)])
+            .map_err(AppError::internal)?;
+        Ok(changed.0 > 0)
     }
 
     pub fn update_order_checkout(
@@ -987,6 +1151,21 @@ impl SubscriptionRepository {
             )));
         }
         self.require_order_by_no(order_no)
+    }
+
+    /// 已取消的订单又收到了付款（用户取消后仍在支付页付了钱）：改回待支付再开通。
+    pub fn reopen_cancelled_order(&self, order_no: &str) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE sub_orders SET status = 'pending', updated_at = ?1
+                 WHERE order_no = ?2 AND status = 'cancelled'",
+                &[
+                    SqlValue::from(Utc::now().timestamp()),
+                    SqlValue::from(order_no),
+                ],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
     }
 
     pub fn mark_order_cancelled(&self, order_no: &str) -> AppResult<SubOrderEntity> {
@@ -1155,6 +1334,72 @@ fn row_to_subscription(r: SqlRow) -> AppResult<UserSubscriptionEntity> {
     })
 }
 
+/// A coupon row plus how many pending or paid orders used it (`used`).
+#[derive(Debug, Clone)]
+pub struct CouponEntity {
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+    pub kind: String,
+    pub value: i64,
+    pub plan_ids: Vec<i64>,
+    pub max_uses: Option<i64>,
+    pub per_user_limit: Option<i64>,
+    pub starts_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub enabled: bool,
+    pub used: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// The editable part of a coupon, already validated.
+#[derive(Debug, Clone)]
+pub struct CouponFields {
+    pub code: String,
+    pub name: String,
+    pub kind: String,
+    pub value: i64,
+    pub plan_ids: Vec<i64>,
+    pub max_uses: Option<i64>,
+    pub per_user_limit: Option<i64>,
+    pub starts_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub enabled: bool,
+}
+
+const COUPON_COLUMNS: &str = "c.id, c.code, c.name, c.kind, c.value, c.plan_ids_json, c.max_uses,
+    c.per_user_limit, c.starts_at, c.expires_at, c.enabled, c.created_at, c.updated_at,
+    (SELECT COUNT(*) FROM sub_orders o WHERE o.coupon_id = c.id AND o.status IN ('pending', 'paid'))";
+
+fn plan_ids_json(ids: &[i64]) -> String {
+    serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn row_to_coupon(r: SqlRow) -> AppResult<CouponEntity> {
+    let plan_ids_raw = r.get_string(5).map_err(AppError::internal)?;
+    Ok(CouponEntity {
+        id: r.get_i64(0).map_err(AppError::internal)?,
+        code: r.get_string(1).map_err(AppError::internal)?,
+        name: r.get_string(2).map_err(AppError::internal)?,
+        kind: r.get_string(3).map_err(AppError::internal)?,
+        value: r.get_i64(4).map_err(AppError::internal)?,
+        plan_ids: serde_json::from_str(&plan_ids_raw).unwrap_or_default(),
+        max_uses: r.get_opt_i64(6).map_err(AppError::internal)?,
+        per_user_limit: r.get_opt_i64(7).map_err(AppError::internal)?,
+        starts_at: r.get_opt_i64(8).map_err(AppError::internal)?,
+        expires_at: r.get_opt_i64(9).map_err(AppError::internal)?,
+        enabled: r.get_i64(10).map_err(AppError::internal)? != 0,
+        created_at: r.get_i64(11).map_err(AppError::internal)?,
+        updated_at: r.get_i64(12).map_err(AppError::internal)?,
+        used: r.get_i64(13).map_err(AppError::internal)?,
+    })
+}
+
+const ORDER_COLUMNS: &str = "id, order_no, user_id, plan_id, amount_cents, currency,
+    payment_provider, provider_trade_no, status, paid_at, metadata_json, created_at, updated_at,
+    coupon_code, discount_cents";
+
 fn row_to_order(r: SqlRow) -> AppResult<SubOrderEntity> {
     Ok(SubOrderEntity {
         id: r.get_i64(0).map_err(AppError::internal)?,
@@ -1170,6 +1415,8 @@ fn row_to_order(r: SqlRow) -> AppResult<SubOrderEntity> {
         metadata_json: r.get_string(10).map_err(AppError::internal)?,
         created_at: r.get_i64(11).map_err(AppError::internal)?,
         updated_at: r.get_i64(12).map_err(AppError::internal)?,
+        coupon_code: r.get_opt_string(13).map_err(AppError::internal)?,
+        discount_cents: r.get_i64(14).map_err(AppError::internal)?,
     })
 }
 

@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import ModalShell from '../../components/layout/ModalShell.vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
+import CouponsPanel from '../../components/subscriptions/CouponsPanel.vue'
 import Switch from '../../components/ui/Switch.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
@@ -26,11 +27,18 @@ import Select from '../../components/ui/Select.vue'
 const GIB = 1024 * 1024 * 1024
 
 const route = useRoute()
+const router = useRouter()
 const { hasPermission } = useAuth()
 const { t } = useI18n()
 const { pushToast } = useToast()
 
 const activeTab = computed(() => String(route.meta.child || 'endpoints'))
+/** 订单管理里的两个视图：订单流水与用户订阅，放在地址栏（?view=subscriptions） */
+const orderView = computed(() => (route.query.view === 'subscriptions' ? 'subscriptions' : 'orders'))
+function setOrderView(view: 'orders' | 'subscriptions') {
+    void router.replace({ query: view === 'orders' ? {} : { view } })
+}
+const couponsPanel = ref<InstanceType<typeof CouponsPanel> | null>(null)
 
 /** 页面标题跟随当前二级页面 */
 const pageTitle = computed(() => {
@@ -51,18 +59,17 @@ const allUsers = ref<UserView[]>([])
 
 async function refreshAll() {
     loading.value = true
+    void couponsPanel.value?.reload()
     try {
         const [eps, pls, subs, ords, nodesRes, usersRes] = await Promise.allSettled([
             // 只拉有查看权限的数据，避免分页面授权后出现无权限报错
             can('endpoints:read') ? subscriptionApi.listEndpoints() : Promise.resolve([] as SubEndpointView[]),
             can('plans:read') ? subscriptionApi.listPlans() : Promise.resolve([] as SubPlanView[]),
-            can('subscriptions:read')
-                ? subscriptionApi.listUserSubscriptions()
-                : Promise.resolve([] as typeof userSubs.value),
+            can('orders:read') ? subscriptionApi.listUserSubscriptions() : Promise.resolve([] as typeof userSubs.value),
             can('orders:read') ? subscriptionApi.listOrders() : Promise.resolve([] as typeof orders.value),
             hasPermission('nodes:read') ? nodeApi.list() : Promise.resolve([] as NodeView[]),
             // 发放订阅要选用户，所以有发放权限也能拉用户列表
-            can('users:read') || can('subscriptions:create') ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
+            can('users:read') || can('orders:create') ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
         ])
         const failed: string[] = []
         const pushErr = (label: string, r: PromiseRejectedResult) => {
@@ -658,7 +665,14 @@ const grantPlanOptions = computed(() =>
                     + 新增套餐
                 </button>
                 <button
-                    v-if="activeTab === 'users' && can('subscriptions:create')"
+                    v-if="activeTab === 'coupons' && can('coupons:create')"
+                    type="button"
+                    class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
+                    @click="couponsPanel?.openCreate()">
+                    + 新增优惠码
+                </button>
+                <button
+                    v-if="activeTab === 'orders' && orderView === 'subscriptions' && can('orders:create')"
                     type="button"
                     class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
                     @click="openGrantModal">
@@ -846,7 +860,31 @@ const grantPlanOptions = computed(() =>
             </section>
 
             <!-- TAB 3: 用户订阅 -->
-            <section v-else-if="activeTab === 'users'" class="panel overflow-hidden">
+            <CouponsPanel v-else-if="activeTab === 'coupons'" ref="couponsPanel" :plans="plans" />
+
+            <!-- 订单管理：订单流水 / 用户订阅 两个视图 -->
+            <div v-if="activeTab === 'orders'" class="glass-soft inline-flex w-fit gap-1 rounded-lg p-1">
+                <button
+                    v-for="v in [
+                        { id: 'orders', label: '订单', n: orders.length },
+                        { id: 'subscriptions', label: '用户订阅', n: userSubs.length },
+                    ] as const"
+                    :key="v.id"
+                    type="button"
+                    class="flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-[13px] transition-colors"
+                    :class="
+                        orderView === v.id
+                            ? 'bg-base-100 font-medium text-base-content shadow-sm'
+                            : 'text-base-content/60 hover:text-base-content'
+                    "
+                    :aria-pressed="orderView === v.id"
+                    @click="setOrderView(v.id)">
+                    {{ v.label }}
+                    <span class="num text-[11px] text-base-content/45">{{ v.n }}</span>
+                </button>
+            </div>
+
+            <section v-if="activeTab === 'orders' && orderView === 'subscriptions'" class="panel overflow-hidden">
                 <div v-if="userSubs.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
                     暂无用户订阅记录。
                 </div>
@@ -900,21 +938,21 @@ const grantPlanOptions = computed(() =>
                                             复制链接
                                         </button>
                                         <button
-                                            v-if="can('subscriptions:update')"
+                                            v-if="can('orders:update')"
                                             type="button"
                                             class="act"
                                             @click="resetSubToken(s, true)">
                                             重置密钥
                                         </button>
                                         <button
-                                            v-if="can('subscriptions:update')"
+                                            v-if="can('orders:update')"
                                             type="button"
                                             class="act"
                                             @click="toggleSubSuspend(s)">
                                             {{ s.status === 'suspended' ? '恢复' : '暂停' }}
                                         </button>
                                         <button
-                                            v-if="can('subscriptions:delete')"
+                                            v-if="can('orders:delete')"
                                             type="button"
                                             class="act text-error hover:!bg-error/10"
                                             @click="removeSubscription(s)">
@@ -928,7 +966,6 @@ const grantPlanOptions = computed(() =>
                 </div>
             </section>
 
-            <!-- TAB 4: 订单管理 -->
             <section v-else-if="activeTab === 'orders'" class="panel overflow-hidden">
                 <div v-if="orders.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
                     暂无订单记录。
@@ -954,7 +991,12 @@ const grantPlanOptions = computed(() =>
                                     <div>{{ o.username }}</div>
                                     <div class="sub text-[11px]">{{ o.plan_name }}</div>
                                 </td>
-                                <td class="num font-medium">{{ formatPrice(o.amount_cents, o.currency) }}</td>
+                                <td>
+                                    <div class="num font-medium">{{ formatPrice(o.amount_cents, o.currency) }}</div>
+                                    <div v-if="o.discount_cents > 0" class="sub num text-[10.5px]">
+                                        {{ o.coupon_code }} −{{ formatPrice(o.discount_cents, o.currency) }}
+                                    </div>
+                                </td>
                                 <td class="num text-[11px]">{{ o.payment_provider }}</td>
                                 <td>
                                     <span

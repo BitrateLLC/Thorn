@@ -1,0 +1,233 @@
+//! Coupons (优惠码): admin CRUD, the price a coupon gives for a plan, and the checks
+//! made before an order may use it.
+use crate::AppState;
+use crate::modules::subscriptions::contracts::{
+    CouponQuoteView, CouponView, QuoteCouponReq, SaveCouponReq,
+};
+use crate::modules::subscriptions::repositories::{CouponEntity, CouponFields};
+use crate::shared::errors::{AppError, AppResult};
+use chrono::Utc;
+use thorn_data::entities::SubPlanEntity;
+
+fn to_view(c: CouponEntity) -> CouponView {
+    CouponView {
+        id: c.id,
+        code: c.code,
+        name: c.name,
+        kind: c.kind,
+        value: c.value,
+        plan_ids: c.plan_ids,
+        max_uses: c.max_uses,
+        per_user_limit: c.per_user_limit,
+        starts_at: c.starts_at,
+        expires_at: c.expires_at,
+        enabled: c.enabled,
+        used: c.used,
+        created_at: c.created_at,
+        updated_at: c.updated_at,
+    }
+}
+
+/// Codes are compared without case and stored in upper case.
+pub(super) fn normalize_code(raw: &str) -> String {
+    raw.trim().to_ascii_uppercase()
+}
+
+fn validate(state: &AppState, req: SaveCouponReq) -> AppResult<CouponFields> {
+    let code = normalize_code(&req.code);
+    if !(3..=32).contains(&code.len())
+        || !code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(AppError::bad_request(
+            "优惠码需为 3~32 位字母、数字、- 或 _",
+        ));
+    }
+    let name = req.name.trim().to_string();
+    if name.chars().count() > 60 {
+        return Err(AppError::bad_request("优惠名称最多 60 个字"));
+    }
+    match req.kind.as_str() {
+        "percent" if (1..=100).contains(&req.value) => {}
+        "percent" => return Err(AppError::bad_request("折扣比例需在 1% 到 100% 之间")),
+        "amount" if req.value > 0 => {}
+        "amount" => return Err(AppError::bad_request("减免金额需大于 0")),
+        _ => return Err(AppError::bad_request("优惠类型只能是 percent 或 amount")),
+    }
+    let positive = |v: Option<i64>, what: &str| -> AppResult<Option<i64>> {
+        match v {
+            Some(n) if n <= 0 => Err(AppError::bad_request(format!(
+                "{what}需大于 0，留空表示不限"
+            ))),
+            other => Ok(other),
+        }
+    };
+    let max_uses = positive(req.max_uses, "总使用次数")?;
+    let per_user_limit = positive(req.per_user_limit, "每人使用次数")?;
+    let starts_at = req.starts_at.filter(|&t| t > 0);
+    let expires_at = req.expires_at.filter(|&t| t > 0);
+    if let (Some(s), Some(e)) = (starts_at, expires_at)
+        && e <= s
+    {
+        return Err(AppError::bad_request("结束时间需晚于开始时间"));
+    }
+    let mut plan_ids = req.plan_ids;
+    plan_ids.sort_unstable();
+    plan_ids.dedup();
+    for &id in &plan_ids {
+        state.subscriptions.require_plan(id)?;
+    }
+    Ok(CouponFields {
+        code,
+        name,
+        kind: req.kind,
+        value: req.value,
+        plan_ids,
+        max_uses,
+        per_user_limit,
+        starts_at,
+        expires_at,
+        enabled: req.enabled,
+    })
+}
+
+fn ensure_code_free(state: &AppState, code: &str, except: Option<i64>) -> AppResult<()> {
+    match state.subscriptions.get_coupon_by_code(code)? {
+        Some(c) if Some(c.id) != except => Err(AppError::conflict(format!("优惠码 {code} 已存在"))),
+        _ => Ok(()),
+    }
+}
+
+pub fn list_coupons(state: &AppState) -> AppResult<Vec<CouponView>> {
+    Ok(state
+        .subscriptions
+        .list_coupons()?
+        .into_iter()
+        .map(to_view)
+        .collect())
+}
+
+pub fn create_coupon(state: &AppState, req: SaveCouponReq) -> AppResult<CouponView> {
+    let fields = validate(state, req)?;
+    ensure_code_free(state, &fields.code, None)?;
+    let coupon = state.subscriptions.insert_coupon(&fields)?;
+    tracing::info!(event = "coupon.created", code = %coupon.code, "coupon created");
+    Ok(to_view(coupon))
+}
+
+pub fn update_coupon(state: &AppState, id: i64, req: SaveCouponReq) -> AppResult<CouponView> {
+    let fields = validate(state, req)?;
+    ensure_code_free(state, &fields.code, Some(id))?;
+    let coupon = state.subscriptions.update_coupon(id, &fields)?;
+    tracing::info!(event = "coupon.updated", code = %coupon.code, "coupon updated");
+    Ok(to_view(coupon))
+}
+
+pub fn delete_coupon(state: &AppState, id: i64) -> AppResult<()> {
+    if !state.subscriptions.delete_coupon(id)? {
+        return Err(AppError::not_found(format!("coupon {id} not found")));
+    }
+    tracing::info!(event = "coupon.deleted", id, "coupon deleted");
+    Ok(())
+}
+
+/// How much a coupon takes off a price.
+pub(super) fn discount_for(coupon: &CouponEntity, price_cents: i64) -> i64 {
+    let off = match coupon.kind.as_str() {
+        "percent" => price_cents * coupon.value.clamp(0, 100) / 100,
+        _ => coupon.value,
+    };
+    off.clamp(0, price_cents)
+}
+
+/// Looks up a code and checks that this user may use it on this plan now.
+/// Returns the coupon and the discount. The usage limits are checked again when the
+/// order is inserted, inside its transaction.
+pub(super) fn resolve_coupon(
+    state: &AppState,
+    user_id: i64,
+    plan: &SubPlanEntity,
+    raw_code: &str,
+) -> AppResult<(CouponEntity, i64)> {
+    let code = normalize_code(raw_code);
+    let invalid = || AppError::bad_request("优惠码无效或已过期");
+    let coupon = state
+        .subscriptions
+        .get_coupon_by_code(&code)?
+        .ok_or_else(invalid)?;
+    let now = Utc::now().timestamp();
+    if !coupon.enabled
+        || coupon.starts_at.is_some_and(|t| now < t)
+        || coupon.expires_at.is_some_and(|t| now >= t)
+    {
+        return Err(invalid());
+    }
+    if plan.price_cents <= 0 {
+        return Err(AppError::bad_request("免费套餐不需要优惠码"));
+    }
+    if !coupon.plan_ids.is_empty() && !coupon.plan_ids.contains(&plan.id) {
+        return Err(AppError::bad_request("这个优惠码不适用于该套餐"));
+    }
+    if coupon.max_uses.is_some_and(|max| coupon.used >= max) {
+        return Err(AppError::conflict("优惠码已被用完"));
+    }
+    if let Some(max) = coupon.per_user_limit
+        && state.subscriptions.coupon_uses_by(coupon.id, user_id)? >= max
+    {
+        return Err(AppError::conflict("你已用过这个优惠码"));
+    }
+    let discount = discount_for(&coupon, plan.price_cents);
+    Ok((coupon, discount))
+}
+
+pub fn quote_coupon(
+    state: &AppState,
+    user_id: i64,
+    req: QuoteCouponReq,
+) -> AppResult<CouponQuoteView> {
+    let plan = state.subscriptions.require_plan(req.plan_id)?;
+    if !plan.enabled || !plan.visible {
+        return Err(AppError::bad_request("该套餐当前不可购买"));
+    }
+    let (coupon, discount) = resolve_coupon(state, user_id, &plan, &req.code)?;
+    Ok(CouponQuoteView {
+        code: coupon.code,
+        original_cents: plan.price_cents,
+        discount_cents: discount,
+        amount_cents: plan.price_cents - discount,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn coupon(kind: &str, value: i64) -> CouponEntity {
+        CouponEntity {
+            id: 1,
+            code: "X".into(),
+            name: String::new(),
+            kind: kind.into(),
+            value,
+            plan_ids: vec![],
+            max_uses: None,
+            per_user_limit: None,
+            starts_at: None,
+            expires_at: None,
+            enabled: true,
+            used: 0,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn discounts_never_exceed_the_price() {
+        assert_eq!(discount_for(&coupon("percent", 20), 9900), 1980);
+        assert_eq!(discount_for(&coupon("percent", 100), 9900), 9900);
+        assert_eq!(discount_for(&coupon("percent", 33), 1), 0);
+        assert_eq!(discount_for(&coupon("amount", 500), 9900), 500);
+        assert_eq!(discount_for(&coupon("amount", 50_000), 9900), 9900);
+    }
+}

@@ -33,7 +33,7 @@ const { t } = useI18n()
 const { pushToast } = useToast()
 
 const subPages = computed(() =>
-    (findModule('users')?.children ?? []).filter((c) => !c.permission || hasPermission(c.permission)),
+    (findModule('system')?.children ?? []).filter((c) => !c.permission || hasPermission(c.permission)),
 )
 
 const users = ref<UserView[]>([])

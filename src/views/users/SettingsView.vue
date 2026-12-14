@@ -3,6 +3,7 @@ import { defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import Switch from '../../components/ui/Switch.vue'
 import Select from '../../components/ui/Select.vue'
+import PaymentSettings from '../../components/settings/PaymentSettings.vue'
 // Monaco 体积较大，切到「模板管理」时再按需加载
 const TemplateManager = defineAsyncComponent(() => import('../../components/subscriptions/TemplateManager.vue'))
 import { useAuth } from '../../composables/useAuth'
@@ -14,12 +15,13 @@ const { pushToast } = useToast()
 const { hasPermission, user } = useAuth()
 const canUpdate = hasPermission('system:update')
 
-type SectionId = 'site' | 'security' | 'subscription' | 'nodes' | 'mail' | 'notify' | 'templates'
+type SectionId = 'site' | 'security' | 'subscription' | 'payment' | 'nodes' | 'mail' | 'notify' | 'templates'
 
 const sections: { id: SectionId; label: string; icon: string[] }[] = [
     { id: 'site', label: '站点设置', icon: ['M4 6h16v12H4z', 'M4 9h16'] },
     { id: 'security', label: '安全设置', icon: ['M12 3.5 19 6v5c0 4-2.9 7.3-7 8.5-4.1-1.2-7-4.5-7-8.5V6Z'] },
     { id: 'subscription', label: '订阅设置', icon: ['M4 7h16M4 12h10M4 17h6', 'M16 15l3 3 3-3'] },
+    { id: 'payment', label: '支付设置', icon: ['M3.5 6.5h17v11h-17z', 'M3.5 10h17', 'M7 14.5h3'] },
     {
         id: 'nodes',
         label: '节点设置',
@@ -92,6 +94,8 @@ const notify = ref<NotificationSettingsReq>({
         machine_offline: true,
         sync_failed: true,
         order_paid: true,
+        ticket_new: true,
+        ticket_reply: true,
         expiry_reminder: true,
         expiry_reminder_days: 3,
     },
@@ -177,12 +181,15 @@ async function sendTestTelegram() {
     }
 }
 
+const paymentSettings = ref<InstanceType<typeof PaymentSettings> | null>(null)
+
 const saving = ref(false)
 async function save() {
     saving.value = true
     try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(form.value))
         applyNotify(await systemApi.updateNotifications(notify.value))
+        await paymentSettings.value?.save()
         pushToast('success', '系统设置已保存')
     } catch (err) {
         pushToast('error', `保存失败：${errorText(err)}`)
@@ -489,6 +496,15 @@ const sessionOptions = [
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
                                 <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">工单回复通知</div>
+                                    <p class="sub mt-1 !text-[12.5px]">
+                                        客服回复工单后，给填写了邮箱的用户发邮件提醒。
+                                    </p>
+                                </div>
+                                <Switch v-model="notify.events.ticket_reply" label="工单回复通知" />
+                            </div>
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
                                     <div class="text-[13.5px] font-medium">订阅到期提醒</div>
                                     <p class="sub mt-1 !text-[12.5px]">
                                         给填写了邮箱的用户发提醒；同一个到期时间只提醒一次，续费后会重新提醒。
@@ -515,7 +531,7 @@ const sessionOptions = [
                     <TemplateManager v-else-if="active === 'templates'" />
 
                     <!-- 通知设置 -->
-                    <section v-else class="flex flex-col gap-5">
+                    <section v-else-if="active === 'notify'" class="flex flex-col gap-5">
                         <div class="panel p-5">
                             <h2 class="text-[16px] font-semibold">通知设置</h2>
                             <p class="sub mt-1 !text-[12.5px]">
@@ -607,8 +623,17 @@ const sessionOptions = [
                                 </div>
                                 <Switch v-model="notify.events.order_paid" label="新订单已支付" />
                             </div>
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">新工单与用户回复</div>
+                                    <p class="sub mt-1 !text-[12.5px]">用户提交工单或回复工单时推送标题和内容摘要。</p>
+                                </div>
+                                <Switch v-model="notify.events.ticket_new" label="新工单与用户回复" />
+                            </div>
                         </div>
                     </section>
+                    <!-- 支付设置一直挂载：顶部「保存设置」也要保存它的站点地址 -->
+                    <PaymentSettings v-show="active === 'payment'" ref="paymentSettings" :can-update="canUpdate" />
                 </div>
             </div>
         </main>

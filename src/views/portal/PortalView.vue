@@ -13,6 +13,7 @@ import LocaleMenu from '../../components/common/LocaleMenu.vue'
 import SiteFooter from '../../components/common/SiteFooter.vue'
 import AccountPanel from '../../components/portal/AccountPanel.vue'
 import OrdersPanel from '../../components/portal/OrdersPanel.vue'
+import TicketsPanel from '../../components/portal/TicketsPanel.vue'
 import PlansPanel from '../../components/portal/PlansPanel.vue'
 import SubscriptionPanel from '../../components/portal/SubscriptionPanel.vue'
 import { useAuth } from '../../composables/useAuth'
@@ -24,7 +25,7 @@ import { firstAllowedAdminPath } from '../../router'
 import type { PaymentProviderInfo, PortalSubscriptionView, SubOrderView, SubPlanView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 
-const TABS = ['subscription', 'plans', 'orders', 'account'] as const
+const TABS = ['subscription', 'plans', 'orders', 'tickets', 'account'] as const
 type TabKey = (typeof TABS)[number]
 
 const route = useRoute()
@@ -70,6 +71,33 @@ async function loadAll() {
     ready.value = true
 }
 
+/**
+ * 从支付平台付完款回来（?tab=orders&order=…）：回调可能比用户晚到几秒，
+ * 隔几秒刷新一次订单，直到这笔订单不再是待支付。
+ */
+async function watchReturnedOrder() {
+    const no = typeof route.query.order === 'string' ? route.query.order : ''
+    if (!no) return
+    void router.replace({ path: '/portal', query: { tab: 'orders' } })
+    for (let i = 0; i < 8; i += 1) {
+        const order = orders.value.find((o) => o.order_no === no)
+        if (!order || order.status !== 'pending') {
+            if (order?.status === 'paid') {
+                pushToast('success', t('portal.pay.done', { name: order.plan_name }))
+                await loadAll()
+            }
+            return
+        }
+        await new Promise((r) => setTimeout(r, 2500))
+        try {
+            orders.value = await subscriptionApi.listMyOrders()
+        } catch {
+            return
+        }
+    }
+    pushToast('info', t('portal.pay.pending'))
+}
+
 async function handleOrdered(paid: boolean) {
     await loadAll()
     goTab(paid ? 'subscription' : 'orders')
@@ -89,7 +117,10 @@ async function handleLogout() {
     void router.replace('/login')
 }
 
-onMounted(() => void loadAll())
+onMounted(async () => {
+    await loadAll()
+    await watchReturnedOrder()
+})
 </script>
 
 <template>
@@ -243,6 +274,7 @@ onMounted(() => void loadAll())
                     :providers="providers"
                     :current-plan-id="subView?.subscription?.plan_id ?? null"
                     @ordered="handleOrdered" />
+                <TicketsPanel v-else-if="tab === 'tickets'" />
                 <OrdersPanel v-else :orders="orders" @browse-plans="goTab('plans')" @changed="loadAll" />
             </div>
         </main>

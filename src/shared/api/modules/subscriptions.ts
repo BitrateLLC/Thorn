@@ -1,6 +1,9 @@
 import { httpRequest } from '../../http/client'
 import type {
+    CouponQuoteView,
+    CouponView,
     GrantSubscriptionReq,
+    SaveCouponReq,
     PaymentProviderInfo,
     PortalSubscriptionView,
     SubEndpointView,
@@ -42,11 +45,14 @@ export const subscriptionApi = {
     listStorePlans: () => httpRequest<SubPlanView[]>('/api/v1/portal/plans'),
     listPaymentProviders: () => httpRequest<PaymentProviderInfo[]>('/api/v1/portal/payment-providers'),
     listMyOrders: () => httpRequest<SubOrderView[]>('/api/v1/portal/orders'),
-    createMyOrder: (planId: number, paymentProvider = 'manual') =>
+    createMyOrder: (planId: number, paymentProvider = 'manual', couponCode?: string) =>
         postJson<SubOrderView>('/api/v1/portal/orders', {
             plan_id: planId,
             payment_provider: paymentProvider,
+            coupon_code: couponCode || undefined,
         }),
+    quoteCoupon: (code: string, planId: number) =>
+        postJson<CouponQuoteView>('/api/v1/portal/coupons/quote', { code, plan_id: planId }),
     cancelMyOrder: (orderNo: string) =>
         postJson<SubOrderView>(`/api/v1/portal/orders/${encodeURIComponent(orderNo)}/cancel`),
 
@@ -57,6 +63,13 @@ export const subscriptionApi = {
     updateEndpoint: (id: number, payload: UpsertEndpointReq) =>
         putJson<SubEndpointView>(`/api/v1/subscriptions/endpoints/${id}`, payload),
     deleteEndpoint: (id: number) => delJson<{ deleted: boolean }>(`/api/v1/subscriptions/endpoints/${id}`),
+
+    // ---- Admin: Coupons ----
+    listCoupons: () => httpRequest<CouponView[]>('/api/v1/subscriptions/coupons'),
+    createCoupon: (payload: SaveCouponReq) => postJson<CouponView>('/api/v1/subscriptions/coupons', payload),
+    updateCoupon: (id: number, payload: SaveCouponReq) =>
+        putJson<CouponView>(`/api/v1/subscriptions/coupons/${id}`, payload),
+    deleteCoupon: (id: number) => delJson<{ deleted: boolean }>(`/api/v1/subscriptions/coupons/${id}`),
 
     // ---- Admin: Plans ----
     listPlans: () => httpRequest<SubPlanView[]>('/api/v1/subscriptions/plans'),

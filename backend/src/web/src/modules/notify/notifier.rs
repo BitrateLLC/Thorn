@@ -9,6 +9,7 @@ use super::mailer;
 use super::repositories::{EXPIRY_REMINDER, NotifyRepository};
 use super::telegram::{TelegramClient, escape};
 use crate::AppState;
+use crate::modules::tickets::repositories::TicketEntity;
 use chrono::{Local, TimeZone, Utc};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -211,6 +212,75 @@ impl Notifier {
                 escape(order_no),
             ),
         );
+    }
+
+    /// A user opened a ticket (`is_new`) or replied to one: alert the admin chat.
+    pub fn ticket_from_user(&self, ticket: &TicketEntity, body: &str, is_new: bool) {
+        let Some(settings) = self.settings() else {
+            return;
+        };
+        if !settings.events.ticket_new {
+            return;
+        }
+        let excerpt: String = body.chars().take(300).collect();
+        self.telegram_alert(
+            &settings,
+            "ticket",
+            format!(
+                "{} <b>{}</b> #{}\n用户：{}\n标题：{}\n\n{}",
+                if is_new { "🎫" } else { "💬" },
+                if is_new {
+                    "新工单"
+                } else {
+                    "工单有新回复"
+                },
+                ticket.id,
+                escape(&ticket.username),
+                escape(&ticket.subject),
+                escape(&excerpt),
+            ),
+        );
+    }
+
+    /// Staff answered a ticket: mail its owner when mail is on and they have an address.
+    pub async fn ticket_answered(&self, ticket: &TicketEntity, body: &str) {
+        let Some(settings) = self.settings() else {
+            return;
+        };
+        if !settings.mail.enabled || !settings.events.ticket_reply || ticket.email.trim().is_empty()
+        {
+            return;
+        }
+        let site = sender_name(&settings);
+        let greeting = match ticket.display_name.trim() {
+            "" => "你好",
+            name => name,
+        };
+        let subject = format!("【{site}】你的工单有新回复：{}", ticket.subject);
+        let text = format!(
+            "{greeting}：\n\n你的工单「{}」有新回复：\n\n{body}\n\n登录用户中心即可查看和回复。\n\n—— {site}\n",
+            ticket.subject,
+        );
+        let mail = settings.mail.clone();
+        let to = ticket.email.clone();
+        let ticket_id = ticket.id;
+        tokio::spawn(async move {
+            match mailer::send(&mail, &to, &subject, text).await {
+                Ok(()) => tracing::info!(
+                    event = "notify.mail_sent",
+                    kind = "ticket_reply",
+                    ticket_id,
+                    "ticket reply mail sent"
+                ),
+                Err(err) => tracing::warn!(
+                    event = "notify.mail_failed",
+                    kind = "ticket_reply",
+                    ticket_id,
+                    error = %err,
+                    "ticket reply mail failed"
+                ),
+            }
+        });
     }
 
     /// Mails users whose subscription ends within the configured number of days.

@@ -76,6 +76,9 @@ pub struct SubOrderEntity {
     pub metadata_json: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Code of the coupon used (kept when the coupon is deleted) and how much it took off.
+    pub coupon_code: Option<String>,
+    pub discount_cents: i64,
 }
 
 #[derive(Debug, Clone)]

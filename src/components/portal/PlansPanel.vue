@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useToast } from '../../composables/useToast'
-import type { PaymentProviderInfo, SubPlanView } from '../../shared/api/models'
+import type { CouponQuoteView, PaymentProviderInfo, SubPlanView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { useI18n } from '../../i18n'
 import { errorText, serverText } from '../../i18n/server'
@@ -32,10 +32,61 @@ watch(
     { immediate: true },
 )
 
+// ---- 优惠码：对每个付费套餐算一次优惠后价格，只在适用的套餐上生效 ----
+const couponInput = ref('')
+const appliedCode = ref('')
+const quotes = ref<Record<number, CouponQuoteView>>({})
+const applying = ref(false)
+const hasPaidPlans = computed(() => props.plans.some((p) => p.price_cents > 0))
+
+async function applyCoupon() {
+    const code = couponInput.value.trim()
+    if (!code) return
+    applying.value = true
+    try {
+        const paid = props.plans.filter((p) => p.price_cents > 0)
+        const results = await Promise.allSettled(paid.map((p) => subscriptionApi.quoteCoupon(code, p.id)))
+        const next: Record<number, CouponQuoteView> = {}
+        let firstError: unknown = null
+        results.forEach((r, i) => {
+            if (r.status === 'fulfilled') next[paid[i].id] = r.value
+            else firstError ??= r.reason
+        })
+        const n = Object.keys(next).length
+        if (n === 0) {
+            pushToast('error', errorText(firstError))
+            return
+        }
+        quotes.value = next
+        appliedCode.value = Object.values(next)[0].code
+        couponInput.value = appliedCode.value
+        pushToast('success', tn('portal.coupon.applied', n).replace('{code}', appliedCode.value))
+    } finally {
+        applying.value = false
+    }
+}
+
+function clearCoupon() {
+    couponInput.value = ''
+    appliedCode.value = ''
+    quotes.value = {}
+}
+
 async function buy(plan: SubPlanView) {
     orderingId.value = plan.id
     try {
-        const order = await subscriptionApi.createMyOrder(plan.id, provider.value)
+        const quote = quotes.value[plan.id]
+        const order = await subscriptionApi.createMyOrder(
+            plan.id,
+            provider.value,
+            quote ? appliedCode.value : undefined,
+        )
+        // 在线支付：直接去支付平台的付款页，付完会回到「我的订单」
+        if (order.status === 'pending' && order.checkout_url) {
+            pushToast('info', t('portal.pay.redirecting'))
+            window.location.assign(order.checkout_url)
+            return
+        }
         const paid = order.status === 'paid'
         if (paid) pushToast('success', t('portal.plan.activated', { name: plan.name }))
         else
@@ -61,13 +112,45 @@ async function buy(plan: SubPlanView) {
     </section>
 
     <div v-else class="flex flex-col gap-5">
-        <div v-if="providers.length > 1" class="flex flex-wrap items-center gap-3 text-[14px]">
-            <span class="text-base-content/60">{{ t('portal.plan.payment') }}</span>
-            <Select
-                v-model="provider"
-                size="md"
-                class="w-64"
-                :options="providers.map((p) => ({ value: p.code, label: serverText(p.name) }))" />
+        <div
+            v-if="providers.length > 1 || hasPaidPlans"
+            class="flex flex-wrap items-center gap-x-8 gap-y-3 text-[14px]">
+            <div v-if="providers.length > 1" class="flex items-center gap-3">
+                <span class="text-base-content/60">{{ t('portal.plan.payment') }}</span>
+                <Select
+                    v-model="provider"
+                    size="md"
+                    class="w-64"
+                    :options="providers.map((p) => ({ value: p.code, label: serverText(p.name) }))" />
+            </div>
+            <form v-if="hasPaidPlans" class="flex items-center gap-2" @submit.prevent="applyCoupon">
+                <label class="text-base-content/60" for="portal-coupon">{{ t('portal.coupon.label') }}</label>
+                <input
+                    id="portal-coupon"
+                    v-model="couponInput"
+                    type="text"
+                    maxlength="32"
+                    class="input auth-input num !h-10 w-44 uppercase"
+                    :placeholder="t('portal.coupon.placeholder')"
+                    :disabled="Boolean(appliedCode)" />
+                <button
+                    v-if="!appliedCode"
+                    type="submit"
+                    class="portal-btn-outline h-10"
+                    :disabled="applying || !couponInput.trim()">
+                    <span v-if="applying" class="loading loading-spinner loading-xs" />
+                    {{ t('portal.coupon.apply') }}
+                </button>
+                <button
+                    v-else
+                    type="button"
+                    class="portal-btn-outline h-10"
+                    :aria-label="t('portal.coupon.clear')"
+                    :title="t('portal.coupon.clear')"
+                    @click="clearCoupon">
+                    ✕
+                </button>
+            </form>
         </div>
         <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
             <div
@@ -97,8 +180,11 @@ async function buy(plan: SubPlanView) {
                     {{ plan.description || t('portal.plan.defaultDesc') }}
                 </p>
 
-                <div class="mt-4 flex items-baseline gap-1">
+                <div class="mt-4 flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
                     <span class="num text-[30px] leading-none font-semibold tracking-tight">
+                        {{ formatPrice(quotes[plan.id]?.amount_cents ?? plan.price_cents, plan.currency) }}
+                    </span>
+                    <span v-if="quotes[plan.id]" class="num text-[14px] text-base-content/45 line-through">
                         {{ formatPrice(plan.price_cents, plan.currency) }}
                     </span>
                     <span class="text-[13px] text-base-content/50">

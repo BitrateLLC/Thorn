@@ -8,9 +8,12 @@ use modules::machines::repositories::MachineRepository;
 use modules::nodes::repositories::NodeRepository;
 use modules::notify::notifier::Notifier;
 use modules::notify::repositories::NotifyRepository;
-use modules::subscriptions::payment::PaymentRegistry;
+use modules::payments::Payments;
+use modules::payments::gateway::PaymentGateways;
+use modules::payments::repositories::PaymentRepository;
 use modules::subscriptions::repositories::SubscriptionRepository;
 use modules::system::repositories::{DashboardRepository, SyncLogRepository};
+use modules::tickets::repositories::TicketRepository;
 use shared::agent_hub::AgentHub;
 use shared::security::LoginRateLimiter;
 use shared::startup::env_bool;
@@ -28,7 +31,8 @@ pub struct AppState {
     pub dashboard: DashboardRepository,
     pub iam: IamRepository,
     pub subscriptions: SubscriptionRepository,
-    pub payments: PaymentRegistry,
+    pub tickets: TicketRepository,
+    pub payments: Payments,
     pub hub: AgentHub,
     pub trust_proxy: bool,
     pub allow_register: bool,
@@ -53,8 +57,12 @@ impl AppState {
             dashboard: DashboardRepository::new(conn.clone()),
             iam: IamRepository::new(conn.clone()),
             subscriptions: SubscriptionRepository::new(conn.clone()),
+            tickets: TicketRepository::new(conn.clone()),
+            payments: Payments {
+                gateways: PaymentGateways::new(modules::payments::providers::builtin()),
+                settings: PaymentRepository::new(conn.clone()),
+            },
             notify: Notifier::new(NotifyRepository::new(conn)),
-            payments: PaymentRegistry::default(),
             hub: AgentHub::new(),
             trust_proxy,
             allow_register,
@@ -72,6 +80,8 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::nodes::controller::routes())
         .merge(modules::subscriptions::controller::routes())
         .merge(modules::notify::controller::routes())
+        .merge(modules::payments::controller::routes())
+        .merge(modules::tickets::controller::routes())
         .with_state(state);
 
     let router = if let Some(dir) = static_dir {

@@ -5,6 +5,8 @@ import type {
     NotificationSettingsReq,
     NotificationSettingsView,
     OverviewResponse,
+    PaymentSettingsView,
+    UpdatePaymentSettingsReq,
     SyncLogView,
     TelegramSettings,
 } from '../models'
@@ -24,6 +26,12 @@ export const systemApi = {
         if (machineId) params.set('machine_id', machineId)
         return httpRequest<SyncLogView[]>(`/api/v1/logs?${params.toString()}`)
     },
+    getPayments: () => httpRequest<PaymentSettingsView>('/api/v1/system/payments'),
+    updatePayments: (body: UpdatePaymentSettingsReq) =>
+        httpRequest<PaymentSettingsView>('/api/v1/system/payments', {
+            method: 'PUT',
+            body: JSON.stringify(body),
+        }),
     getNotifications: () => httpRequest<NotificationSettingsView>('/api/v1/system/notifications'),
     updateNotifications: (body: NotificationSettingsReq) =>
         httpRequest<NotificationSettingsView>('/api/v1/system/notifications', {

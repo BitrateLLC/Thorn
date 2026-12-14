@@ -150,25 +150,33 @@ function activate(m: ModuleMeta) {
                 </button>
 
                 <!-- 子项 -->
+                <!-- 子项：左侧一条竖向引导线，每项带自己的图标 -->
                 <div
                     v-if="expanded && hasChildren(m) && isOpen(m.id)"
-                    class="mb-0.5 hidden flex-col gap-0.5 pl-2 md:flex">
+                    class="mt-0.5 mb-1 ml-[18px] hidden flex-col gap-0.5 border-l border-base-content/15 pl-2 md:flex">
                     <button
                         v-for="child in m.children"
                         :key="child.id"
                         type="button"
-                        class="flex items-center gap-2.5 rounded-md py-2 pr-2 pl-3 text-left transition-colors"
+                        class="flex items-center gap-2.5 rounded-md px-2.5 py-2 text-left transition-colors"
                         :class="
                             activeModule === m.id && activeChild === child.id
                                 ? 'bg-primary/[0.08] font-medium text-primary'
                                 : 'text-base-content/70 hover:bg-base-content/[0.06] hover:text-base-content'
                         "
+                        :aria-current="activeModule === m.id && activeChild === child.id ? 'page' : undefined"
                         @click="emit('navigate', m.id, child.id)">
-                        <span
-                            class="h-4 w-[3px] shrink-0 rounded-full transition-colors"
-                            :class="
-                                activeModule === m.id && activeChild === child.id ? 'bg-primary' : 'bg-base-content/20'
-                            " />
+                        <svg
+                            viewBox="0 0 24 24"
+                            class="h-[17px] w-[17px] shrink-0"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.6"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true">
+                            <path v-for="(d, i) in child.icon" :key="i" :d="d" />
+                        </svg>
                         <span class="truncate text-[13.5px] leading-tight">{{ t(child.label) }}</span>
                     </button>
                 </div>

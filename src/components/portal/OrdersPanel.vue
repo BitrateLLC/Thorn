@@ -66,7 +66,20 @@ async function cancel(order: SubOrderView) {
                     {{ serverText(o.payment_instructions) }}
                 </p>
             </div>
-            <span class="num text-[16px] font-semibold">{{ formatPrice(o.amount_cents, o.currency) }}</span>
+            <div class="flex flex-col items-end">
+                <span class="num text-[16px] font-semibold">{{ formatPrice(o.amount_cents, o.currency) }}</span>
+                <span v-if="o.discount_cents > 0" class="num text-[12px] text-success">
+                    {{
+                        t('portal.order.discount', {
+                            code: o.coupon_code ?? '',
+                            amount: formatPrice(o.discount_cents, o.currency),
+                        })
+                    }}
+                </span>
+            </div>
+            <a v-if="o.status === 'pending' && o.checkout_url" :href="o.checkout_url" class="portal-btn-outline">
+                {{ t('portal.pay.go') }}
+            </a>
             <button
                 v-if="o.status === 'pending'"
                 type="button"

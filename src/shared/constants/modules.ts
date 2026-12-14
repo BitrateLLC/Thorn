@@ -3,6 +3,35 @@ export interface ModuleChild {
     label: string
     path: string
     permission?: string
+    /** 24×24 viewBox 的图标路径，和一级菜单同一种线条风格 */
+    icon: string[]
+}
+
+/** 二级菜单图标 */
+const ICONS = {
+    user: ['M18.5 19.5v-1a4 4 0 0 0-4-4h-5a4 4 0 0 0-4 4v1', 'M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z'],
+    ticket: [
+        'M4 6.5h16v3.2a2.3 2.3 0 0 0 0 4.6v3.2H4v-3.2a2.3 2.3 0 0 0 0-4.6Z',
+        'M14.5 6.5v1.6M14.5 11.2v1.6M14.5 15.9v1.6',
+    ],
+    settings: [
+        'M12 14.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z',
+        'M10.3 3.5h3.4l.5 2.3 1.6.9 2.2-.8 1.7 2.9-1.7 1.6v1.8l1.7 1.6-1.7 2.9-2.2-.8-1.6.9-.5 2.3h-3.4l-.5-2.3-1.6-.9-2.2.8-1.7-2.9 1.7-1.6v-1.8L4.3 8.8 6 5.9l2.2.8 1.6-.9Z',
+    ],
+    shield: ['M12 3.5 19 6v5.5c0 4.2-2.9 7.6-7 9-4.1-1.4-7-4.8-7-9V6Z', 'm9 12 2 2 4-4'],
+    server: ['M4.5 4.5h15v6h-15ZM4.5 13.5h15v6h-15Z', 'M8 7.5h.01M8 16.5h.01'],
+    nodes: [
+        'M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM5.5 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM18.5 21a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z',
+        'M12 7v5M12 12l-5 5M12 12l5 5',
+    ],
+    log: ['M6 3.5h8.5L19 8v12.5H6Z', 'M14 3.5V8h5', 'M9 12.5h7M9 16h5'],
+    route: [
+        'M6 20a2 2 0 1 0 0-4 2 2 0 0 0 0 4ZM18 8a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z',
+        'M8 18h7.5a3 3 0 0 0 0-6h-7a3 3 0 0 1 0-6H16',
+    ],
+    box: ['M12 3 20 7.5v9L12 21l-8-4.5v-9Z', 'm4 7.5 8 4.5 8-4.5M12 12v9'],
+    tag: ['M3.5 11.8V4.5a1 1 0 0 1 1-1h7.3l8.7 8.7-8.3 8.3Z', 'M8 8h.01'],
+    receipt: ['M6 3.5h12v17l-2-1.3-2 1.3-2-1.3-2 1.3-2-1.3-2 1.3Z', 'M9 8h6M9 11.5h6M9 15h3.5'],
 }
 
 export interface ModuleMeta {
@@ -36,22 +65,22 @@ export const MODULES: ModuleMeta[] = [
     },
     {
         id: 'users',
-        label: 'nav.system',
-        hint: 'nav.system.hint',
+        label: 'nav.customers',
+        hint: 'nav.customers.hint',
         path: '/admin/users/list',
         icon: [
-            'M16 19v-1.5a3.5 3.5 0 0 0-3.5-3.5h-5A3.5 3.5 0 0 0 4 17.5V19',
-            'M10 10.5a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z',
-            'M17.5 10.5 20 11.7v2.4c0 2-1.1 3.7-2.5 4.4-1.4-.7-2.5-2.4-2.5-4.4v-2.4l2.5-1.2Z',
+            'M15.5 19v-1.2a3.3 3.3 0 0 0-3.3-3.3H6.8a3.3 3.3 0 0 0-3.3 3.3V19',
+            'M9.5 11a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z',
+            'M20.5 19v-1.2a3.3 3.3 0 0 0-2.5-3.2M15.5 4.7a3.2 3.2 0 0 1 0 6.2',
         ],
         children: [
-            { id: 'settings', label: 'nav.settings', path: '/admin/users/settings', permission: 'system:read' },
-            { id: 'list', label: 'nav.users', path: '/admin/users/list', permission: 'users:read' },
+            { id: 'list', label: 'nav.users', path: '/admin/users/list', permission: 'users:read', icon: ICONS.user },
             {
-                id: 'permissions',
-                label: 'nav.permissions',
-                path: '/admin/users/permissions',
-                permission: 'groups:read',
+                id: 'tickets',
+                label: 'nav.tickets',
+                path: '/admin/users/tickets',
+                permission: 'tickets:read',
+                icon: ICONS.ticket,
             },
         ],
     },
@@ -67,9 +96,21 @@ export const MODULES: ModuleMeta[] = [
             'M12 8.9v2.2M10.4 11.9 6.9 14.6M13.6 11.9l3.5 2.7',
         ],
         children: [
-            { id: 'machines', label: 'nav.machines', path: '/admin/nodes/machines', permission: 'machines:read' },
-            { id: 'nodes', label: 'nav.nodeList', path: '/admin/nodes/nodes', permission: 'nodes:read' },
-            { id: 'logs', label: 'nav.logs', path: '/admin/nodes/logs', permission: 'logs:read' },
+            {
+                id: 'machines',
+                label: 'nav.machines',
+                path: '/admin/nodes/machines',
+                permission: 'machines:read',
+                icon: ICONS.server,
+            },
+            {
+                id: 'nodes',
+                label: 'nav.nodeList',
+                path: '/admin/nodes/nodes',
+                permission: 'nodes:read',
+                icon: ICONS.nodes,
+            },
+            { id: 'logs', label: 'nav.logs', path: '/admin/nodes/logs', permission: 'logs:read', icon: ICONS.log },
         ],
     },
     {
@@ -84,24 +125,28 @@ export const MODULES: ModuleMeta[] = [
                 label: 'nav.endpoints',
                 path: '/admin/subscriptions/endpoints',
                 permission: 'endpoints:read',
+                icon: ICONS.route,
             },
             {
                 id: 'plans',
                 label: 'nav.plans',
                 path: '/admin/subscriptions/plans',
                 permission: 'plans:read',
+                icon: ICONS.box,
             },
             {
-                id: 'users',
-                label: 'nav.subUsers',
-                path: '/admin/subscriptions/users',
-                permission: 'subscriptions:read',
+                id: 'coupons',
+                label: 'nav.coupons',
+                path: '/admin/subscriptions/coupons',
+                permission: 'coupons:read',
+                icon: ICONS.tag,
             },
             {
                 id: 'orders',
                 label: 'nav.orders',
                 path: '/admin/subscriptions/orders',
                 permission: 'orders:read',
+                icon: ICONS.receipt,
             },
         ],
     },
@@ -125,6 +170,32 @@ export const MODULES: ModuleMeta[] = [
         icon: ['M4 5.5h16v5H4ZM4 14h16v5H4Z', 'M7.5 8h.01M7.5 16.5h.01', 'M12 10.5v3.5'],
         children: [],
         permission: 'idc:read',
+    },
+    {
+        id: 'system',
+        label: 'nav.system',
+        hint: 'nav.system.hint',
+        path: '/admin/system/settings',
+        icon: [
+            'M12 14.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z',
+            'M10.3 3.5h3.4l.5 2.3 1.6.9 2.2-.8 1.7 2.9-1.7 1.6v1.8l1.7 1.6-1.7 2.9-2.2-.8-1.6.9-.5 2.3h-3.4l-.5-2.3-1.6-.9-2.2.8-1.7-2.9 1.7-1.6v-1.8L4.3 8.8 6 5.9l2.2.8 1.6-.9Z',
+        ],
+        children: [
+            {
+                id: 'settings',
+                label: 'nav.settings',
+                path: '/admin/system/settings',
+                permission: 'system:read',
+                icon: ICONS.settings,
+            },
+            {
+                id: 'permissions',
+                label: 'nav.permissions',
+                path: '/admin/system/permissions',
+                permission: 'groups:read',
+                icon: ICONS.shield,
+            },
+        ],
     },
 ]
 

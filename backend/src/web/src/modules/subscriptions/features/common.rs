@@ -442,6 +442,8 @@ pub(super) fn to_order_view(
         checkout_url,
         created_at: o.created_at,
         updated_at: o.updated_at,
+        coupon_code: o.coupon_code,
+        discount_cents: o.discount_cents,
     }
 }
 

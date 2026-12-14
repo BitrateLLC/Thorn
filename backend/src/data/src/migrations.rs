@@ -111,6 +111,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0018_route_names",
         sql: include_str!("../../../migrations/0018_route_names.sql"),
     },
+    Migration {
+        version: 19,
+        name: "0019_coupons_and_tickets",
+        sql: include_str!("../../../migrations/0019_coupons_and_tickets.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {
@@ -537,5 +542,61 @@ mod tests {
             policies[0]["actions"],
             serde_json::json!(["machines:update"])
         );
+    }
+    #[test]
+    fn user_subscriptions_fold_into_orders() {
+        let conn = SqliteConnection::open(":memory:").unwrap();
+        let (old, rest) = MIGRATIONS.split_at(18);
+        assert_eq!(rest[0].name, "0019_coupons_and_tickets");
+        for m in old {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO permission_groups (slug, name, is_admin, enabled, policies_json, created_at, updated_at)
+             VALUES ('sales', 'Sales', 1, 1, '[{\"effect\":\"allow\",\"actions\":[\"subscriptions:update\"],\"resources\":[\"subscriptions\"]}]', 0, 0);
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'subscriptions:read', 'allow' FROM permission_groups WHERE slug = 'sales';
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'subscriptions:delete', 'deny' FROM permission_groups WHERE slug = 'sales';
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'orders:read', 'allow' FROM permission_groups WHERE slug = 'sales';",
+        )
+        .unwrap();
+
+        conn.exec_batch(rest[0].sql).unwrap();
+
+        assert_eq!(
+            grants_of(&conn, "sales"),
+            ["orders:delete=deny", "orders:read=allow"]
+        );
+        let leftover: i64 = conn
+            .query_one(
+                "SELECT COUNT(*) FROM permissions WHERE code LIKE 'subscriptions:%'",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(leftover, 0);
+        let total: i64 = conn
+            .query_one("SELECT COUNT(*) FROM permissions WHERE is_system = 1", &[])
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(grants_of(&conn, "administrators").len() as i64, total);
+        let policies = conn
+            .query_one(
+                "SELECT policies_json FROM permission_groups WHERE slug = 'sales'",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_string(0)
+            .unwrap();
+        let policies: serde_json::Value = serde_json::from_str(&policies).unwrap();
+        assert_eq!(policies[0]["actions"], serde_json::json!(["orders:update"]));
+        assert_eq!(policies[0]["resources"], serde_json::json!(["orders"]));
     }
 }

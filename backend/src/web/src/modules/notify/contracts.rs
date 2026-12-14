@@ -65,6 +65,10 @@ pub struct NotifyEvents {
     pub sync_failed: bool,
     /// Telegram: an order was paid.
     pub order_paid: bool,
+    /// Telegram: a user opened a ticket or replied to one.
+    pub ticket_new: bool,
+    /// Mail: tell the user when staff answer their ticket.
+    pub ticket_reply: bool,
     /// Mail: remind users before their subscription expires.
     pub expiry_reminder: bool,
     /// How many days before expiry the reminder goes out.
@@ -77,6 +81,8 @@ impl Default for NotifyEvents {
             machine_offline: true,
             sync_failed: true,
             order_paid: true,
+            ticket_new: true,
+            ticket_reply: true,
             expiry_reminder: true,
             expiry_reminder_days: 3,
         }

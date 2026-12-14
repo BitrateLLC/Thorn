@@ -14,8 +14,8 @@ const DEFAULT_RANGE_DAYS: u64 = 30;
 ///
 /// Days are calendar days in the panel's local timezone (`TZ`). "Today" and "this month"
 /// are compared with the same elapsed span of yesterday and of last month, so a morning
-/// view is not measured against a whole day. Tickets and commissions are not tracked by
-/// Thorn yet and are always zero.
+/// view is not measured against a whole day. Pending tickets are those waiting for staff.
+/// Commissions are not tracked by Thorn yet and are always zero.
 pub fn get_dashboard(
     state: &AppState,
     query: &DashboardQuery,
@@ -103,6 +103,8 @@ pub fn get_dashboard(
         state.dashboard.traffic_between(&month_key, &today_key)?;
     (view.today_upload_bytes, view.today_download_bytes) =
         state.dashboard.traffic_between(&today_key, &today_key)?;
+
+    view.pending_tickets = state.tickets.count_open()?;
 
     Ok(view)
 }

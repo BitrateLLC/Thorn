@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 18);
+    assert_eq!(first.len(), 19);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[17].version, 18);
+    assert_eq!(first[18].version, 19);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 18);
+    assert_eq!(second.len(), 19);
 
     let stale: i64 = conn
         .query_one(
@@ -1638,6 +1638,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         CreateOrderReq {
             plan_id: plan.id,
             payment_provider: "manual".into(),
+            coupon_code: None,
         },
     )
     .await
@@ -1963,6 +1964,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             CreateOrderReq {
                 plan_id: free_plan.id,
                 payment_provider: "manual".into(),
+                coupon_code: None,
             },
         )
         .await
@@ -2554,6 +2556,7 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
             CreateOrderReq {
                 plan_id: plan.id,
                 payment_provider: "manual".into(),
+                coupon_code: None,
             },
         )
         .await
@@ -3375,4 +3378,687 @@ async fn email_codes_guard_register_reset_and_email_change() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// Registers a portal user and returns (user id, portal token).
+async fn register_user(app: &axum::Router, username: &str) -> (i64, String) {
+    let (status, body) = json_call(
+        app,
+        "POST",
+        "/api/v1/auth/register",
+        json!({ "username": username, "password": "password123" }),
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::CREATED, "{body}");
+    let (status, login) = json_call(
+        app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": username, "password": "password123" }),
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK, "{login}");
+    (
+        body["user"]["id"].as_i64().unwrap(),
+        login["token"].as_str().unwrap().to_string(),
+    )
+}
+
+#[tokio::test]
+async fn coupons_discount_orders_within_their_limits() {
+    use http::StatusCode;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+
+    let plan = |slug: &str, price: i64| {
+        json!({
+            "slug": slug, "name": slug, "description": "", "price_cents": price,
+            "currency": "CNY", "duration_days": 30, "endpoint_ids": [],
+            "visible": true, "enabled": true, "sort_order": 0
+        })
+    };
+    let (status, pro) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/plans",
+        &admin,
+        plan("pro", 9900),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{pro}");
+    let (_, lite) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/plans",
+        &admin,
+        plan("lite", 1000),
+    )
+    .await;
+
+    // Codes are normalized; a bad percentage is refused; duplicates conflict.
+    let (status, coupon) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/coupons",
+        &admin,
+        json!({ "code": " spring20 ", "kind": "percent", "value": 20,
+                "plan_ids": [pro["id"]], "max_uses": 2, "per_user_limit": 1 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{coupon}");
+    assert_eq!(coupon["code"], "SPRING20");
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/coupons",
+        &admin,
+        json!({ "code": "BAD", "kind": "percent", "value": 120 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/coupons",
+        &admin,
+        json!({ "code": "spring20", "kind": "amount", "value": 100 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (_, alice) = register_user(&app, "alice").await;
+    let (_, bob) = register_user(&app, "bob").await;
+    let (_, carol) = register_user(&app, "carol").await;
+
+    // Quote: 20% off 99.00, only on the pro plan.
+    let (status, quote) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/coupons/quote",
+        &alice,
+        json!({ "code": "spring20", "plan_id": pro["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{quote}");
+    assert_eq!(quote["discount_cents"], 1980);
+    assert_eq!(quote["amount_cents"], 7920);
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/coupons/quote",
+        &alice,
+        json!({ "code": "SPRING20", "plan_id": lite["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "not valid for this plan");
+
+    let order = |token: String| {
+        let app = app.clone();
+        let plan_id = pro["id"].clone();
+        async move {
+            authed_call(
+                &app,
+                "POST",
+                "/api/v1/portal/orders",
+                &token,
+                json!({ "plan_id": plan_id, "payment_provider": "manual", "coupon_code": "spring20" }),
+            )
+            .await
+        }
+    };
+    let (status, first) = order(alice.clone()).await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    assert_eq!(first["amount_cents"], 7920);
+    assert_eq!(first["discount_cents"], 1980);
+    assert_eq!(first["coupon_code"], "SPRING20");
+    // Once per user.
+    let (status, _) = order(alice.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // Two uses in total.
+    let (status, _) = order(bob.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = order(carol.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "used up");
+
+    // Cancelling an order gives the use back.
+    let no = first["order_no"].as_str().unwrap();
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        &format!("/api/v1/portal/orders/{no}/cancel"),
+        &alice,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = order(carol.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (_, list) = authed_call(
+        &app,
+        "GET",
+        "/api/v1/subscriptions/coupons",
+        &admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list[0]["used"], 2);
+
+    // A coupon that takes the whole price makes a paid plan free, which activates it.
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/coupons",
+        &admin,
+        json!({ "code": "GIFT", "kind": "percent", "value": 100 }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, dave) = register_user(&app, "dave").await;
+    let (status, gift) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/orders",
+        &dave,
+        json!({ "plan_id": lite["id"], "payment_provider": "manual", "coupon_code": "gift" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{gift}");
+    assert_eq!(gift["amount_cents"], 0);
+    assert_eq!(gift["status"], "paid");
+
+    // Disabled or deleted codes stop working; orders keep the code they used.
+    let id = list[0]["id"].as_i64().unwrap();
+    let (status, _) = authed_call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/subscriptions/coupons/{id}"),
+        &admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, orders) = authed_call(
+        &app,
+        "GET",
+        "/api/v1/subscriptions/orders",
+        &admin,
+        Value::Null,
+    )
+    .await;
+    assert!(
+        orders
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["coupon_code"] == "SPRING20")
+    );
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/coupons/quote",
+        &dave,
+        json!({ "code": "spring20", "plan_id": pro["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn tickets_go_back_and_forth_between_user_and_staff() {
+    use http::StatusCode;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    let (_, alice) = register_user(&app, "alice").await;
+    let (_, bob) = register_user(&app, "bob").await;
+
+    let (status, created) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/tickets",
+        &alice,
+        json!({ "subject": "  节点连不上 ", "body": "香港节点一直超时" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["ticket"]["id"].as_i64().unwrap();
+    assert_eq!(created["ticket"]["subject"], "节点连不上");
+    assert_eq!(created["ticket"]["status"], "open");
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/tickets",
+        &alice,
+        json!({ "subject": "x", "body": "  " }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Another user cannot see it; a portal session cannot use the admin API.
+    let (status, _) = authed_call(
+        &app,
+        "GET",
+        &format!("/api/v1/portal/tickets/{id}"),
+        &bob,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, mine) = authed_call(&app, "GET", "/api/v1/portal/tickets", &bob, Value::Null).await;
+    assert_eq!(mine.as_array().unwrap().len(), 0);
+    let (status, _) = authed_call(&app, "GET", "/api/v1/tickets", &alice, Value::Null).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Waiting for staff shows on the dashboard.
+    let (_, dash) = authed_call(&app, "GET", "/api/v1/dashboard", &admin, Value::Null).await;
+    assert_eq!(dash["pending_tickets"], 1);
+
+    let (status, open) = authed_call(
+        &app,
+        "GET",
+        "/api/v1/tickets?status=open",
+        &admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(open[0]["username"], "alice");
+    let (status, answered) = authed_call(
+        &app,
+        "POST",
+        &format!("/api/v1/tickets/{id}/reply"),
+        &admin,
+        json!({ "body": "已重启，请再试一下" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answered}");
+    assert_eq!(answered["ticket"]["status"], "answered");
+    assert_eq!(answered["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(answered["messages"][1]["is_staff"], true);
+    let (_, dash) = authed_call(&app, "GET", "/api/v1/dashboard", &admin, Value::Null).await;
+    assert_eq!(dash["pending_tickets"], 0);
+
+    // The user replies (back to open), then closes it; replying again reopens it.
+    let (_, back) = authed_call(
+        &app,
+        "POST",
+        &format!("/api/v1/portal/tickets/{id}/reply"),
+        &alice,
+        json!({ "body": "还是不行" }),
+    )
+    .await;
+    assert_eq!(back["ticket"]["status"], "open");
+    let (_, closed) = authed_call(
+        &app,
+        "POST",
+        &format!("/api/v1/portal/tickets/{id}/close"),
+        &alice,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(closed["ticket"]["status"], "closed");
+    let (_, reopened) = authed_call(
+        &app,
+        "POST",
+        &format!("/api/v1/portal/tickets/{id}/reply"),
+        &alice,
+        json!({ "body": "又断了" }),
+    )
+    .await;
+    assert_eq!(reopened["ticket"]["status"], "open");
+
+    // Staff can close and delete.
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        &format!("/api/v1/tickets/{id}/status"),
+        &admin,
+        json!({ "status": "closed" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = authed_call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/tickets/{id}"),
+        &admin,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, all) = authed_call(&app, "GET", "/api/v1/tickets", &admin, Value::Null).await;
+    assert_eq!(all.as_array().unwrap().len(), 0);
+
+    // At most five unclosed tickets per user.
+    for n in 0..5 {
+        let (status, _) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/portal/tickets",
+            &bob,
+            json!({ "subject": format!("q{n}"), "body": "?" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/tickets",
+        &bob,
+        json!({ "subject": "q5", "body": "?" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// Raw request for webhook endpoints, which answer in each provider's own format.
+async fn raw_call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: &str,
+) -> (http::StatusCode, String) {
+    use tower::ServiceExt;
+    let resp = app
+        .clone()
+        .oneshot(
+            http::Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn payment_channels_settle_orders_from_signed_callbacks() {
+    use http::StatusCode;
+    use std::collections::BTreeMap;
+    use thorn_web::modules::payments::crypto::form_encode;
+    use thorn_web::modules::payments::providers::epay;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+
+    // Out of the box only manual confirmation is offered.
+    let (status, settings) =
+        authed_call(&app, "GET", "/api/v1/system/payments", &admin, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{settings}");
+    assert_eq!(settings["channels"][0]["code"], "manual");
+    let kinds: Vec<&str> = settings["gateways"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["manual", "stripe", "epay", "btcpay", "nowpayments"]);
+
+    // Online channels need the public address for their callbacks.
+    let epay_channel = |enabled: bool| {
+        json!({ "code": "alipay", "kind": "epay", "name": "支付宝", "enabled": enabled,
+                "config": { "api_url": "https://pay.example.com/", "pid": "1001", "key": "s3cret", "pay_type": "alipay" } })
+    };
+    let (status, err) = authed_call(
+        &app,
+        "PUT",
+        "/api/v1/system/payments",
+        &admin,
+        json!({ "public_url": "", "channels": [epay_channel(true)] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    let (status, saved) = authed_call(
+        &app,
+        "PUT",
+        "/api/v1/system/payments",
+        &admin,
+        json!({
+            "public_url": "https://panel.example.com/",
+            "channels": [
+                { "code": "manual", "kind": "manual", "name": "银行转账", "enabled": true,
+                  "config": { "instructions": "请转账 {amount}，备注 {order_no}" } },
+                epay_channel(true),
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let alipay = &saved["channels"][1];
+    assert!(
+        alipay["config"].get("key").is_none(),
+        "secrets stay on the server: {alipay}"
+    );
+    assert_eq!(alipay["secrets_set"], json!(["key"]));
+    assert_eq!(
+        alipay["webhook_url"],
+        "https://panel.example.com/api/v1/payments/webhook/alipay"
+    );
+
+    let (status, plan) = authed_call(&app, "POST", "/api/v1/subscriptions/plans", &admin, json!({
+        "slug": "pro", "name": "Pro", "description": "", "price_cents": 3500, "currency": "CNY",
+        "duration_days": 30, "endpoint_ids": [], "visible": true, "enabled": true, "sort_order": 0
+    })).await;
+    assert_eq!(status, StatusCode::CREATED, "{plan}");
+    let (_, user) = register_user(&app, "payer").await;
+
+    let (_, providers) = authed_call(
+        &app,
+        "GET",
+        "/api/v1/portal/payment-providers",
+        &user,
+        Value::Null,
+    )
+    .await;
+    let codes: Vec<&str> = providers
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["manual", "alipay"]);
+
+    // Manual orders show the admin's own instructions.
+    let (status, manual) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/orders",
+        &user,
+        json!({ "plan_id": plan["id"], "payment_provider": "manual" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{manual}");
+    let manual_no = manual["order_no"].as_str().unwrap().to_string();
+    assert_eq!(
+        manual["payment_instructions"],
+        format!("请转账 CNY 35.00，备注 {manual_no}")
+    );
+    authed_call(
+        &app,
+        "POST",
+        &format!("/api/v1/portal/orders/{manual_no}/cancel"),
+        &user,
+        Value::Null,
+    )
+    .await;
+
+    // EPay orders redirect to the signed submit URL.
+    let (status, order) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/orders",
+        &user,
+        json!({ "plan_id": plan["id"], "payment_provider": "alipay" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{order}");
+    let order_no = order["order_no"].as_str().unwrap().to_string();
+    let checkout = order["checkout_url"].as_str().unwrap();
+    assert!(
+        checkout.starts_with("https://pay.example.com/submit.php?"),
+        "{checkout}"
+    );
+    assert!(
+        checkout.contains(&format!("out_trade_no={order_no}")),
+        "{checkout}"
+    );
+    assert!(checkout.contains(
+        "notify_url=https%3A%2F%2Fpanel.example.com%2Fapi%2Fv1%2Fpayments%2Fwebhook%2Falipay"
+    ));
+
+    let notify = |order_no: &str, money: &str, key: &str| {
+        let mut p: BTreeMap<String, String> = [
+            ("pid", "1001"),
+            ("trade_no", "EP123"),
+            ("out_trade_no", order_no),
+            ("type", "alipay"),
+            ("name", "Pro"),
+            ("money", money),
+            ("trade_status", "TRADE_SUCCESS"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let sign = epay::sign(&p, key);
+        p.insert("sign".into(), sign);
+        p.insert("sign_type".into(), "MD5".into());
+        let pairs: Vec<_> = p.iter().collect();
+        form_encode(&pairs)
+    };
+    let order_status = |no: String| {
+        let app = app.clone();
+        let user = user.clone();
+        async move {
+            let (_, orders) =
+                authed_call(&app, "GET", "/api/v1/portal/orders", &user, Value::Null).await;
+            orders
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["order_no"] == no.as_str())
+                .unwrap()["status"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        }
+    };
+
+    // Forged or wrong-amount callbacks change nothing.
+    let hook = "/api/v1/payments/webhook/alipay";
+    let (status, _) = raw_call(
+        &app,
+        "GET",
+        &format!("{hook}?{}", notify(&order_no, "35.00", "wrong")),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = raw_call(
+        &app,
+        "GET",
+        &format!("{hook}?{}", notify(&order_no, "0.01", "s3cret")),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // A callback for the manual order through this channel is refused.
+    let (status, _) = raw_call(
+        &app,
+        "GET",
+        &format!("{hook}?{}", notify(&manual_no, "35.00", "s3cret")),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(order_status(order_no.clone()).await, "pending");
+
+    // The genuine one settles the order; a redelivery (as a POST form) is acknowledged.
+    let (status, reply) = raw_call(
+        &app,
+        "GET",
+        &format!("{hook}?{}", notify(&order_no, "35.00", "s3cret")),
+        "",
+    )
+    .await;
+    assert_eq!((status, reply.as_str()), (StatusCode::OK, "success"));
+    assert_eq!(order_status(order_no.clone()).await, "paid");
+    let (status, reply) = raw_call(&app, "POST", hook, &notify(&order_no, "35.00", "s3cret")).await;
+    assert_eq!((status, reply.as_str()), (StatusCode::OK, "success"));
+    let (_, sub) = authed_call(
+        &app,
+        "GET",
+        "/api/v1/portal/subscription",
+        &user,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(sub["subscription"]["status"], "active", "{sub}");
+
+    // Paying an order the user had cancelled still activates it.
+    let (_, second) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/orders",
+        &user,
+        json!({ "plan_id": plan["id"], "payment_provider": "alipay" }),
+    )
+    .await;
+    let second_no = second["order_no"].as_str().unwrap().to_string();
+    authed_call(
+        &app,
+        "POST",
+        &format!("/api/v1/portal/orders/{second_no}/cancel"),
+        &user,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(order_status(second_no.clone()).await, "cancelled");
+    let (status, _) = raw_call(&app, "POST", hook, &notify(&second_no, "35.00", "s3cret")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(order_status(second_no).await, "paid");
+
+    // A disabled channel cannot take new orders but still accepts callbacks.
+    let (status, _) = authed_call(&app, "PUT", "/api/v1/system/payments", &admin, json!({
+        "public_url": "https://panel.example.com",
+        "channels": [ { "code": "manual", "kind": "manual", "name": "银行转账", "enabled": true }, epay_channel(false) ]
+    })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, err) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/orders",
+        &user,
+        json!({ "plan_id": plan["id"], "payment_provider": "alipay" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+    let (status, _) = raw_call(
+        &app,
+        "GET",
+        &format!("{hook}?{}", notify(&order_no, "35.00", "s3cret")),
+        "",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = raw_call(&app, "POST", "/api/v1/payments/webhook/nope", "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

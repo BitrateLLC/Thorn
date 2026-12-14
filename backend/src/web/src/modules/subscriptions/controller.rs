@@ -1,28 +1,24 @@
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::modules::subscriptions::contracts::{
-    ConfirmOrderReq, CreateOrderReq, GrantSubscriptionReq, UpdateSubscriptionReq,
-    UpdateTemplateReq, UpsertEndpointReq, UpsertPlanReq,
+    ConfirmOrderReq, CreateOrderReq, GrantSubscriptionReq, QuoteCouponReq, SaveCouponReq,
+    UpdateSubscriptionReq, UpdateTemplateReq, UpsertEndpointReq, UpsertPlanReq,
 };
 use crate::modules::subscriptions::features;
 use crate::shared::errors::AppResult;
 use axum::Router;
-use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{get, post, put};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         // Public subscription pull URLs (token-authenticated for proxy clients)
         .route("/sub/{token}", get(pull_subscription))
         .route("/api/v1/sub/{token}", get(pull_subscription))
-        // Payment gateway webhook hook (pluggable)
-        .route("/api/v1/payments/webhook/{provider}", post(payment_webhook))
         // Portal user subscription & store APIs
         .route("/api/v1/portal/subscription", get(portal_subscription))
         .route(
@@ -75,6 +71,15 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/subscriptions/users/{user_id}/preview",
             get(admin_preview_subscription),
+        )
+        .route("/api/v1/portal/coupons/quote", post(portal_quote_coupon))
+        .route(
+            "/api/v1/subscriptions/coupons",
+            get(admin_list_coupons).post(admin_create_coupon),
+        )
+        .route(
+            "/api/v1/subscriptions/coupons/{id}",
+            put(admin_update_coupon).delete(admin_delete_coupon),
         )
         .route("/api/v1/subscriptions/orders", get(admin_list_orders))
         .route(
@@ -191,24 +196,6 @@ async fn pull_subscription(
     Ok(resp)
 }
 
-async fn payment_webhook(
-    State(state): State<AppState>,
-    Path(provider): Path<String>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> AppResult<impl IntoResponse> {
-    let header_map: HashMap<String, String> = headers
-        .iter()
-        .filter_map(|(k, v)| {
-            v.to_str()
-                .ok()
-                .map(|val| (k.as_str().to_ascii_lowercase(), val.to_string()))
-        })
-        .collect();
-    let order = features::handle_payment_webhook(&state, &provider, &header_map, &body).await?;
-    Ok(Json(order))
-}
-
 // ---- Portal ----
 
 async fn portal_subscription(
@@ -245,7 +232,9 @@ async fn portal_payment_providers(
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
     principal.require_portal("portal:read", "portal")?;
-    Ok(Json(features::list_payment_providers(&state)))
+    Ok(Json(crate::modules::payments::features::portal_providers(
+        &state,
+    )?))
 }
 
 async fn portal_list_orders(
@@ -359,7 +348,7 @@ async fn admin_list_subscriptions(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:read", "subscriptions")?;
+    principal.require_admin("orders:read", "orders")?;
     Ok(Json(features::list_subscriptions(&state).await?))
 }
 
@@ -368,7 +357,7 @@ async fn admin_grant_subscription(
     principal: AuthPrincipal,
     Json(req): Json<GrantSubscriptionReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:create", "subscriptions")?;
+    principal.require_admin("orders:create", "orders")?;
     let sub = features::grant_subscription(&state, req).await?;
     Ok((StatusCode::CREATED, Json(sub)))
 }
@@ -379,7 +368,7 @@ async fn admin_update_subscription(
     Path(user_id): Path<i64>,
     Json(req): Json<UpdateSubscriptionReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:update", "subscriptions")?;
+    principal.require_admin("orders:update", "orders")?;
     Ok(Json(
         features::update_subscription(&state, user_id, req).await?,
     ))
@@ -391,7 +380,7 @@ async fn admin_reset_token(
     Path(user_id): Path<i64>,
     Query(q): Query<ResetTokenQuery>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:update", "subscriptions")?;
+    principal.require_admin("orders:update", "orders")?;
     Ok(Json(
         features::reset_subscription_token(&state, user_id, q.rotate_credentials).await?,
     ))
@@ -402,7 +391,7 @@ async fn admin_delete_subscription(
     principal: AuthPrincipal,
     Path(user_id): Path<i64>,
 ) -> AppResult<Json<Value>> {
-    principal.require_admin("subscriptions:delete", "subscriptions")?;
+    principal.require_admin("orders:delete", "orders")?;
     features::delete_subscription(&state, user_id).await?;
     Ok(Json(json!({ "deleted": true })))
 }
@@ -413,7 +402,7 @@ async fn admin_preview_subscription(
     Path(user_id): Path<i64>,
     Query(q): Query<PullQuery>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_admin("subscriptions:read", "subscriptions")?;
+    principal.require_admin("orders:read", "orders")?;
     let raw = matches!(q.raw.as_deref().map(str::trim), Some("1" | "true" | "yes"));
     Ok(Json(features::preview_for_user(
         &state,
@@ -422,6 +411,59 @@ async fn admin_preview_subscription(
         q.mode.as_deref(),
         raw,
     )?))
+}
+
+async fn portal_quote_coupon(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<QuoteCouponReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_portal("portal:read", "portal")?;
+    Ok(Json(features::quote_coupon(
+        &state,
+        principal.user.id,
+        req,
+    )?))
+}
+
+async fn admin_list_coupons(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("coupons:read", "coupons")?;
+    Ok(Json(features::list_coupons(&state)?))
+}
+
+async fn admin_create_coupon(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<SaveCouponReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("coupons:create", "coupons")?;
+    Ok((
+        StatusCode::CREATED,
+        Json(features::create_coupon(&state, req)?),
+    ))
+}
+
+async fn admin_update_coupon(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+    Json(req): Json<SaveCouponReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("coupons:update", "coupons")?;
+    Ok(Json(features::update_coupon(&state, id, req)?))
+}
+
+async fn admin_delete_coupon(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("coupons:delete", "coupons")?;
+    features::delete_coupon(&state, id)?;
+    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_list_orders(

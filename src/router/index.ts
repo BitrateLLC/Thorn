@@ -16,6 +16,7 @@ import IdcView from '../views/IdcView.vue'
 import NoAccessView from '../views/admin/NoAccessView.vue'
 import PortalView from '../views/portal/PortalView.vue'
 import SubscriptionsView from '../views/subscriptions/SubscriptionsView.vue'
+import TicketsView from '../views/users/TicketsView.vue'
 import UsersView from '../views/users/UsersView.vue'
 import PermissionsView from '../views/users/PermissionsView.vue'
 import SettingsView from '../views/users/SettingsView.vue'
@@ -136,10 +137,10 @@ const routes: RouteRecordRaw[] = [
                 meta: { area: 'admin', module: 'subscriptions', child: 'plans', permission: 'plans:read' },
             },
             {
-                path: 'subscriptions/users',
-                name: 'admin-sub-users',
+                path: 'subscriptions/coupons',
+                name: 'admin-sub-coupons',
                 component: SubscriptionsView,
-                meta: { area: 'admin', module: 'subscriptions', child: 'users', permission: 'subscriptions:read' },
+                meta: { area: 'admin', module: 'subscriptions', child: 'coupons', permission: 'coupons:read' },
             },
             {
                 path: 'subscriptions/orders',
@@ -148,19 +149,18 @@ const routes: RouteRecordRaw[] = [
                 meta: { area: 'admin', module: 'subscriptions', child: 'orders', permission: 'orders:read' },
             },
             {
+                // 用户订阅已并入订单管理
+                path: 'subscriptions/users',
+                redirect: { path: '/admin/subscriptions/orders', query: { view: 'subscriptions' } },
+            },
+            {
                 // 模板管理已并入系统设置
                 path: 'subscriptions/templates',
-                redirect: '/admin/users/settings',
+                redirect: '/admin/system/settings',
             },
             {
                 path: 'users',
                 redirect: '/admin/users/list',
-            },
-            {
-                path: 'users/settings',
-                name: 'admin-settings',
-                component: SettingsView,
-                meta: { area: 'admin', module: 'users', child: 'settings', permission: 'system:read' },
             },
             {
                 path: 'users/list',
@@ -169,16 +169,31 @@ const routes: RouteRecordRaw[] = [
                 meta: { area: 'admin', module: 'users', child: 'list', permission: 'users:read' },
             },
             {
-                // 权限组已并入权限管理
-                path: 'users/groups',
-                redirect: '/admin/users/permissions',
+                path: 'users/tickets',
+                name: 'admin-tickets',
+                component: TicketsView,
+                meta: { area: 'admin', module: 'users', child: 'tickets', permission: 'tickets:read' },
             },
             {
-                path: 'users/permissions',
+                path: 'system',
+                redirect: '/admin/system/settings',
+            },
+            {
+                path: 'system/settings',
+                name: 'admin-settings',
+                component: SettingsView,
+                meta: { area: 'admin', module: 'system', child: 'settings', permission: 'system:read' },
+            },
+            {
+                path: 'system/permissions',
                 name: 'admin-permissions',
                 component: PermissionsView,
-                meta: { area: 'admin', module: 'users', child: 'permissions', permission: 'groups:read' },
+                meta: { area: 'admin', module: 'system', child: 'permissions', permission: 'groups:read' },
             },
+            // 旧地址：系统设置与权限管理移到了系统管理下，权限组早已并入权限管理
+            { path: 'users/settings', redirect: '/admin/system/settings' },
+            { path: 'users/permissions', redirect: (to) => ({ path: '/admin/system/permissions', query: to.query }) },
+            { path: 'users/groups', redirect: '/admin/system/permissions' },
             {
                 path: 'gateway',
                 name: 'admin-gateway',

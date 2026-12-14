@@ -190,6 +190,9 @@ pub struct SubOrderView {
     pub checkout_url: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Coupon used for this order, and how much it took off `amount_cents`'s list price.
+    pub coupon_code: Option<String>,
+    pub discount_cents: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -197,6 +200,65 @@ pub struct CreateOrderReq {
     pub plan_id: i64,
     #[serde(default = "default_provider")]
     pub payment_provider: String,
+    #[serde(default)]
+    pub coupon_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CouponView {
+    pub id: i64,
+    pub code: String,
+    pub name: String,
+    /// `percent` (value = percentage off) or `amount` (value = cents off)
+    pub kind: String,
+    pub value: i64,
+    /// Empty means every plan.
+    pub plan_ids: Vec<i64>,
+    pub max_uses: Option<i64>,
+    pub per_user_limit: Option<i64>,
+    pub starts_at: Option<i64>,
+    pub expires_at: Option<i64>,
+    pub enabled: bool,
+    /// Pending and paid orders that used it.
+    pub used: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveCouponReq {
+    pub code: String,
+    #[serde(default)]
+    pub name: String,
+    pub kind: String,
+    pub value: i64,
+    #[serde(default)]
+    pub plan_ids: Vec<i64>,
+    #[serde(default)]
+    pub max_uses: Option<i64>,
+    #[serde(default)]
+    pub per_user_limit: Option<i64>,
+    #[serde(default)]
+    pub starts_at: Option<i64>,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct QuoteCouponReq {
+    pub code: String,
+    pub plan_id: i64,
+}
+
+/// What a plan costs with a coupon.
+#[derive(Debug, Clone, Serialize)]
+pub struct CouponQuoteView {
+    pub code: String,
+    pub original_cents: i64,
+    pub discount_cents: i64,
+    pub amount_cents: i64,
 }
 
 #[derive(Debug, Deserialize)]

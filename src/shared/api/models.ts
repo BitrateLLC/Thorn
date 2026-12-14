@@ -545,6 +545,66 @@ export interface SubOrderView {
     checkout_url: string | null
     created_at: number
     updated_at: number
+    /** 用了优惠码时的码与减免金额；amount_cents 已是减免后的实付金额 */
+    coupon_code: string | null
+    discount_cents: number
+}
+
+export interface CouponView {
+    id: number
+    code: string
+    name: string
+    /** percent：value 为折扣百分比；amount：value 为减免的分 */
+    kind: 'percent' | 'amount'
+    value: number
+    /** 为空表示所有套餐 */
+    plan_ids: number[]
+    max_uses: number | null
+    per_user_limit: number | null
+    starts_at: number | null
+    expires_at: number | null
+    enabled: boolean
+    /** 待支付与已支付订单里用过它的次数 */
+    used: number
+    created_at: number
+    updated_at: number
+}
+
+export type SaveCouponReq = Omit<CouponView, 'id' | 'used' | 'created_at' | 'updated_at'>
+
+export interface CouponQuoteView {
+    code: string
+    original_cents: number
+    discount_cents: number
+    amount_cents: number
+}
+
+export type TicketStatus = 'open' | 'answered' | 'closed'
+
+export interface TicketView {
+    id: number
+    user_id: number
+    username: string
+    display_name: string
+    subject: string
+    /** open：等待客服；answered：客服已回复；closed：已关闭 */
+    status: TicketStatus
+    message_count: number
+    created_at: number
+    updated_at: number
+}
+
+export interface TicketMessageView {
+    id: number
+    is_staff: boolean
+    author: string
+    body: string
+    created_at: number
+}
+
+export interface TicketDetailView {
+    ticket: TicketView
+    messages: TicketMessageView[]
 }
 
 export interface PaymentProviderInfo {
@@ -627,10 +687,74 @@ export interface TelegramSettings {
     api_base: string
 }
 
+export type PaymentFieldKind = 'text' | 'secret' | 'url' | 'textarea' | 'select'
+
+/** 支付网关声明的配置字段，设置页据此生成表单 */
+export interface PaymentFieldSpec {
+    key: string
+    label: string
+    kind: PaymentFieldKind
+    required: boolean
+    placeholder: string
+    help: string
+    default: string
+    options: { value: string; label: string }[]
+}
+
+/** 一种支付网关（人工确认、Stripe、易支付……） */
+export interface PaymentGatewayMeta {
+    kind: string
+    label: string
+    description: string
+    docs_url: string
+    /** 需要支付平台回调本面板，因此必须填写站点地址 */
+    uses_webhook: boolean
+    webhook_help: string
+    /** 只支持这些货币；为空表示不限 */
+    currencies: string[]
+    fields: PaymentFieldSpec[]
+}
+
+export interface PaymentChannelView {
+    code: string
+    kind: string
+    name: string
+    description: string
+    enabled: boolean
+    /** 非密钥字段 */
+    config: Record<string, string>
+    /** 已保存了值的密钥字段（密钥本身不会返回） */
+    secrets_set: string[]
+    webhook_url: string | null
+}
+
+export interface PaymentSettingsView {
+    public_url: string
+    channels: PaymentChannelView[]
+    gateways: PaymentGatewayMeta[]
+}
+
+/** 保存时提交的渠道；密钥留空表示沿用已保存的值 */
+export interface PaymentChannelReq {
+    code: string
+    kind: string
+    name: string
+    description: string
+    enabled: boolean
+    config: Record<string, string>
+}
+
+export interface UpdatePaymentSettingsReq {
+    public_url: string
+    channels: PaymentChannelReq[]
+}
+
 export interface NotifyEvents {
     machine_offline: boolean
     sync_failed: boolean
     order_paid: boolean
+    ticket_new: boolean
+    ticket_reply: boolean
     expiry_reminder: boolean
     expiry_reminder_days: number
 }
