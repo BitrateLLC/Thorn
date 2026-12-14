@@ -173,7 +173,8 @@ export interface NodeMutationResponse {
 }
 
 export interface CreateMachineReq {
-    machine_id: string
+    /** 留空时后端按显示名称生成 */
+    machine_id?: string
     name: string
     token?: string
     remark: string

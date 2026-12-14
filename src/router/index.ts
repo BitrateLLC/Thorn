@@ -77,7 +77,7 @@ const routes: RouteRecordRaw[] = [
         component: AdminLoginView,
         meta: { area: 'admin' },
     },
-    // 后台控制台（要求管理员权限组 + admin 作用域会话 + PBAC admin:access）
+    // 后台控制台（要求管理员权限组 + admin 作用域会话 + PBAC admin:read）
     {
         path: '/admin',
         component: AdminLayout,

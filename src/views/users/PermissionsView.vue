@@ -204,7 +204,7 @@ interface SimRecord {
 const simMode = ref<'user' | 'group'>('user')
 const simUserId = ref(0)
 const simGroupId = ref(0)
-const simAction = ref('admin:access')
+const simAction = ref('admin:read')
 const simResource = ref('admin')
 const simScope = ref<string>('admin')
 const simRegion = ref('')
@@ -647,47 +647,50 @@ onMounted(async () => {
                     </dl>
                 </section>
 
-                <!-- 权限明细 -->
+                <!-- 权限明细：矩阵表头就是面板标题栏 -->
                 <section class="panel overflow-hidden">
-                    <header
-                        class="flex flex-wrap items-center justify-between gap-2 border-b border-base-300/60 px-5 py-3">
-                        <h3 class="text-[15px] font-semibold">权限</h3>
-                        <div class="flex items-center gap-3.5 text-[12px] text-base-content/55">
-                            <span class="inline-flex items-center gap-1.5">
-                                <span class="state state-allow">
-                                    <svg
-                                        viewBox="0 0 16 16"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        stroke-width="2.2"
-                                        stroke-linecap="round"
-                                        stroke-linejoin="round">
-                                        <path d="m4 8.4 2.6 2.6L12 5.4" />
-                                    </svg>
-                                </span>
-                                允许
-                            </span>
-                            <span class="inline-flex items-center gap-1.5">
-                                <span class="state state-deny">
-                                    <svg
-                                        viewBox="0 0 16 16"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        stroke-width="2.2"
-                                        stroke-linecap="round">
-                                        <path d="M5 5l6 6M11 5l-6 6" />
-                                    </svg>
-                                </span>
-                                拒绝
-                            </span>
-                            <span class="inline-flex items-center gap-1.5">
-                                <span class="state state-none" />
-                                未授予
-                            </span>
-                        </div>
-                    </header>
                     <div class="px-5 pb-3">
-                        <PermissionMatrix :permissions="selectedMatrixPermissions" :grants="selectedGrantRecord" />
+                        <PermissionMatrix :permissions="selectedMatrixPermissions" :grants="selectedGrantRecord">
+                            <template #title>
+                                <h3 class="text-[15px] font-semibold text-base-content">权限</h3>
+                            </template>
+                            <template #legend>
+                                <div
+                                    class="inline-flex flex-wrap items-center justify-end gap-x-3.5 gap-y-1 text-[12px] text-base-content/55">
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span class="state state-allow">
+                                            <svg
+                                                viewBox="0 0 16 16"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                stroke-width="2.2"
+                                                stroke-linecap="round"
+                                                stroke-linejoin="round">
+                                                <path d="m4 8.4 2.6 2.6L12 5.4" />
+                                            </svg>
+                                        </span>
+                                        允许
+                                    </span>
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span class="state state-deny">
+                                            <svg
+                                                viewBox="0 0 16 16"
+                                                fill="none"
+                                                stroke="currentColor"
+                                                stroke-width="2.2"
+                                                stroke-linecap="round">
+                                                <path d="M5 5l6 6M11 5l-6 6" />
+                                            </svg>
+                                        </span>
+                                        拒绝
+                                    </span>
+                                    <span class="inline-flex items-center gap-1.5">
+                                        <span class="state state-none" />
+                                        未授予
+                                    </span>
+                                </div>
+                            </template>
+                        </PermissionMatrix>
                     </div>
                 </section>
 

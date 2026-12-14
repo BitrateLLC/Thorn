@@ -87,7 +87,7 @@ watch(
             name.value = ''
             description.value = ''
             enabled.value = true
-            map['portal:access'] = 'allow'
+            map['portal:read'] = 'allow'
             map['profile:update'] = 'allow'
             statements.value = []
         }

@@ -84,6 +84,8 @@ pub struct DispatchResult {
 
 #[derive(Debug, Deserialize)]
 pub struct CreateMachineReq {
+    /// Left empty by the panel UI: the ID is then derived from the display name.
+    #[serde(default)]
     pub machine_id: String,
     pub name: String,
     #[serde(default)]

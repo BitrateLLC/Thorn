@@ -96,6 +96,21 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0015_email_codes",
         sql: include_str!("../../../migrations/0015_email_codes.sql"),
     },
+    Migration {
+        version: 16,
+        name: "0016_entry_is_read",
+        sql: include_str!("../../../migrations/0016_entry_is_read.sql"),
+    },
+    Migration {
+        version: 17,
+        name: "0017_fold_revenue_and_sync",
+        sql: include_str!("../../../migrations/0017_fold_revenue_and_sync.sql"),
+    },
+    Migration {
+        version: 18,
+        name: "0018_route_names",
+        sql: include_str!("../../../migrations/0018_route_names.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {
@@ -403,5 +418,124 @@ mod tests {
             .get_i64(0)
             .unwrap();
         assert_eq!(stale, 0);
+    }
+    #[test]
+    fn entry_permissions_become_read() {
+        let conn = SqliteConnection::open(":memory:").unwrap();
+        let (old, rest) = MIGRATIONS.split_at(15);
+        assert_eq!(rest[0].name, "0016_entry_is_read");
+        for m in old {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO permission_groups (slug, name, is_admin, enabled, policies_json, created_at, updated_at)
+             VALUES ('ops', 'Ops', 1, 1,
+                     '[{\"effect\":\"allow\",\"actions\":[\"admin:access\",\"nodes:read\"],\"resources\":[\"admin\"]},{\"effect\":\"deny\",\"actions\":[\"portal:access\"],\"resources\":[\"*\"]}]',
+                     0, 0);
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'admin:access', 'allow' FROM permission_groups WHERE slug = 'ops';",
+        )
+        .unwrap();
+
+        conn.exec_batch(rest[0].sql).unwrap();
+
+        assert_eq!(grants_of(&conn, "ops"), ["admin:read=allow"]);
+        assert_eq!(
+            grants_of(&conn, "members"),
+            [
+                "admin:read=deny",
+                "portal:read=allow",
+                "profile:update=allow"
+            ]
+        );
+        let leftover: i64 = conn
+            .query_one(
+                "SELECT COUNT(*) FROM permissions WHERE code IN ('admin:access', 'portal:access')",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(leftover, 0);
+        let total: i64 = conn
+            .query_one("SELECT COUNT(*) FROM permissions WHERE is_system = 1", &[])
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(grants_of(&conn, "administrators").len() as i64, total);
+
+        let policies = conn
+            .query_one(
+                "SELECT policies_json FROM permission_groups WHERE slug = 'ops'",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_string(0)
+            .unwrap();
+        let policies: serde_json::Value = serde_json::from_str(&policies).unwrap();
+        assert_eq!(
+            policies[0]["actions"],
+            serde_json::json!(["admin:read", "nodes:read"])
+        );
+        assert_eq!(policies[1]["actions"], serde_json::json!(["portal:read"]));
+    }
+    #[test]
+    fn revenue_and_sync_fold_into_read_and_update() {
+        let conn = SqliteConnection::open(":memory:").unwrap();
+        let (old, rest) = MIGRATIONS.split_at(16);
+        assert_eq!(rest[0].name, "0017_fold_revenue_and_sync");
+        for m in old {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO permission_groups (slug, name, is_admin, enabled, policies_json, created_at, updated_at)
+             VALUES ('finance', 'Finance', 1, 1, '[{\"effect\":\"allow\",\"actions\":[\"machines:sync\"],\"resources\":[\"machines\"]}]', 0, 0),
+                    ('ops', 'Ops', 1, 1, '[]', 0, 0);
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'dashboard:revenue', 'allow' FROM permission_groups WHERE slug = 'finance';
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'dashboard:read', 'allow' FROM permission_groups WHERE slug = 'ops';
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'dashboard:revenue', 'deny' FROM permission_groups WHERE slug = 'ops';
+             INSERT INTO permission_group_permissions (group_id, permission_code, effect)
+             SELECT id, 'machines:sync', 'deny' FROM permission_groups WHERE slug = 'ops';",
+        )
+        .unwrap();
+
+        conn.exec_batch(rest[0].sql).unwrap();
+
+        assert_eq!(grants_of(&conn, "finance"), ["dashboard:read=allow"]);
+        // An existing grant for the new code wins.
+        assert_eq!(
+            grants_of(&conn, "ops"),
+            ["dashboard:read=allow", "machines:update=deny"]
+        );
+        let leftover: i64 = conn
+            .query_one(
+                "SELECT COUNT(*) FROM permissions WHERE code IN ('dashboard:revenue', 'machines:sync')",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(leftover, 0);
+        let policies = conn
+            .query_one(
+                "SELECT policies_json FROM permission_groups WHERE slug = 'finance'",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_string(0)
+            .unwrap();
+        let policies: serde_json::Value = serde_json::from_str(&policies).unwrap();
+        assert_eq!(
+            policies[0]["actions"],
+            serde_json::json!(["machines:update"])
+        );
     }
 }

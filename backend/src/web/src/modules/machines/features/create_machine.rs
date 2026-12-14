@@ -1,5 +1,6 @@
 use super::common::{
-    to_view, validate_machine_id, validate_public_host, validate_region, validate_traffic_limit,
+    derive_machine_id, to_view, validate_machine_id, validate_public_host, validate_region,
+    validate_traffic_limit,
 };
 use crate::AppState;
 use crate::modules::machines::contracts::{CreateMachineReq, MachineView};
@@ -7,12 +8,18 @@ use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::generate_machine_token;
 
 pub async fn create_machine(state: &AppState, req: CreateMachineReq) -> AppResult<MachineView> {
-    let machine_id = req.machine_id.trim().to_string();
-    validate_machine_id(&machine_id)?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::bad_request("machine name must not be empty"));
     }
+    let machine_id = match req.machine_id.trim() {
+        "" => {
+            let mut taken = |id: &str| state.machines.get(id).map(|m| m.is_some());
+            derive_machine_id(&name, &mut taken)?
+        }
+        given => given.to_string(),
+    };
+    validate_machine_id(&machine_id)?;
     if state.machines.get(&machine_id)?.is_some() {
         return Err(AppError::conflict(format!(
             "machine_id '{machine_id}' already exists"

@@ -179,7 +179,7 @@ function moveChainHop(idx: number, delta: number) {
 
 async function saveEndpoint() {
     if (!epName.value.trim()) {
-        pushToast('warning', '请输入发布线路名称')
+        pushToast('warning', '请输入线路名称')
         return
     }
     let overrides: Record<string, unknown> = {}
@@ -255,7 +255,7 @@ async function saveEndpoint() {
 }
 
 async function removeEndpoint(ep: SubEndpointView) {
-    if (!window.confirm(`确定删除发布线路「${ep.name}」？`)) return
+    if (!window.confirm(`确定删除线路「${ep.name}」？`)) return
     try {
         await subscriptionApi.deleteEndpoint(ep.id)
         pushToast('info', `已删除线路「${ep.name}」`)
@@ -356,7 +356,7 @@ async function publishNodeToPlan(node: NodeView) {
         })
         endpoints.value = [...endpoints.value, ep]
         planEndpointIds.value = [...planEndpointIds.value, ep.id]
-        pushToast('success', `已发布线路「${ep.name}」，保存套餐后生效`)
+        pushToast('success', `已新增线路「${ep.name}」，保存套餐后生效`)
     } catch (err) {
         pushToast('error', err instanceof Error ? err.message : String(err))
     } finally {
@@ -648,7 +648,7 @@ const grantPlanOptions = computed(() =>
                     type="button"
                     class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
                     @click="openCreateEndpoint">
-                    + 新增发布线路
+                    + 新增线路
                 </button>
                 <button
                     v-if="activeTab === 'plans' && can('plans:create')"
@@ -668,21 +668,10 @@ const grantPlanOptions = computed(() =>
         </ModuleHeader>
 
         <main class="page-shell flex flex-1 flex-col gap-5 pt-4 pb-5">
-            <!-- TAB 1: 发布线路 / 链式 Relay -->
+            <!-- TAB 1: 线路 / 链式 Relay -->
             <section v-if="activeTab === 'endpoints'" class="panel overflow-hidden">
-                <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
-                    <div class="flex items-center gap-2">
-                        <span class="micro">发布线路</span>
-                        <span class="num text-[11px] text-base-content/60">{{ endpoints.length }}</span>
-                    </div>
-                    <span class="sub">
-                        支持 Mihomo (dialer-proxy) · sing-box (detour) · Surge (underlying-proxy) · Shadowrocket (chain)
-                    </span>
-                </div>
-
                 <div v-if="endpoints.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
-                    暂无发布线路。点击右上角「新增发布线路」，即可将物理节点编排为直连或「好线路 → 烂线路」链式 Relay
-                    线路。
+                    暂无线路。点击右上角「新增线路」，即可将物理节点编排为直连或「好线路 → 烂线路」链式 Relay 线路。
                 </div>
 
                 <div v-else class="overflow-x-auto">
@@ -780,7 +769,7 @@ const grantPlanOptions = computed(() =>
                 <div
                     v-if="plans.length === 0"
                     class="panel col-span-full py-12 text-center text-[12px] text-base-content/55">
-                    暂无订阅套餐。请先创建发布线路，再添加套餐并勾选包含的线路。
+                    暂无订阅套餐。请先创建线路，再添加套餐并勾选包含的线路。
                 </div>
                 <div v-for="p in plans" :key="p.id" class="panel flex flex-col gap-3 p-5">
                     <div class="flex items-start justify-between gap-2">
@@ -858,13 +847,6 @@ const grantPlanOptions = computed(() =>
 
             <!-- TAB 3: 用户订阅 -->
             <section v-else-if="activeTab === 'users'" class="panel overflow-hidden">
-                <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
-                    <div class="flex items-center gap-2">
-                        <span class="micro">用户订阅</span>
-                        <span class="num text-[11px] text-base-content/60">{{ userSubs.length }}</span>
-                    </div>
-                </div>
-
                 <div v-if="userSubs.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
                     暂无用户订阅记录。
                 </div>
@@ -948,13 +930,6 @@ const grantPlanOptions = computed(() =>
 
             <!-- TAB 4: 订单管理 -->
             <section v-else-if="activeTab === 'orders'" class="panel overflow-hidden">
-                <div class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
-                    <div class="flex items-center gap-2">
-                        <span class="micro">订阅订单</span>
-                        <span class="num text-[11px] text-base-content/60">{{ orders.length }}</span>
-                    </div>
-                </div>
-
                 <div v-if="orders.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
                     暂无订单记录。
                 </div>
@@ -1018,10 +993,10 @@ const grantPlanOptions = computed(() =>
             </section>
         </main>
 
-        <!-- Modal: 编辑/创建发布线路 -->
+        <!-- Modal: 编辑/创建线路 -->
         <ModalShell
             :open="epModalOpen"
-            :title="editingEp ? `编辑发布线路 #${editingEp.id}` : '新增发布线路 / 链式 Relay'"
+            :title="editingEp ? `编辑线路 #${editingEp.id}` : '新增线路 / 链式 Relay'"
             subtitle="支持直连单节点或「好线路前置 → 烂线路落地」多跳链式代理，保存后自动热同步至在线节点"
             width="max-w-3xl"
             @close="epModalOpen = false">
@@ -1219,7 +1194,7 @@ const grantPlanOptions = computed(() =>
         <ModalShell
             :open="planModalOpen"
             :title="editingPlan ? `编辑套餐「${editingPlan.name}」` : '新增订阅套餐'"
-            subtitle="配置套餐价格、时长、流量/限速/设备策略及包含的发布线路"
+            subtitle="配置套餐价格、时长、流量/限速/设备策略及包含的线路"
             width="max-w-2xl"
             @close="planModalOpen = false">
             <div class="flex flex-col gap-3.5">
@@ -1306,7 +1281,7 @@ const grantPlanOptions = computed(() =>
                 </div>
 
                 <div>
-                    <label class="field-label">包含的发布线路（已选 {{ planEndpointIds.length }} 条）</label>
+                    <label class="field-label">包含的线路（已选 {{ planEndpointIds.length }} 条）</label>
                     <div
                         v-if="endpoints.length > 0"
                         class="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-base-300/60 bg-base-200/35 p-2.5 sm:grid-cols-2">

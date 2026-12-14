@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useSlots } from 'vue'
 import type { PermissionView, PolicyEffect } from '../../shared/api/models'
 import { CRUD_ACTIONS, actionLabel, buildPermissionMatrix } from '../../shared/constants/permissions'
 
 /**
- * 权限矩阵：行是资源，列是 查看 / 新增 / 修改 / 删除，其余动作放在"其他"列。
+ * 权限矩阵：行是资源，列是 查看 / 新增 / 修改 / 删除，其余（自定义）动作放在"其他"列。
  * editable 时点击格子在 未授予 → 允许 → 拒绝 之间切换，点击资源名整行允许或清空。
+ * 传入 title / legend 插槽时，表头行同时充当所在面板的标题栏：左边是标题，右边是图例。
  */
 const props = withDefaults(
     defineProps<{
@@ -21,6 +22,10 @@ const emit = defineEmits<{
 }>()
 
 const sections = computed(() => buildPermissionMatrix(props.permissions))
+const slots = useSlots()
+/** 只有自定义动作才会进"其他"列，没有时整列不显示（除非要放图例） */
+const hasExtra = computed(() => sections.value.some((s) => s.rows.some((r) => r.extra.length > 0)))
+const hasTrailing = computed(() => hasExtra.value || Boolean(slots.legend))
 
 const ACTION_HINTS: Record<string, string> = {
     read: '查看：后台页面同时决定侧边栏是否显示该页面',
@@ -84,11 +89,13 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
                 <colgroup>
                     <col class="w-[26%]" />
                     <col v-for="a in CRUD_ACTIONS" :key="a" />
-                    <col class="w-[22%]" />
+                    <col v-if="hasTrailing" class="w-[22%]" />
                 </colgroup>
                 <thead>
-                    <tr class="matrix-head">
-                        <th><span class="sr-only">页面 / 资源</span></th>
+                    <tr class="matrix-head" :class="$slots.title && 'matrix-head-panel'">
+                        <th class="!text-left">
+                            <slot name="title"><span class="sr-only">页面 / 资源</span></slot>
+                        </th>
                         <th v-for="a in CRUD_ACTIONS" :key="a" :title="ACTION_HINTS[a]">
                             <span class="inline-flex items-center justify-center gap-1.5">
                                 <svg
@@ -105,7 +112,10 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
                                 {{ actionLabel(a) }}
                             </span>
                         </th>
-                        <th class="!pl-3 !text-left">
+                        <th v-if="$slots.legend" class="!text-right">
+                            <slot name="legend" />
+                        </th>
+                        <th v-else-if="hasExtra" class="!pl-3 !text-left">
                             <span class="inline-flex items-center gap-1.5">
                                 <svg
                                     viewBox="0 0 24 24"
@@ -124,7 +134,7 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
                 </thead>
                 <tbody v-for="section in sections" :key="section.category">
                     <tr class="section-head">
-                        <td colspan="6" class="pt-4 pb-1.5">
+                        <td :colspan="hasTrailing ? 6 : 5" class="pt-4 pb-1.5">
                             <div class="flex items-center gap-2">
                                 <span class="micro">{{ section.label }}</span>
                                 <span class="h-px flex-1 bg-base-300/60" />
@@ -184,7 +194,7 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
                             </component>
                             <span v-else class="na" title="该资源没有这个操作" />
                         </td>
-                        <td class="py-1 pl-3">
+                        <td v-if="hasTrailing" class="py-1 pl-3">
                             <div class="flex flex-wrap gap-1.5">
                                 <component
                                     :is="editable ? 'button' : 'span'"
@@ -239,6 +249,13 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
 }
 .matrix-head th:last-child {
     border-radius: 0 8px 8px 0;
+}
+/* 充当面板标题栏：不要灰底，底部一条分隔线 */
+.matrix-head-panel th {
+    padding: 0.8rem 0;
+    background-color: transparent;
+    border-bottom: 1px solid color-mix(in oklab, var(--color-base-300) 60%, transparent);
+    border-radius: 0 !important;
 }
 .matrix-row td {
     border-top: 1px solid color-mix(in oklab, var(--color-base-300) 55%, transparent);

@@ -527,7 +527,7 @@ pub(super) fn render_for_subscription(
     if plan.is_none() {
         issues.push("订阅没有关联有效套餐".to_string());
     } else if ordered_eps.is_empty() {
-        issues.push("套餐没有包含任何发布线路，请在「订阅套餐」中勾选线路".to_string());
+        issues.push("套餐没有包含任何线路，请在「订阅套餐」中勾选线路".to_string());
     }
     let mut client_limited = false;
     let mut resolved = Vec::with_capacity(ordered_eps.len());

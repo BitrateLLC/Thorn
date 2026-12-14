@@ -22,6 +22,39 @@ pub(super) fn validate_machine_id(machine_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Builds a machine ID from the display name: lowercase ASCII letters and digits,
+/// with every other run of characters turned into one '-'. A name with nothing usable
+/// (for example all Chinese) becomes "machine". A taken ID gets "-2", "-3", ... appended.
+pub(super) fn derive_machine_id(
+    name: &str,
+    taken: &mut dyn FnMut(&str) -> AppResult<bool>,
+) -> AppResult<String> {
+    let mut base = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() || c == '.' || c == '_' {
+            base.push(c.to_ascii_lowercase());
+        } else if !base.is_empty() && !base.ends_with('-') {
+            base.push('-');
+        }
+    }
+    let mut base = base.trim_matches(['-', '.', '_']).to_string();
+    base.truncate(48);
+    let base = match base.trim_end_matches(['-', '.', '_']) {
+        "" => "machine".to_string(),
+        b => b.to_string(),
+    };
+    if !taken(&base)? {
+        return Ok(base);
+    }
+    for n in 2..10_000 {
+        let candidate = format!("{base}-{n}");
+        if !taken(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+    Err(AppError::conflict("could not find a free machine ID"))
+}
+
 pub(super) fn validate_region(region: Option<String>) -> AppResult<Option<String>> {
     let Some(raw) = region else {
         return Ok(None);
@@ -192,5 +225,31 @@ pub(super) fn to_view(
         total_down,
         created_at: m.created_at,
         updated_at: m.updated_at,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_id_follows_the_display_name() {
+        let mut none = |_: &str| Ok(false);
+        assert_eq!(
+            derive_machine_id("MoonVM.HKT", &mut none).unwrap(),
+            "moonvm.hkt"
+        );
+        assert_eq!(
+            derive_machine_id("香港 BGP-01", &mut none).unwrap(),
+            "bgp-01"
+        );
+        assert_eq!(
+            derive_machine_id("  Tokyo  #3 ", &mut none).unwrap(),
+            "tokyo-3"
+        );
+        assert_eq!(derive_machine_id("香港机器", &mut none).unwrap(), "machine");
+
+        let mut taken = |id: &str| Ok(id == "hk" || id == "hk-2");
+        assert_eq!(derive_machine_id("HK", &mut taken).unwrap(), "hk-3");
     }
 }

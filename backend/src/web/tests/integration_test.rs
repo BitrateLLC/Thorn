@@ -15,12 +15,23 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 15);
+    assert_eq!(first.len(), 18);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[14].version, 15);
+    assert_eq!(first[17].version, 18);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 15);
+    assert_eq!(second.len(), 18);
+
+    let stale: i64 = conn
+        .query_one(
+            "SELECT COUNT(*) FROM permissions WHERE name LIKE '%发布线路%' OR description LIKE '%发布线路%'",
+            &[],
+        )
+        .unwrap()
+        .unwrap()
+        .get_i64(0)
+        .unwrap();
+    assert_eq!(stale, 0, "permission texts say 线路");
 }
 
 async fn json_call(
@@ -375,7 +386,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
                         "is_admin": true,
                         "enabled": true,
                         "grants": [
-                            { "code": "admin:access", "effect": "allow" },
+                            { "code": "admin:read", "effect": "allow" },
                             { "code": "users:read", "effect": "allow" },
                             { "code": "users:create", "effect": "allow" },
                             { "code": "users:update", "effect": "allow" },
@@ -523,7 +534,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
                         "is_admin": true,
                         "enabled": true,
                         "grants": [
-                            { "code": "admin:access", "effect": "allow" }
+                            { "code": "admin:read", "effect": "allow" }
                         ],
                         "policies": [
                             {
@@ -770,7 +781,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
                         "is_admin": true,
                         "enabled": true,
                         "grants": [
-                            { "code": "admin:access", "effect": "allow" },
+                            { "code": "admin:read", "effect": "allow" },
                             { "code": "machines:read", "effect": "allow" }
                         ],
                         "policies": [
@@ -2658,8 +2669,8 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    // Support staff: the dashboard's own permission shows aggregates, without revenue
-    // and without access to the customer records behind them.
+    // Support staff: the dashboard's own permission shows all aggregates, revenue
+    // included, without access to the customer records behind them.
     let (status, group) = authed_call(
         &app,
         "POST",
@@ -2671,7 +2682,7 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
             "is_admin": true,
             "enabled": true,
             "grants": [
-                { "code": "admin:access", "effect": "allow" },
+                { "code": "admin:read", "effect": "allow" },
                 { "code": "dashboard:read", "effect": "allow" }
             ],
             "policies": []
@@ -2713,8 +2724,8 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
     assert_eq!(d["total_users"], 2);
     assert_eq!(d["today_download_bytes"], 250);
     assert_eq!(
-        d["total_revenue_cents"], 0,
-        "revenue needs dashboard:revenue"
+        d["today_revenue_cents"], 2900,
+        "opening the dashboard shows revenue too"
     );
     let (status, _) = authed_call(&app, "GET", "/api/v1/users", &support_token, Value::Null).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -2855,7 +2866,7 @@ async fn only_the_super_admin_group_is_builtin() {
             "is_admin": false,
             "enabled": true,
             "grants": [
-                { "code": "portal:access", "effect": "allow" },
+                { "code": "portal:read", "effect": "allow" },
                 { "code": "profile:update", "effect": "allow" }
             ],
             "policies": []
@@ -3052,7 +3063,7 @@ async fn admin_group_follows_the_admin_entry_permission() {
             "slug": "support",
             "name": "客服",
             "grants": [
-                { "code": "admin:access", "effect": "allow" },
+                { "code": "admin:read", "effect": "allow" },
                 { "code": "dashboard:read", "effect": "allow" }
             ]
         }),

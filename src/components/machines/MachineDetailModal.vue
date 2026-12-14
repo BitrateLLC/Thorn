@@ -350,7 +350,7 @@ function syncErrorTitle(e: SyncErrorReport): string {
                         接入配置
                     </button>
                     <button
-                        v-if="can('machines:sync')"
+                        v-if="can('machines:update')"
                         class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-base-content/70"
                         :disabled="!machine.online"
                         @click="emit('forceReport', machine)">
@@ -367,7 +367,7 @@ function syncErrorTitle(e: SyncErrorReport): string {
                     关闭
                 </button>
                 <button
-                    v-if="machine && can('machines:sync')"
+                    v-if="machine && can('machines:update')"
                     class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[13px]"
                     @click="emit('sync', machine)">
                     立即下发

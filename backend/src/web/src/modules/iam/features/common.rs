@@ -82,7 +82,7 @@ pub(super) fn build_auth_user_view(
     let can_access_admin = pbac::evaluate(
         subject,
         &EvalContext {
-            action: "admin:access",
+            action: "admin:read",
             resource: "admin",
             scope: Some("admin"),
             client_ip,
@@ -93,7 +93,7 @@ pub(super) fn build_auth_user_view(
     let can_access_portal = pbac::evaluate(
         subject,
         &EvalContext {
-            action: "portal:access",
+            action: "portal:read",
             resource: "portal",
             scope: Some("portal"),
             client_ip,

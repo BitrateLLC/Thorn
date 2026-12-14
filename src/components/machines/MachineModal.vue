@@ -21,7 +21,6 @@ const emit = defineEmits<{
     (
         e: 'save',
         payload: {
-            machine_id: string
             name: string
             token?: string
             remark: string
@@ -33,7 +32,6 @@ const emit = defineEmits<{
     ): void
 }>()
 
-const machineId = ref('')
 const name = ref('')
 const token = ref('')
 const region = ref('')
@@ -82,7 +80,6 @@ watch(
         limitDirty.value = false
         expiresDirty.value = false
         if (item) {
-            machineId.value = item.machine_id
             name.value = item.name
             token.value = ''
             region.value = item.region ?? ''
@@ -91,7 +88,6 @@ watch(
             expiresDate.value = unixToDateInput(item.expires_at)
             remark.value = item.remark
         } else {
-            machineId.value = ''
             name.value = ''
             token.value = `thorn_${randomSecret(32)}`
             region.value = ''
@@ -109,10 +105,6 @@ function regenerateToken() {
 }
 
 function submit() {
-    if (!machineId.value.trim()) {
-        pushToast('error', '请输入 Machine ID（例如 hk-01）')
-        return
-    }
     if (!name.value.trim()) {
         pushToast('error', '请输入机器显示名称')
         return
@@ -156,7 +148,6 @@ function submit() {
     }
 
     emit('save', {
-        machine_id: machineId.value.trim(),
         name: name.value.trim(),
         // Never submit token on profile edit — token rotation is isolated to the dedicated rotate-token action.
         token: props.editing ? undefined : token.value.trim() || undefined,
@@ -173,27 +164,9 @@ function submit() {
     <ModalShell
         :open="open"
         :title="editing ? '编辑 Agent 机器' : '添加 Rose Agent 机器'"
-        subtitle="机器 ID 与 Token 会写入 agent.json，供 Rose 建立长连接"
         width="max-w-xl"
         @close="emit('close')">
         <form id="machine-form" class="flex flex-col gap-3.5" @submit.prevent="submit">
-            <div>
-                <label class="field-label" for="machine-id">Machine ID</label>
-                <input
-                    id="machine-id"
-                    v-model="machineId"
-                    type="text"
-                    class="input input-sm num w-full"
-                    placeholder="hk-01"
-                    :disabled="Boolean(editing)"
-                    required />
-                <p class="sub mt-1">
-                    对应 Agent 请求头
-                    <code class="num text-base-content/60">X-Rose-Machine-Id</code>
-                    ，创建后不可修改。
-                </p>
-            </div>
-
             <div>
                 <label class="field-label" for="machine-name">显示名称</label>
                 <input
@@ -221,10 +194,6 @@ function submit() {
                         重新生成
                     </button>
                 </div>
-            </div>
-            <div v-else class="rounded-lg bg-base-200/50 px-3 py-2 text-[11.5px] text-base-content/65">
-                认证 Token 已与普通资料解耦；如需更换凭据，请在「接入配置」中点击「轮换
-                Token」（轮换后旧连接将立即下线）。
             </div>
 
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">

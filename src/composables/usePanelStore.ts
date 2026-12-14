@@ -231,7 +231,6 @@ function selectMachine(machineId: string | null) {
 async function saveMachine(
     editing: MachineView | null,
     payload: {
-        machine_id: string
         name: string
         token?: string
         remark: string
@@ -259,7 +258,7 @@ async function saveMachine(
         }
         const created = await machineApi.create(payload)
         selectedMachineId.value = created.machine_id
-        pushToast('success', `已注册机器 ${created.machine_id}，请配置 agent.json 接入`)
+        pushToast('success', `已添加机器 ${created.name}，请按接入配置连接 Rose Agent`)
         await refreshAll()
         return created
     } catch (err) {
@@ -271,7 +270,7 @@ async function saveMachine(
 }
 
 async function rotateMachineToken(m: MachineView) {
-    if (!window.confirm(`确定轮换机器 ${m.machine_id} 的认证 Token？现有 Agent 需更新配置后重连。`)) {
+    if (!window.confirm(`确定轮换机器 ${m.name} 的认证 Token？现有 Agent 需更新配置后重连。`)) {
         return
     }
     try {

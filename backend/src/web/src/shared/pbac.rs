@@ -3,7 +3,7 @@
 //! Evaluation semantics (IAM / Cedar style):
 //! 1. Disabled user or disabled permission group -> always Deny.
 //! 2. Explicit Deny in either direct permission grants or policy statements -> always Deny.
-//! 3. Accessing `admin:access` (or `scope == "admin"`) additionally requires `group_is_admin == true`.
+//! 3. Accessing `admin:read` (or `scope == "admin"`) additionally requires `group_is_admin == true`.
 //!    That flag is not set by hand: it is derived from the group's own rules by
 //!    [`grants_admin_entry`] whenever the group is saved.
 //! 4. Explicit Allow in a matching policy statement or direct permission grant -> Allow.
@@ -169,7 +169,7 @@ pub fn evaluate(subject: &SubjectContext, ctx: &EvalContext<'_>) -> EvalDecision
         };
     }
 
-    let requires_admin_group = ctx.action == "admin:access"
+    let requires_admin_group = ctx.action == "admin:read"
         || ctx.action.starts_with("admin:")
         || ctx.scope == Some("admin");
     if requires_admin_group && !subject.group_is_admin {
@@ -261,7 +261,7 @@ pub fn has_scoped_access(
         return false;
     }
     let requires_admin_group =
-        action == "admin:access" || action.starts_with("admin:") || scope == Some("admin");
+        action == "admin:read" || action.starts_with("admin:") || scope == Some("admin");
     if requires_admin_group && !subject.group_is_admin {
         return false;
     }
@@ -362,7 +362,7 @@ fn statement_matches_without_row_scope(
 /// i.e. whether it is an admin group. Only IP restrictions are set aside here, since they
 /// depend on where a login comes from and are still checked at login time.
 pub fn grants_admin_entry(grants: &[PermissionGrant], statements: &[PolicyStatement]) -> bool {
-    const ACTION: &str = "admin:access";
+    const ACTION: &str = "admin:read";
     let ctx = EvalContext {
         action: ACTION,
         resource: "admin",
@@ -603,7 +603,7 @@ mod tests {
         let admin_res = evaluate(
             &sub,
             &EvalContext {
-                action: "admin:access",
+                action: "admin:read",
                 resource: "admin",
                 scope: Some("admin"),
                 ..Default::default()
@@ -614,7 +614,7 @@ mod tests {
         let portal_res = evaluate(
             &sub,
             &EvalContext {
-                action: "portal:access",
+                action: "portal:read",
                 resource: "portal",
                 scope: Some("portal"),
                 ..Default::default()
@@ -723,19 +723,19 @@ mod tests {
         // Nothing granted, or only portal access: not an admin group.
         assert!(!grants_admin_entry(&[], &[]));
         assert!(!grants_admin_entry(
-            &[grant("portal:access", Effect::Allow)],
+            &[grant("portal:read", Effect::Allow)],
             &[]
         ));
         // The admin entry permission, directly or through a wildcard rule.
         assert!(grants_admin_entry(
-            &[grant("admin:access", Effect::Allow)],
+            &[grant("admin:read", Effect::Allow)],
             &[]
         ));
         assert!(grants_admin_entry(&[], &[stmt(Effect::Allow, "*", None)]));
         // An IP-limited allow still makes it an admin group (checked again at login).
         assert!(grants_admin_entry(
             &[],
-            &[stmt(Effect::Allow, "admin:access", ips())]
+            &[stmt(Effect::Allow, "admin:read", ips())]
         ));
         // A rule limited to the portal does not.
         let portal_only = Some(PolicyCondition {
@@ -748,16 +748,16 @@ mod tests {
         ));
         // A deny everywhere wins over an allow; a deny for some IPs does not.
         assert!(!grants_admin_entry(
-            &[grant("admin:access", Effect::Allow)],
+            &[grant("admin:read", Effect::Allow)],
             &[stmt(Effect::Deny, "admin:*", None)]
         ));
         assert!(!grants_admin_entry(
-            &[grant("admin:access", Effect::Deny)],
+            &[grant("admin:read", Effect::Deny)],
             &[stmt(Effect::Allow, "*", None)]
         ));
         assert!(grants_admin_entry(
-            &[grant("admin:access", Effect::Allow)],
-            &[stmt(Effect::Deny, "admin:access", ips())]
+            &[grant("admin:read", Effect::Allow)],
+            &[stmt(Effect::Deny, "admin:read", ips())]
         ));
     }
 }

@@ -28,9 +28,9 @@ impl AuthPrincipal {
     }
 
     /// Checks whether this principal has either unconditional or row-scoped (region/resource_id)
-    /// access to an admin action, after enforcing admin session & `admin:access`.
+    /// access to an admin action, after enforcing admin session & `admin:read`.
     pub fn require_scoped_admin(&self, action: &str, resource: &str) -> AppResult<()> {
-        self.require_admin("admin:access", "admin")?;
+        self.require_admin("admin:read", "admin")?;
         if pbac::has_scoped_access(
             &self.subject,
             action,
@@ -46,7 +46,7 @@ impl AuthPrincipal {
         }
     }
 
-    /// Enforces admin-scoped session, PBAC `admin:access`, and the specific admin action.
+    /// Enforces admin-scoped session, PBAC `admin:read`, and the specific admin action.
     pub fn require_admin(&self, action: &str, resource: &str) -> AppResult<()> {
         self.require_admin_with_ctx(action, resource, None, None)
     }
@@ -67,7 +67,7 @@ impl AuthPrincipal {
         let admin_gate = pbac::evaluate(
             &self.subject,
             &EvalContext {
-                action: "admin:access",
+                action: "admin:read",
                 resource: "admin",
                 scope: Some("admin"),
                 region,
@@ -79,7 +79,7 @@ impl AuthPrincipal {
             return Err(AppError::forbidden(admin_gate.reason));
         }
 
-        if action != "admin:access" {
+        if action != "admin:read" {
             let decision = pbac::evaluate(
                 &self.subject,
                 &EvalContext {
@@ -115,12 +115,12 @@ impl AuthPrincipal {
         Err(last_err)
     }
 
-    /// Enforces PBAC `portal:access` and optional portal sub-action.
+    /// Enforces PBAC `portal:read` and optional portal sub-action.
     pub fn require_portal(&self, action: &str, resource: &str) -> AppResult<()> {
         let portal_gate = pbac::evaluate(
             &self.subject,
             &EvalContext {
-                action: "portal:access",
+                action: "portal:read",
                 resource: "portal",
                 scope: Some("portal"),
                 client_ip: self.client_ip.as_deref(),
@@ -131,7 +131,7 @@ impl AuthPrincipal {
             return Err(AppError::forbidden(portal_gate.reason));
         }
 
-        if action != "portal:access" {
+        if action != "portal:read" {
             let decision = pbac::evaluate(
                 &self.subject,
                 &EvalContext {

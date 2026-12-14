@@ -36,7 +36,7 @@ pub fn update_group(
             statements: req.policies.clone(),
         };
         for &(action, resource) in &[
-            ("admin:access", "admin"),
+            ("admin:read", "admin"),
             ("users:update", "users"),
             ("groups:update", "groups"),
         ] {

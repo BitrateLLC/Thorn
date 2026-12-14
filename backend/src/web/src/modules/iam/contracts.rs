@@ -125,7 +125,7 @@ pub struct UpdateUserReq {
 pub struct LoginReq {
     pub username: String,
     pub password: String,
-    /// Login target: "portal" (default) or "admin" (requires admin permission group + admin:access PBAC policy).
+    /// Login target: "portal" (default) or "admin" (requires admin permission group + admin:read PBAC policy).
     #[serde(default = "default_target")]
     pub target: String,
 }

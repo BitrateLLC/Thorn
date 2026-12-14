@@ -54,7 +54,7 @@ const emit = defineEmits<{
                             下发 JSON
                         </button>
                         <button
-                            v-if="can('machines:sync')"
+                            v-if="can('machines:update')"
                             class="btn btn-sm h-9 min-h-9 border-base-300 bg-transparent px-3 text-[13.5px] font-normal text-base-content/85 hover:border-primary/60 hover:bg-primary/10"
                             :disabled="busyMachineId === selectedMachine.machine_id"
                             @click="emit('sync', selectedMachine)">

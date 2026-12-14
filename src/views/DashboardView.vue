@@ -112,7 +112,6 @@ function openConnectModal(m: MachineView) {
 }
 
 async function handleSaveMachine(payload: {
-    machine_id: string
     name: string
     token?: string
     remark: string

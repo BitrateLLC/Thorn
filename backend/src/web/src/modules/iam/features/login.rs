@@ -58,7 +58,7 @@ pub fn login(
         let decision = pbac::evaluate(
             &subject,
             &EvalContext {
-                action: "admin:access",
+                action: "admin:read",
                 resource: "admin",
                 scope: Some("admin"),
                 client_ip,
@@ -82,7 +82,7 @@ pub fn login(
         let decision = pbac::evaluate(
             &subject,
             &EvalContext {
-                action: "portal:access",
+                action: "portal:read",
                 resource: "portal",
                 scope: Some("portal"),
                 client_ip,

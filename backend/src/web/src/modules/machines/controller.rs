@@ -182,7 +182,7 @@ async fn sync(
 ) -> AppResult<Json<DispatchResult>> {
     let region = existing_machine_region(&state, &machine_id)?;
     principal.require_admin_with_ctx(
-        "machines:sync",
+        "machines:update",
         "machines",
         region.as_deref(),
         Some(&machine_id),
@@ -199,7 +199,7 @@ async fn force_report(
 ) -> AppResult<Json<Value>> {
     let region = existing_machine_region(&state, &machine_id)?;
     principal.require_admin_with_ctx(
-        "machines:sync",
+        "machines:update",
         "machines",
         region.as_deref(),
         Some(&machine_id),

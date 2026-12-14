@@ -33,7 +33,7 @@ pub fn sync_admin_groups(state: &AppState) -> AppResult<usize> {
                 event = "iam.admin_flag_synced",
                 group = %group.slug,
                 is_admin,
-                "admin group flag now follows the admin:access permission"
+                "admin group flag now follows the admin:read permission"
             );
             changed += 1;
         }

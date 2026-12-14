@@ -6,16 +6,12 @@ import { useTimeRange } from '../composables/useTimeRange'
 import { systemApi } from '../shared/api/modules/system'
 import type { DashboardView } from '../shared/api/models'
 import { formatBytes } from '../shared/utils/format'
-import { useAuth } from '../composables/useAuth'
 import { useToast } from '../composables/useToast'
 import { useI18n } from '../i18n'
 
 const { t } = useI18n()
 
 const { pushToast } = useToast()
-const { hasPermission } = useAuth()
-/** 营收、佣金卡片与收入概览需要 dashboard:revenue */
-const canSeeRevenue = computed(() => hasPermission('dashboard:revenue'))
 const data = ref<DashboardView | null>(null)
 
 /** 全局时间范围（页面间共享） */
@@ -77,7 +73,7 @@ const rangeLabel = computed(() => `${startDate.value} 至 ${endDate.value}`)
             <!-- 指标卡 -->
             <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <!-- 今日收入 -->
-                <div v-if="canSeeRevenue" class="panel relative p-4">
+                <div class="panel relative p-4">
                     <div class="flex items-start justify-between">
                         <span class="micro">{{ t('dashboard.todayRevenue') }}</span>
                         <svg
@@ -105,7 +101,7 @@ const rangeLabel = computed(() => `${startDate.value} 至 ${endDate.value}`)
                 </div>
 
                 <!-- 月收入 -->
-                <div v-if="canSeeRevenue" class="panel relative p-4">
+                <div class="panel relative p-4">
                     <div class="flex items-start justify-between">
                         <span class="micro">{{ t('dashboard.monthRevenue') }}</span>
                         <svg
@@ -157,7 +153,7 @@ const rangeLabel = computed(() => `${startDate.value} 至 ${endDate.value}`)
                 </div>
 
                 <!-- 待处理佣金 -->
-                <div v-if="canSeeRevenue" class="panel relative p-4">
+                <div class="panel relative p-4">
                     <div class="flex items-start justify-between">
                         <span class="micro">{{ t('dashboard.pendingCommission') }}</span>
                         <svg
@@ -279,7 +275,7 @@ const rangeLabel = computed(() => `${startDate.value} 至 ${endDate.value}`)
             </section>
 
             <!-- 收入概览 -->
-            <section v-if="canSeeRevenue" class="panel overflow-hidden">
+            <section class="panel overflow-hidden">
                 <div class="flex flex-wrap items-center justify-between gap-3 border-b border-base-300 px-5 py-3">
                     <div class="flex items-baseline gap-3">
                         <h2 class="text-[14px] font-semibold">{{ t('dashboard.revenueOverview') }}</h2>

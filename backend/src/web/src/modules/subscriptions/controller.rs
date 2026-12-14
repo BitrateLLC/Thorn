@@ -215,7 +215,7 @@ async fn portal_subscription(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_portal("portal:access", "portal")?;
+    principal.require_portal("portal:read", "portal")?;
     let view = features::get_portal_subscription(&state, principal.user.id).await?;
     Ok(Json(view))
 }
@@ -225,7 +225,7 @@ async fn portal_reset_token(
     principal: AuthPrincipal,
     Query(q): Query<ResetTokenQuery>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_portal("portal:access", "portal")?;
+    principal.require_portal("portal:read", "portal")?;
     let view =
         features::reset_subscription_token(&state, principal.user.id, q.rotate_credentials).await?;
     Ok(Json(view))
@@ -235,7 +235,7 @@ async fn portal_plans(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_portal("portal:access", "portal")?;
+    principal.require_portal("portal:read", "portal")?;
     let plans = features::list_plans(&state, true)?;
     Ok(Json(plans))
 }
@@ -244,7 +244,7 @@ async fn portal_payment_providers(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_portal("portal:access", "portal")?;
+    principal.require_portal("portal:read", "portal")?;
     Ok(Json(features::list_payment_providers(&state)))
 }
 
@@ -252,7 +252,7 @@ async fn portal_list_orders(
     State(state): State<AppState>,
     principal: AuthPrincipal,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_portal("portal:access", "portal")?;
+    principal.require_portal("portal:read", "portal")?;
     let orders = features::list_orders(&state, Some(principal.user.id))?;
     Ok(Json(orders))
 }
@@ -262,7 +262,7 @@ async fn portal_create_order(
     principal: AuthPrincipal,
     Json(req): Json<CreateOrderReq>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_portal("portal:access", "portal")?;
+    principal.require_portal("portal:read", "portal")?;
     let order = features::create_order(&state, principal.user.id, req).await?;
     Ok((StatusCode::CREATED, Json(order)))
 }
@@ -272,7 +272,7 @@ async fn portal_cancel_order(
     principal: AuthPrincipal,
     Path(order_no): Path<String>,
 ) -> AppResult<impl IntoResponse> {
-    principal.require_portal("portal:access", "portal")?;
+    principal.require_portal("portal:read", "portal")?;
     let order = features::cancel_order(&state, &order_no, Some(principal.user.id))?;
     Ok(Json(order))
 }

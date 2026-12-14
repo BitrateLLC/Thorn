@@ -9,18 +9,8 @@ const MAX_RANGE_DAYS: u64 = 366;
 /// Range used when the client does not send one (matches the UI default).
 const DEFAULT_RANGE_DAYS: u64 = 30;
 
-/// Which dashboard sections the caller may see; hidden sections are returned as zeros.
-#[derive(Clone, Copy, Debug)]
-pub struct DashboardAccess {
-    /// Orders and revenue (`dashboard:revenue`).
-    pub revenue: bool,
-    /// User counts.
-    pub users: bool,
-    /// Node traffic.
-    pub traffic: bool,
-}
-
-/// Builds the admin dashboard.
+/// Builds the admin dashboard. Anyone who may open the dashboard (`dashboard:read`)
+/// sees all of it, revenue included.
 ///
 /// Days are calendar days in the panel's local timezone (`TZ`). "Today" and "this month"
 /// are compared with the same elapsed span of yesterday and of last month, so a morning
@@ -29,7 +19,6 @@ pub struct DashboardAccess {
 pub fn get_dashboard(
     state: &AppState,
     query: &DashboardQuery,
-    access: DashboardAccess,
     now: DateTime<Local>,
 ) -> AppResult<DashboardView> {
     let now_ts = now.timestamp();
@@ -50,77 +39,70 @@ pub fn get_dashboard(
 
     let mut view = DashboardView::default();
 
-    if access.revenue {
-        let since = prev_month_start.min(yesterday_start).min(range_from_ts);
-        let (mut today_c, mut yesterday_c, mut month_c, mut prev_month_c) =
-            (0i64, 0i64, 0i64, 0i64);
-        let mut per_day: BTreeMap<NaiveDate, (i64, u64)> = BTreeMap::new();
-        for (paid_at, cents) in state.dashboard.paid_orders_since(since)? {
-            if paid_at > now_ts {
-                continue;
-            }
-            if paid_at >= today_start {
-                today_c += cents;
-            } else if paid_at >= yesterday_start && paid_at < yesterday_cut {
-                yesterday_c += cents;
-            }
-            if paid_at >= month_start {
-                month_c += cents;
-            } else if paid_at >= prev_month_start && paid_at < prev_month_cut {
-                prev_month_c += cents;
-            }
-            if paid_at >= range_from_ts && paid_at < range_to_ts {
-                let entry = per_day.entry(local_date(paid_at)).or_default();
-                entry.0 += cents;
-                entry.1 += 1;
-            }
+    let since = prev_month_start.min(yesterday_start).min(range_from_ts);
+    let (mut today_c, mut yesterday_c, mut month_c, mut prev_month_c) = (0i64, 0i64, 0i64, 0i64);
+    let mut per_day: BTreeMap<NaiveDate, (i64, u64)> = BTreeMap::new();
+    for (paid_at, cents) in state.dashboard.paid_orders_since(since)? {
+        if paid_at > now_ts {
+            continue;
         }
-
-        let mut day = range_from;
-        while day <= range_to {
-            let (cents, orders) = per_day.get(&day).copied().unwrap_or_default();
-            view.daily_revenue.push(DailyRevenuePoint {
-                date: day.format("%Y-%m-%d").to_string(),
-                cents,
-                orders,
-            });
-            day = next_day(day);
+        if paid_at >= today_start {
+            today_c += cents;
+        } else if paid_at >= yesterday_start && paid_at < yesterday_cut {
+            yesterday_c += cents;
         }
-        view.total_revenue_cents = per_day.values().map(|(c, _)| c).sum();
-        view.revenue_orders = per_day.values().map(|(_, n)| n).sum();
-        view.avg_order_cents = match view.revenue_orders {
-            0 => 0,
-            n => view.total_revenue_cents / n as i64,
-        };
-        view.today_revenue_cents = today_c;
-        view.today_revenue_delta_pct = delta_pct(today_c, yesterday_c);
-        view.month_revenue_cents = month_c;
-        view.month_revenue_delta_pct = delta_pct(month_c, prev_month_c);
+        if paid_at >= month_start {
+            month_c += cents;
+        } else if paid_at >= prev_month_start && paid_at < prev_month_cut {
+            prev_month_c += cents;
+        }
+        if paid_at >= range_from_ts && paid_at < range_to_ts {
+            let entry = per_day.entry(local_date(paid_at)).or_default();
+            entry.0 += cents;
+            entry.1 += 1;
+        }
     }
 
-    if access.users {
-        let (mut month_new, mut prev_month_new) = (0i64, 0i64);
-        for created_at in state.dashboard.customer_created_since(prev_month_start)? {
-            if created_at >= month_start {
-                month_new += 1;
-            } else if created_at < prev_month_cut {
-                prev_month_new += 1;
-            }
-        }
-        view.month_new_users = month_new as u64;
-        view.month_new_users_delta_pct = delta_pct(month_new, prev_month_new);
-        view.total_users = state.dashboard.count_customers()?;
-        view.active_users = state.dashboard.count_active_subscriptions(now_ts)?;
+    let mut day = range_from;
+    while day <= range_to {
+        let (cents, orders) = per_day.get(&day).copied().unwrap_or_default();
+        view.daily_revenue.push(DailyRevenuePoint {
+            date: day.format("%Y-%m-%d").to_string(),
+            cents,
+            orders,
+        });
+        day = next_day(day);
     }
+    view.total_revenue_cents = per_day.values().map(|(c, _)| c).sum();
+    view.revenue_orders = per_day.values().map(|(_, n)| n).sum();
+    view.avg_order_cents = match view.revenue_orders {
+        0 => 0,
+        n => view.total_revenue_cents / n as i64,
+    };
+    view.today_revenue_cents = today_c;
+    view.today_revenue_delta_pct = delta_pct(today_c, yesterday_c);
+    view.month_revenue_cents = month_c;
+    view.month_revenue_delta_pct = delta_pct(month_c, prev_month_c);
 
-    if access.traffic {
-        let today_key = today.format("%Y-%m-%d").to_string();
-        let month_key = month_first.format("%Y-%m-%d").to_string();
-        (view.month_upload_bytes, view.month_download_bytes) =
-            state.dashboard.traffic_between(&month_key, &today_key)?;
-        (view.today_upload_bytes, view.today_download_bytes) =
-            state.dashboard.traffic_between(&today_key, &today_key)?;
+    let (mut month_new, mut prev_month_new) = (0i64, 0i64);
+    for created_at in state.dashboard.customer_created_since(prev_month_start)? {
+        if created_at >= month_start {
+            month_new += 1;
+        } else if created_at < prev_month_cut {
+            prev_month_new += 1;
+        }
     }
+    view.month_new_users = month_new as u64;
+    view.month_new_users_delta_pct = delta_pct(month_new, prev_month_new);
+    view.total_users = state.dashboard.count_customers()?;
+    view.active_users = state.dashboard.count_active_subscriptions(now_ts)?;
+
+    let today_key = today.format("%Y-%m-%d").to_string();
+    let month_key = month_first.format("%Y-%m-%d").to_string();
+    (view.month_upload_bytes, view.month_download_bytes) =
+        state.dashboard.traffic_between(&month_key, &today_key)?;
+    (view.today_upload_bytes, view.today_download_bytes) =
+        state.dashboard.traffic_between(&today_key, &today_key)?;
 
     Ok(view)
 }

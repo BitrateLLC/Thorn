@@ -4,7 +4,8 @@ import { adminPages, MODULES } from './modules'
 /**
  * 权限结构：`资源:动作`。
  * 每个资源使用同一组动作：查看 read / 新增 create / 修改 update / 删除 delete；
- * 入口与少数操作类权限（admin:access、portal:access、machines:sync）放在"其他"列。
+ * 管理后台、用户门户与仪表盘的"查看"就是进入权限，进入了就能看到全部内容；
+ * 机器的下发与强制上报归在"修改"里。不在这四种里的自定义动作放在"其他"列。
  */
 
 /**
@@ -84,7 +85,7 @@ export const RESOURCE_LABELS: Record<string, string> = {
     machines: '机器',
     nodes: '节点',
     logs: '下发日志',
-    endpoints: '发布线路',
+    endpoints: '线路管理',
     plans: '订阅套餐',
     subscriptions: '用户订阅',
     orders: '订单',

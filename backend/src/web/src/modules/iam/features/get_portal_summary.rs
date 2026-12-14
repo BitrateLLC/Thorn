@@ -9,7 +9,7 @@ pub async fn get_portal_summary(
     state: &AppState,
     principal: &AuthPrincipal,
 ) -> AppResult<PortalSummaryView> {
-    principal.require_portal("portal:access", "portal")?;
+    principal.require_portal("portal:read", "portal")?;
     let user_view = build_auth_user_view(
         state,
         &principal.user,
