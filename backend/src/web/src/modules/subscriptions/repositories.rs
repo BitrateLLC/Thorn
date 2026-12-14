@@ -48,7 +48,8 @@ impl SubscriptionRepository {
             .query(
                 "SELECT id, name, mode, node_id, chain_node_ids_json, host_override, port_override,
                         sni_override, fingerprint, skip_cert_verify, rate_multiplier, sort_order,
-                        enabled, client_overrides_json, remark, created_at, updated_at
+                        enabled, client_overrides_json, remark, created_at, updated_at,
+                        relay_node_id, relay_proxy_protocol
                  FROM sub_endpoints
                  ORDER BY sort_order ASC, id ASC",
                 &[],
@@ -63,7 +64,8 @@ impl SubscriptionRepository {
             .query_one(
                 "SELECT id, name, mode, node_id, chain_node_ids_json, host_override, port_override,
                         sni_override, fingerprint, skip_cert_verify, rate_multiplier, sort_order,
-                        enabled, client_overrides_json, remark, created_at, updated_at
+                        enabled, client_overrides_json, remark, created_at, updated_at,
+                        relay_node_id, relay_proxy_protocol
                  FROM sub_endpoints WHERE id = ?1",
                 &[SqlValue::from(id)],
             )
@@ -180,6 +182,26 @@ impl SubscriptionRepository {
                 "subscription endpoint #{id} not found"
             )));
         }
+        self.require_endpoint(id)
+    }
+
+    /// Records the managed relay listener of a `forward` route (`None` clears it).
+    pub fn set_endpoint_relay(
+        &self,
+        id: i64,
+        relay_node_id: Option<i64>,
+        proxy_protocol: bool,
+    ) -> AppResult<SubEndpointEntity> {
+        self.conn
+            .execute(
+                "UPDATE sub_endpoints SET relay_node_id = ?1, relay_proxy_protocol = ?2 WHERE id = ?3",
+                &[
+                    SqlValue::from(relay_node_id),
+                    SqlValue::from(proxy_protocol),
+                    SqlValue::from(id),
+                ],
+            )
+            .map_err(AppError::from_db)?;
         self.require_endpoint(id)
     }
 
@@ -1287,6 +1309,8 @@ fn row_to_endpoint(r: SqlRow) -> AppResult<SubEndpointEntity> {
         remark: r.get_string(14).map_err(AppError::internal)?,
         created_at: r.get_i64(15).map_err(AppError::internal)?,
         updated_at: r.get_i64(16).map_err(AppError::internal)?,
+        relay_node_id: r.get_opt_i64(17).map_err(AppError::internal)?,
+        relay_proxy_protocol: r.get_i64(18).map_err(AppError::internal)? != 0,
     })
 }
 

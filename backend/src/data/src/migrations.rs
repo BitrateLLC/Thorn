@@ -116,6 +116,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0019_coupons_and_tickets",
         sql: include_str!("../../../migrations/0019_coupons_and_tickets.sql"),
     },
+    Migration {
+        version: 20,
+        name: "0020_forward_routes",
+        sql: include_str!("../../../migrations/0020_forward_routes.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {
@@ -543,6 +548,60 @@ mod tests {
             serde_json::json!(["machines:update"])
         );
     }
+    #[test]
+    fn routes_survive_the_forward_mode_rebuild() {
+        let conn = SqliteConnection::open(":memory:").unwrap();
+        let (old, rest) = MIGRATIONS.split_at(19);
+        assert_eq!(rest[0].name, "0020_forward_routes");
+        for m in old {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO machines (machine_id, name, token, created_at, updated_at)
+             VALUES ('m1', 'M1', 't', 0, 0);
+             INSERT INTO nodes (machine_id, name, tag, protocol, port, created_at, updated_at)
+             VALUES ('m1', 'N', 'n', 'vless', 443, 0, 0);
+             INSERT INTO sub_endpoints (id, name, mode, node_id, chain_node_ids_json, port_override,
+                 rate_multiplier, sort_order, remark, created_at, updated_at)
+             VALUES (7, 'HK', 'direct', 1, '[1]', 8443, 1.5, 3, 'keep', 10, 20);",
+        )
+        .unwrap();
+        conn.exec_batch(rest[0].sql).unwrap();
+        let row = conn
+            .query_one(
+                "SELECT name, node_id, port_override, rate_multiplier, remark, relay_node_id,
+                        relay_proxy_protocol, updated_at
+                 FROM sub_endpoints WHERE id = 7",
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.get_string(0).unwrap(), "HK");
+        assert_eq!(row.get_opt_i64(1).unwrap(), Some(1));
+        assert_eq!(row.get_opt_i64(2).unwrap(), Some(8443));
+        assert_eq!(row.get_opt_f64(3).unwrap(), Some(1.5));
+        assert_eq!(row.get_string(4).unwrap(), "keep");
+        assert_eq!(row.get_opt_i64(5).unwrap(), None);
+        assert_eq!(row.get_i64(6).unwrap(), 1);
+        assert_eq!(row.get_i64(7).unwrap(), 20);
+        conn.exec_batch(
+            "INSERT INTO sub_endpoints (name, mode, node_id, relay_node_id, created_at, updated_at)
+             VALUES ('relay', 'forward', 1, 1, 0, 0);
+             DELETE FROM nodes WHERE id = 1;",
+        )
+        .unwrap();
+        let orphaned = conn
+            .query_one(
+                "SELECT COUNT(*) FROM sub_endpoints WHERE node_id IS NULL AND relay_node_id IS NULL",
+                &[],
+            )
+            .unwrap()
+            .unwrap()
+            .get_i64(0)
+            .unwrap();
+        assert_eq!(orphaned, 2);
+    }
+
     #[test]
     fn user_subscriptions_fold_into_orders() {
         let conn = SqliteConnection::open(":memory:").unwrap();

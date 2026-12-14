@@ -1,6 +1,7 @@
 use super::common::{get_endpoint_view, validate_endpoint_req};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{SubEndpointView, UpsertEndpointReq};
+use crate::modules::subscriptions::forward;
 use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::AppResult;
 
@@ -9,9 +10,29 @@ pub async fn update_endpoint(
     id: i64,
     req: UpsertEndpointReq,
 ) -> AppResult<SubEndpointView> {
-    let _ = state.subscriptions.require_endpoint(id)?;
+    let before = state.subscriptions.require_endpoint(id)?;
     let validated = validate_endpoint_req(state, req)?;
-    let ep = state.subscriptions.update_endpoint(
+    let relay_port = match &validated.relay {
+        Some(relay) => {
+            let landing = state
+                .nodes
+                .require(validated.exit_node_id.unwrap_or(0) as u64)?;
+            let current = before
+                .relay_node_id
+                .map(|nid| state.nodes.get(nid as u64))
+                .transpose()?
+                .flatten();
+            Some(forward::choose_port(
+                state,
+                &relay.entry_machine_id,
+                current.as_ref(),
+                relay.port,
+                &landing,
+            )?)
+        }
+        None => None,
+    };
+    let mut ep = state.subscriptions.update_endpoint(
         id,
         &validated.name,
         &validated.mode,
@@ -28,6 +49,22 @@ pub async fn update_endpoint(
         &validated.client_overrides_json,
         &validated.remark,
     )?;
+    match (&validated.relay, relay_port) {
+        (Some(relay), Some(port)) => {
+            let request = forward::RelayRequest {
+                entry_machine_id: &relay.entry_machine_id,
+                port,
+                proxy_protocol: relay.proxy_protocol,
+            };
+            ep = forward::apply(state, ep, Some(&before), request).await?;
+        }
+        _ if before.relay_node_id.is_some() => {
+            // No longer a forward route: its entry listener goes away.
+            forward::remove(state, &before, true).await?;
+            ep = state.subscriptions.require_endpoint(id)?;
+        }
+        _ => {}
+    }
     let _ = sync_online_node_users(state, None, "endpoint updated").await;
     get_endpoint_view(state, ep).await
 }

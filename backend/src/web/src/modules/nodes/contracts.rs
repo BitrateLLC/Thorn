@@ -7,6 +7,9 @@ use thorn_data::entities::NodeEntity;
 #[derive(Debug, Clone, Serialize)]
 pub struct NodeView {
     pub id: u64,
+    /// Set on a forward route's entry listener: the route that keeps it, by id and name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub managed_by: Option<NodeManagerView>,
     pub machine_id: String,
     pub name: String,
     pub tag: String,
@@ -28,6 +31,12 @@ pub struct NodeView {
     pub updated_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct NodeManagerView {
+    pub endpoint_id: i64,
+    pub endpoint_name: String,
+}
+
 impl From<NodeEntity> for NodeView {
     fn from(e: NodeEntity) -> Self {
         let config = serde_json::from_str(&e.config_json)
@@ -36,6 +45,7 @@ impl From<NodeEntity> for NodeView {
         let online_users = serde_json::from_str(&e.online_users_json).unwrap_or_default();
         Self {
             id: e.id as u64,
+            managed_by: None,
             machine_id: e.machine_id,
             name: e.name,
             tag: e.tag,

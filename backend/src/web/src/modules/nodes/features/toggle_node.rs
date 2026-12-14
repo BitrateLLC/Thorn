@@ -3,6 +3,7 @@ use crate::AppState;
 use crate::modules::machines::contracts::DispatchResult;
 use crate::modules::machines::features::dispatch_sync_nodes;
 use crate::modules::nodes::contracts::NodeMutationResponse;
+use crate::modules::subscriptions::forward;
 use crate::shared::errors::AppResult;
 use serde_json::Value;
 
@@ -12,6 +13,7 @@ pub async fn toggle_node(
     enabled: Option<bool>,
 ) -> AppResult<NodeMutationResponse> {
     let existing = state.nodes.require(id)?;
+    forward::ensure_not_managed(state, existing.id)?;
     let next_enabled = enabled.unwrap_or(!existing.enabled);
 
     // Idempotent no-op when already in the requested state: keep runtime_status & revision untouched.
@@ -60,6 +62,7 @@ pub async fn toggle_node(
         &format!("node '{}' {label}", row.tag),
     )
     .await?;
+    let _ = forward::reconcile(state, "landing node toggled").await;
     let is_online = state.hub.is_online(&existing.machine_id).await;
     Ok(NodeMutationResponse {
         node: project_node_view(row, is_online),

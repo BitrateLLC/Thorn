@@ -313,6 +313,7 @@ fn validate_stream_protocol(protocol: &str, listen: &str, obj: &Obj) -> Check {
                 check_endpoint(target, "config.target")?;
             }
             opt_bool(obj, "udp", path)?;
+            opt_bool(obj, "send_proxy_protocol", path)?;
         }
         _ => {}
     }
@@ -365,6 +366,7 @@ fn validate_transport(obj: &Obj, has_tls: bool, has_reality: bool) -> Check {
     match kind.as_str() {
         "tcp" => {
             opt_bool(t, "accept_proxy_protocol", path)?;
+            opt_bool(t, "detect_proxy_protocol", path)?;
         }
         "ws" | "httpupgrade" => {
             opt_str(t, "path", path)?;
@@ -541,17 +543,16 @@ fn validate_vless_flow(flow: &str, cfg: &Obj, path: &str) -> Check {
                 .and_then(|t| t.get("type"))
                 .and_then(Value::as_str)
                 .is_none_or(|k| k.eq_ignore_ascii_case("tcp"));
-            let proxy_protocol = transport
-                .and_then(|t| t.get("accept_proxy_protocol"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let proxy_protocol = ["accept_proxy_protocol", "detect_proxy_protocol"]
+                .iter()
+                .any(|k| transport.and_then(|t| t.get(*k)).and_then(Value::as_bool) == Some(true));
             if !secured || !tcp {
                 Err(format!(
                     "{path}.flow: xtls-rprx-vision requires TCP transport with 'tls' or 'reality'"
                 ))
             } else if proxy_protocol {
                 Err(format!(
-                    "{path}.flow: xtls-rprx-vision cannot be used with transport.accept_proxy_protocol"
+                    "{path}.flow: xtls-rprx-vision cannot be used with PROXY protocol (transport.accept_proxy_protocol / detect_proxy_protocol)"
                 ))
             } else {
                 Ok(())

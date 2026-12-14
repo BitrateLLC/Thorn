@@ -10,6 +10,8 @@ import { useToast } from '../../composables/useToast'
 import { findModule } from '../../shared/constants/modules'
 import { useI18n } from '../../i18n'
 import type {
+    EndpointMode,
+    MachineView,
     NodeView,
     SubEndpointView,
     SubOrderView,
@@ -19,6 +21,7 @@ import type {
     UserView,
 } from '../../shared/api/models'
 import { iamApi } from '../../shared/api/modules/iam'
+import { machineApi } from '../../shared/api/modules/machines'
 import { nodeApi } from '../../shared/api/modules/nodes'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { formatBytes, formatTimeAgo } from '../../shared/utils/format'
@@ -55,13 +58,14 @@ const plans = ref<SubPlanView[]>([])
 const userSubs = ref<UserSubscriptionView[]>([])
 const orders = ref<SubOrderView[]>([])
 const physicalNodes = ref<NodeView[]>([])
+const machines = ref<MachineView[]>([])
 const allUsers = ref<UserView[]>([])
 
 async function refreshAll() {
     loading.value = true
     void couponsPanel.value?.reload()
     try {
-        const [eps, pls, subs, ords, nodesRes, usersRes] = await Promise.allSettled([
+        const [eps, pls, subs, ords, nodesRes, usersRes, machinesRes] = await Promise.allSettled([
             // 只拉有查看权限的数据，避免分页面授权后出现无权限报错
             can('endpoints:read') ? subscriptionApi.listEndpoints() : Promise.resolve([] as SubEndpointView[]),
             can('plans:read') ? subscriptionApi.listPlans() : Promise.resolve([] as SubPlanView[]),
@@ -70,6 +74,8 @@ async function refreshAll() {
             hasPermission('nodes:read') ? nodeApi.list() : Promise.resolve([] as NodeView[]),
             // 发放订阅要选用户，所以有发放权限也能拉用户列表
             can('users:read') || can('orders:create') ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
+            // 中转线路要选入口机器；没有机器查看权限时退回到节点所在的机器
+            hasPermission('machines:read') ? machineApi.list() : Promise.resolve([] as MachineView[]),
         ])
         const failed: string[] = []
         const pushErr = (label: string, r: PromiseRejectedResult) => {
@@ -87,6 +93,8 @@ async function refreshAll() {
         else pushErr('物理节点', nodesRes)
         if (usersRes.status === 'fulfilled') allUsers.value = usersRes.value
         else pushErr('用户', usersRes)
+        if (machinesRes.status === 'fulfilled') machines.value = machinesRes.value
+        else pushErr('机器', machinesRes)
         if (failed.length > 0) {
             pushToast('error', `部分数据拉取失败: ${failed.join('；')}`)
         }
@@ -106,8 +114,12 @@ const epModalOpen = ref(false)
 const editingEp = ref<SubEndpointView | null>(null)
 const savingEp = ref(false)
 const epName = ref('')
-const epMode = ref<'direct' | 'chain'>('direct')
+const epMode = ref<EndpointMode>('direct')
 const epDirectNodeId = ref<number | ''>('')
+/** 中转（四层转发）：入口机器、入口端口（留空自动分配）、是否把客户端真实 IP 传给落地 */
+const epRelayMachineId = ref('')
+const epRelayPort = ref<string | number>('')
+const epRelayProxyProtocol = ref(true)
 const epChainNodeIds = ref<(number | '')[]>([])
 const epHostOverride = ref('')
 const epPortOverride = ref<string | number>('')
@@ -124,11 +136,11 @@ function openCreateEndpoint() {
     editingEp.value = null
     epName.value = ''
     epMode.value = 'direct'
-    epDirectNodeId.value = physicalNodes.value[0]?.id ?? ''
-    epChainNodeIds.value = [
-        physicalNodes.value[0]?.id ?? '',
-        physicalNodes.value[1]?.id ?? physicalNodes.value[0]?.id ?? '',
-    ]
+    epDirectNodeId.value = proxyNodes.value[0]?.id ?? ''
+    epChainNodeIds.value = [proxyNodes.value[0]?.id ?? '', proxyNodes.value[1]?.id ?? proxyNodes.value[0]?.id ?? '']
+    epRelayMachineId.value = ''
+    epRelayPort.value = ''
+    epRelayProxyProtocol.value = true
     epHostOverride.value = ''
     epPortOverride.value = ''
     epSniOverride.value = ''
@@ -145,12 +157,15 @@ function openCreateEndpoint() {
 function openEditEndpoint(ep: SubEndpointView) {
     editingEp.value = ep
     epName.value = ep.name
-    epMode.value = ep.mode === 'chain' ? 'chain' : 'direct'
+    epMode.value = ep.mode === 'chain' || ep.mode === 'forward' ? ep.mode : 'direct'
     epDirectNodeId.value = ep.chain_node_ids[0] ?? ep.node_id ?? ''
     epChainNodeIds.value =
         ep.chain_node_ids.length >= 2
             ? [...ep.chain_node_ids]
-            : [ep.chain_node_ids[0] ?? '', physicalNodes.value[1]?.id ?? '']
+            : [ep.chain_node_ids[0] ?? '', proxyNodes.value[1]?.id ?? '']
+    epRelayMachineId.value = ep.relay?.machine_id ?? ''
+    epRelayPort.value = ep.relay?.port ?? ''
+    epRelayProxyProtocol.value = ep.relay_proxy_protocol
     epHostOverride.value = ep.host_override ?? ''
     epPortOverride.value = ep.port_override ?? ''
     epSniOverride.value = ep.sni_override ?? ''
@@ -221,6 +236,23 @@ async function saveEndpoint() {
         pushToast('warning', '直连线路请选择 1 个物理节点')
         return
     }
+    let relayPort: number | null = null
+    if (epMode.value === 'forward') {
+        if (chainIds.length !== 1) {
+            pushToast('warning', '中转线路请选择 1 个落地节点')
+            return
+        }
+        if (!epRelayMachineId.value) {
+            pushToast('warning', '中转线路请选择入口机器')
+            return
+        }
+        const raw = String(epRelayPort.value ?? '').trim()
+        relayPort = raw ? Number(raw) : null
+        if (relayPort !== null && (!Number.isInteger(relayPort) || relayPort < 1 || relayPort > 65535)) {
+            pushToast('error', '入口端口必须为 1~65535')
+            return
+        }
+    }
     if (epMode.value === 'chain' && chainIds.length < 2) {
         pushToast('warning', '链式 Relay 线路至少需要选择 2 个不同的物理节点')
         return
@@ -229,8 +261,11 @@ async function saveEndpoint() {
     const payload = {
         name: epName.value.trim(),
         mode: epMode.value,
-        node_id: epMode.value === 'direct' ? chainIds[0] : null,
+        node_id: epMode.value === 'chain' ? null : chainIds[0],
         chain_node_ids: chainIds,
+        relay_machine_id: epMode.value === 'forward' ? epRelayMachineId.value : null,
+        relay_port: relayPort,
+        relay_proxy_protocol: epRelayProxyProtocol.value,
         host_override: epHostOverride.value.trim() || null,
         port_override: portVal,
         sni_override: epSniOverride.value.trim() || null,
@@ -338,7 +373,7 @@ function togglePlanEndpoint(id: number) {
 /** 还没有任何线路以它为出口的节点：不发布成线路就进不了套餐 */
 const unpublishedNodes = computed(() => {
     const exits = new Set(endpoints.value.map((e) => e.chain_node_ids.at(-1) ?? e.node_id))
-    return physicalNodes.value.filter((n) => n.enabled && !exits.has(n.id))
+    return proxyNodes.value.filter((n) => n.enabled && !exits.has(n.id))
 })
 const publishingNodeId = ref<number | null>(null)
 
@@ -626,7 +661,55 @@ function nodeOptionLabel(n: NodeView): string {
     return `#${n.id} [${n.machine_id}] ${n.name} (${n.protocol.toUpperCase()}:${n.port})${n.enabled ? '' : ' [禁用]'}`
 }
 
-const physicalNodeOptions = computed(() => physicalNodes.value.map((n) => ({ value: n.id, label: nodeOptionLabel(n) })))
+/** 能发布成线路的节点：中转线路自动维护的入口转发不算 */
+const proxyNodes = computed(() => physicalNodes.value.filter((n) => !n.managed_by))
+const physicalNodeOptions = computed(() => proxyNodes.value.map((n) => ({ value: n.id, label: nodeOptionLabel(n) })))
+/** 中转的落地：Dokodemo 本身只是转发，不能当落地 */
+const landingNodeOptions = computed(() =>
+    proxyNodes.value.filter((n) => n.protocol !== 'dokodemo').map((n) => ({ value: n.id, label: nodeOptionLabel(n) })),
+)
+const landingNode = computed(() => physicalNodes.value.find((n) => n.id === Number(epDirectNodeId.value)) ?? null)
+/** 入口机器：除落地所在机器外的所有机器 */
+const relayMachineOptions = computed(() => {
+    const list =
+        machines.value.length > 0
+            ? machines.value.map((m) => ({ id: m.machine_id, name: m.name, region: m.region }))
+            : [...new Set(physicalNodes.value.map((n) => n.machine_id))].map((id) => ({ id, name: id, region: null }))
+    return list
+        .filter((m) => m.id !== landingNode.value?.machine_id)
+        .map((m) => ({
+            value: m.id,
+            label: `${m.region ? `[${m.region}] ` : ''}${m.name}${m.name === m.id ? '' : ` (${m.id})`}`,
+        }))
+})
+const UDP_PROTOCOLS = new Set(['hysteria', 'hysteria2', 'tuic', 'masque'])
+/** 落地会不会接收中转传来的真实 IP（与后端判断一致：纯 TCP 传输、非 QUIC 协议、非 Vision） */
+const landingRelayHint = computed(() => {
+    const n = landingNode.value
+    if (!n) return null
+    const cfg = n.config as Record<string, unknown>
+    const transport = (cfg.transport ?? null) as Record<string, unknown> | null
+    const kind = String(transport?.type ?? 'tcp').toLowerCase()
+    const udp =
+        UDP_PROTOCOLS.has(n.protocol) ||
+        kind === 'quic' ||
+        kind === 'mkcp' ||
+        (n.protocol === 'shadowsocks' && cfg.udp === true)
+    let realIp: string | null = null
+    if (UDP_PROTOCOLS.has(n.protocol) || kind === 'quic' || kind === 'mkcp') {
+        realIp = '落地走 UDP/QUIC，无法传递真实 IP'
+    } else if (kind !== 'tcp') {
+        realIp = `落地使用 ${kind.toUpperCase()} 传输，无法传递真实 IP`
+    } else if (
+        n.protocol === 'vless' &&
+        cfg.reality &&
+        !transport?.accept_proxy_protocol &&
+        !transport?.detect_proxy_protocol
+    ) {
+        realIp = '落地是 VLESS Vision，为保留 Vision 不传递真实 IP'
+    }
+    return { udp, realIp }
+})
 const grantUserOptions = computed(() =>
     allUsers.value.map((u) => ({ value: u.id, label: `${u.display_name}（${u.username}）` })),
 )
@@ -709,10 +792,52 @@ const grantPlanOptions = computed(() =>
                                 <td>
                                     <div class="flex flex-wrap items-center gap-1">
                                         <span
-                                            class="chip text-[10px]"
-                                            :class="ep.mode === 'chain' ? 'text-primary' : 'text-info'">
-                                            {{ ep.mode === 'chain' ? `${ep.hops.length} 跳 Relay` : '直连' }}
+                                            class="rounded px-1.5 py-0.5 text-[10px]"
+                                            :class="
+                                                ep.mode === 'chain'
+                                                    ? 'bg-primary/10 text-primary'
+                                                    : ep.mode === 'forward'
+                                                      ? 'bg-warning/10 text-warning'
+                                                      : 'bg-info/10 text-info'
+                                            ">
+                                            {{
+                                                ep.mode === 'chain'
+                                                    ? `${ep.hops.length} 跳 Relay`
+                                                    : ep.mode === 'forward'
+                                                      ? '中转'
+                                                      : '直连'
+                                            }}
                                         </span>
+                                        <template v-if="ep.mode === 'forward'">
+                                            <span
+                                                v-if="ep.relay"
+                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[11px]"
+                                                :title="ep.relay.runtime_error ?? `转发到 ${ep.relay.target}`">
+                                                <span
+                                                    class="dot h-1.5 w-1.5"
+                                                    :class="
+                                                        ep.relay.online && ep.relay.runtime_status !== 'error'
+                                                            ? 'dot-live'
+                                                            : 'dot-error'
+                                                    " />
+                                                <span>{{ ep.relay.machine_name }}</span>
+                                                <span class="num text-[10px] text-base-content/60">
+                                                    {{ ep.relay.udp ? 'TCP+UDP' : 'TCP' }}:{{ ep.relay.port }}
+                                                </span>
+                                                <span
+                                                    v-if="ep.relay.proxy_protocol"
+                                                    class="text-[10px] text-success"
+                                                    title="落地可看到客户端真实 IP">
+                                                    真实IP
+                                                </span>
+                                            </span>
+                                            <span
+                                                v-else
+                                                class="rounded bg-error/10 px-1.5 py-0.5 text-[11px] text-error">
+                                                入口转发丢失，请重新保存
+                                            </span>
+                                            <span class="text-base-content/40">⇢</span>
+                                        </template>
                                         <template v-for="(hop, idx) in ep.hops" :key="hop.node_id">
                                             <span v-if="idx > 0" class="text-base-content/40">→</span>
                                             <span
@@ -1038,8 +1163,8 @@ const grantPlanOptions = computed(() =>
         <!-- Modal: 编辑/创建线路 -->
         <ModalShell
             :open="epModalOpen"
-            :title="editingEp ? `编辑线路 #${editingEp.id}` : '新增线路 / 链式 Relay'"
-            subtitle="支持直连单节点或「好线路前置 → 烂线路落地」多跳链式代理，保存后自动热同步至在线节点"
+            :title="editingEp ? `编辑线路 #${editingEp.id}` : '新增线路'"
+            subtitle="支持直连单节点、「好线路前置 → 烂线路落地」多跳链式代理，或入口机四层中转到落地，保存后自动热同步至在线节点"
             width="max-w-3xl"
             @close="epModalOpen = false">
             <div class="flex flex-col gap-4">
@@ -1077,12 +1202,90 @@ const grantPlanOptions = computed(() =>
                                 @click="epMode = 'chain'">
                                 链式 Relay（多跳）
                             </button>
+                            <button
+                                type="button"
+                                class="flex-1 rounded-md py-1 text-[12px]"
+                                :class="
+                                    epMode === 'forward'
+                                        ? 'bg-primary/20 text-primary font-medium'
+                                        : 'text-base-content/65'
+                                "
+                                @click="epMode = 'forward'">
+                                中转（四层转发）
+                            </button>
                         </div>
                     </div>
                 </div>
 
-                <!-- 节点选择：直连 vs 链式 Relay -->
-                <div v-if="epMode === 'direct'">
+                <!-- 节点选择：直连 / 链式 Relay / 中转 -->
+                <div
+                    v-if="epMode === 'forward'"
+                    class="flex flex-col gap-3 rounded-lg border border-base-300/60 bg-base-200/35 p-3">
+                    <div>
+                        <div class="text-[12px] font-medium">入口机器直接转发到落地节点</div>
+                        <div class="sub text-[11px]">
+                            入口机器上不跑代理节点，面板自动在入口机创建并维护一个 Dokodemo-door 四层转发（TCP，需要时含
+                            UDP）。落地节点改了地址或端口，转发会自动跟着改；客户端订阅里填的是入口地址和入口端口。
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                            <label class="field-label">落地节点</label>
+                            <Select
+                                v-model="epDirectNodeId"
+                                :options="landingNodeOptions"
+                                placeholder="选择落地节点"
+                                class="num w-full" />
+                        </div>
+                        <div>
+                            <label class="field-label">入口机器</label>
+                            <Select
+                                v-model="epRelayMachineId"
+                                :options="relayMachineOptions"
+                                placeholder="选择入口机器"
+                                class="w-full" />
+                        </div>
+                        <div>
+                            <label class="field-label">入口端口</label>
+                            <input
+                                v-model="epRelayPort"
+                                type="number"
+                                min="1"
+                                max="65535"
+                                class="input input-sm num w-full text-[12px]"
+                                placeholder="留空自动分配（优先与落地同端口）" />
+                        </div>
+                        <div class="flex flex-col justify-end gap-1 pb-1">
+                            <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
+                                <input v-model="epRelayProxyProtocol" type="checkbox" class="checkbox checkbox-xs" />
+                                把客户端真实 IP 传给落地（PROXY protocol）
+                            </label>
+                        </div>
+                    </div>
+                    <div v-if="landingRelayHint" class="flex flex-wrap gap-1.5 text-[11px]">
+                        <span class="rounded bg-base-300/50 px-1.5 py-0.5">
+                            {{ landingRelayHint.udp ? '转发 TCP + UDP' : '转发 TCP' }}
+                        </span>
+                        <span
+                            v-if="epRelayProxyProtocol"
+                            class="rounded px-1.5 py-0.5"
+                            :class="
+                                landingRelayHint.realIp ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'
+                            ">
+                            {{ landingRelayHint.realIp ?? '落地可看到客户端真实 IP，设备数限制照常生效' }}
+                        </span>
+                    </div>
+                    <div v-if="editingEp?.relay" class="sub num text-[11px]">
+                        当前转发：{{ editingEp.relay.machine_name }}:{{ editingEp.relay.port }} →
+                        {{ editingEp.relay.target }}
+                    </div>
+                    <div class="sub text-[11px]">
+                        需要入口机和落地机都运行支持该功能的新版 Rose Agent。下方「入口 Host / 端口覆写」仍可用于 NAT
+                        或自定义域名。
+                    </div>
+                </div>
+
+                <div v-else-if="epMode === 'direct'">
                     <label class="field-label">绑定物理节点</label>
                     <Select
                         v-model="epDirectNodeId"
@@ -1338,7 +1541,7 @@ const grantPlanOptions = computed(() =>
                                 @change="togglePlanEndpoint(ep.id)" />
                             <span class="truncate">{{ ep.name }}</span>
                             <span class="chip ml-auto text-[9.5px]">
-                                {{ ep.mode === 'chain' ? 'Relay' : '直连' }}
+                                {{ ep.mode === 'chain' ? 'Relay' : ep.mode === 'forward' ? '中转' : '直连' }}
                             </span>
                         </label>
                     </div>

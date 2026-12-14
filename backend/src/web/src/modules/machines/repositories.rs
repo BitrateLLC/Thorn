@@ -171,6 +171,19 @@ impl MachineRepository {
         self.require(machine_id)
     }
 
+    /// Marks the machine's desired state as changed when it changed without a node edit.
+    pub fn bump_revision(&self, machine_id: &str) -> AppResult<()> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .execute(
+                "UPDATE machines SET desired_revision = desired_revision + 1, updated_at = ?1
+                 WHERE machine_id = ?2",
+                &[SqlValue::from(now), SqlValue::from(machine_id)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
     pub fn delete(&self, machine_id: &str) -> AppResult<()> {
         let deleted = self
             .conn

@@ -1,6 +1,7 @@
 use super::common::{to_view, validate_public_host, validate_region, validate_traffic_limit};
 use crate::AppState;
 use crate::modules::machines::contracts::{MachineView, UpdateMachineReq};
+use crate::modules::subscriptions::forward;
 use crate::shared::errors::{AppError, AppResult};
 use thorn_data::entities::NodeEntity;
 
@@ -28,6 +29,7 @@ pub async fn update_machine(
         traffic_limit_bytes,
         expires_at,
     )?;
+    let _ = forward::reconcile(state, "landing machine updated").await;
     let nodes = state.nodes.list(Some(machine_id))?;
     let online = state.hub.online_machines().await;
     let refs: Vec<&NodeEntity> = nodes.iter().collect();

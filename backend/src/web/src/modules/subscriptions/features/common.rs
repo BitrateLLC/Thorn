@@ -1,8 +1,9 @@
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{
-    EndpointHopView, SubEndpointView, SubOrderView, SubPlanView, UpsertEndpointReq, UpsertPlanReq,
-    UserSubscriptionView,
+    EndpointHopView, EndpointRelayView, SubEndpointView, SubOrderView, SubPlanView,
+    UpsertEndpointReq, UpsertPlanReq, UserSubscriptionView,
 };
+use crate::modules::subscriptions::forward;
 use crate::modules::subscriptions::projection::{
     endpoint_hop_ids, is_subscription_effectively_active, plan_endpoint_ids, sync_online_node_users,
 };
@@ -48,6 +49,8 @@ pub(super) struct ValidatedEndpoint {
     pub name: String,
     pub mode: String,
     pub exit_node_id: Option<i64>,
+    /// `forward` routes only.
+    pub relay: Option<ValidatedRelay>,
     pub chain_json: String,
     pub host_override: Option<String>,
     pub port_override: Option<u16>,
@@ -61,6 +64,12 @@ pub(super) struct ValidatedEndpoint {
     pub remark: String,
 }
 
+pub(super) struct ValidatedRelay {
+    pub entry_machine_id: String,
+    pub port: Option<u16>,
+    pub proxy_protocol: bool,
+}
+
 pub(super) fn validate_endpoint_req(
     state: &AppState,
     req: UpsertEndpointReq,
@@ -70,15 +79,19 @@ pub(super) fn validate_endpoint_req(
         return Err(AppError::bad_request("线路名称长度需在 1~120 字符之间"));
     }
     let mode = req.mode.trim().to_ascii_lowercase();
-    if mode != "direct" && mode != "chain" {
-        return Err(AppError::bad_request("mode 仅支持 direct 或 chain"));
+    if !matches!(mode.as_str(), "direct" | "chain" | forward::MODE) {
+        return Err(AppError::bad_request(
+            "mode 仅支持 direct、chain 或 forward",
+        ));
     }
 
-    let hop_ids: Vec<i64> = if mode == "direct" {
+    let hop_ids: Vec<i64> = if mode == "direct" || mode == forward::MODE {
         if let Some(nid) = req.node_id {
             vec![nid]
         } else if req.chain_node_ids.len() == 1 {
-            req.chain_node_ids
+            req.chain_node_ids.clone()
+        } else if mode == forward::MODE {
+            return Err(AppError::bad_request("中转线路必须选择 1 个落地节点"));
         } else {
             return Err(AppError::bad_request("直连线路必须选择 1 个物理节点"));
         }
@@ -91,7 +104,7 @@ pub(super) fn validate_endpoint_req(
         if req.chain_node_ids.len() > 5 {
             return Err(AppError::bad_request("链式 Relay 线路最多支持 5 跳"));
         }
-        req.chain_node_ids
+        req.chain_node_ids.clone()
     };
 
     let mut seen = HashSet::new();
@@ -105,6 +118,40 @@ pub(super) fn validate_endpoint_req(
             return Err(AppError::bad_request(format!("物理节点 #{nid} 不存在")));
         }
     }
+
+    let relay = if mode == forward::MODE {
+        let landing = state.nodes.require(hop_ids[0] as u64)?;
+        if landing.protocol == "dokodemo" {
+            return Err(AppError::bad_request(
+                "落地节点不能是 Dokodemo-door 转发节点，请选择实际提供代理的节点",
+            ));
+        }
+        if forward::managing_route(state, landing.id)?.is_some() {
+            return Err(AppError::bad_request("落地节点不能是另一条线路的中转入口"));
+        }
+        let entry = req
+            .relay_machine_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::bad_request("中转线路必须选择入口机器"))?;
+        let entry = state
+            .machines
+            .get(entry)?
+            .ok_or_else(|| AppError::bad_request(format!("入口机器 {entry} 不存在")))?;
+        if entry.machine_id == landing.machine_id {
+            return Err(AppError::bad_request(
+                "入口机器和落地节点在同一台机器上，直接用直连线路即可",
+            ));
+        }
+        Some(ValidatedRelay {
+            entry_machine_id: entry.machine_id,
+            port: req.relay_port,
+            proxy_protocol: req.relay_proxy_protocol,
+        })
+    } else {
+        None
+    };
 
     if !req.rate_multiplier.is_finite() || req.rate_multiplier <= 0.0 || req.rate_multiplier > 100.0
     {
@@ -129,6 +176,7 @@ pub(super) fn validate_endpoint_req(
         name,
         mode,
         exit_node_id: hop_ids.last().copied(),
+        relay,
         chain_json: serde_json::to_string(&hop_ids).unwrap_or_else(|_| "[]".into()),
         host_override: clean_opt(req.host_override),
         port_override: req.port_override,
@@ -188,6 +236,37 @@ pub(super) fn to_endpoint_view(
         .collect();
     let client_overrides: Value = serde_json::from_str(&ep.client_overrides_json)
         .unwrap_or_else(|_| Value::Object(Default::default()));
+    let relay = ep
+        .relay_node_id
+        .filter(|_| ep.mode == forward::MODE)
+        .and_then(|id| nodes_by_id.get(&id))
+        .map(|n| {
+            let m = machines_by_id.get(&n.machine_id);
+            let cfg: Value = serde_json::from_str(&n.config_json).unwrap_or_default();
+            EndpointRelayView {
+                node_id: n.id,
+                machine_id: n.machine_id.clone(),
+                machine_name: m
+                    .map(|x| x.name.clone())
+                    .unwrap_or_else(|| n.machine_id.clone()),
+                machine_region: m.and_then(|x| x.region.clone()),
+                port: n.port,
+                target: cfg
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                udp: cfg.get("udp").and_then(Value::as_bool).unwrap_or(false),
+                proxy_protocol: cfg
+                    .get("send_proxy_protocol")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                enabled: n.enabled,
+                online: n.enabled && online.contains(&n.machine_id),
+                runtime_status: n.runtime_status.clone(),
+                runtime_error: n.runtime_error.clone(),
+            }
+        });
 
     SubEndpointView {
         id: ep.id,
@@ -196,6 +275,8 @@ pub(super) fn to_endpoint_view(
         node_id: ep.node_id,
         chain_node_ids,
         hops,
+        relay,
+        relay_proxy_protocol: ep.relay_proxy_protocol,
         host_override: ep.host_override,
         port_override: ep.port_override,
         sni_override: ep.sni_override,

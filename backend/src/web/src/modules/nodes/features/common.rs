@@ -57,7 +57,7 @@ fn listen_addrs_overlap(a: &str, b: &str) -> bool {
     is_wild(na) || is_wild(nb)
 }
 
-pub(super) fn check_listen_conflict(
+pub(crate) fn check_listen_conflict(
     state: &AppState,
     machine_id: &str,
     exclude_id: Option<u64>,
@@ -88,7 +88,7 @@ pub(super) fn check_listen_conflict(
     Ok(())
 }
 
-pub(super) fn validate_node_fields(
+pub(crate) fn validate_node_fields(
     name: &str,
     protocol: &str,
     listen: &str,

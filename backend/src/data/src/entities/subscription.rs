@@ -5,6 +5,10 @@ pub struct SubEndpointEntity {
     pub mode: String,
     pub node_id: Option<i64>,
     pub chain_node_ids_json: String,
+    /// `forward` routes: the Dokodemo-door node the panel keeps on the entry machine.
+    pub relay_node_id: Option<i64>,
+    /// `forward` routes: pass the client address to the landing with PROXY protocol v2.
+    pub relay_proxy_protocol: bool,
     pub host_override: Option<String>,
     pub port_override: Option<u16>,
     pub sni_override: Option<String>,

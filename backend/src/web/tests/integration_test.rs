@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 19);
+    assert_eq!(first.len(), 20);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[18].version, 19);
+    assert_eq!(first[19].version, 20);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 19);
+    assert_eq!(second.len(), 20);
 
     let stale: i64 = conn
         .query_one(
@@ -1569,6 +1569,9 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             mode: "direct".into(),
             node_id: Some(vless_exit.node.id as i64),
             chain_node_ids: vec![],
+            relay_machine_id: None,
+            relay_port: None,
+            relay_proxy_protocol: true,
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -1591,6 +1594,9 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             mode: "chain".into(),
             node_id: None,
             chain_node_ids: vec![entry_node.node.id as i64, trojan_exit.node.id as i64],
+            relay_machine_id: None,
+            relay_port: None,
+            relay_proxy_protocol: true,
             host_override: None,
             port_override: None,
             sni_override: Some("jp.example.com".into()),
@@ -2107,6 +2113,9 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             mode: "direct".into(),
             node_id: Some(snell_node.node.id as i64),
             chain_node_ids: vec![],
+            relay_machine_id: None,
+            relay_port: None,
+            relay_proxy_protocol: true,
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -2181,6 +2190,9 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             mode: "direct".into(),
             node_id: Some(snell_v6.node.id as i64),
             chain_node_ids: vec![],
+            relay_machine_id: None,
+            relay_port: None,
+            relay_proxy_protocol: true,
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -2246,6 +2258,9 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
                 trojan_exit.node.id as i64,
                 vless_exit.node.id as i64,
             ],
+            relay_machine_id: None,
+            relay_port: None,
+            relay_proxy_protocol: true,
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -4061,4 +4076,280 @@ async fn payment_channels_settle_orders_from_signed_callbacks() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = raw_call(&app, "POST", "/api/v1/payments/webhook/nope", "").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
+    use thorn_web::modules::machines::contracts::UpdateMachineReq;
+    use thorn_web::modules::nodes::contracts::UpdateNodeReq;
+    use thorn_web::modules::subscriptions::contracts::UpsertEndpointReq;
+    use thorn_web::modules::subscriptions::features as sub_features;
+    use thorn_web::modules::subscriptions::renderer::resolve_endpoint;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+
+    for (id, host) in [("cn-entry", "203.0.113.10"), ("us-land", "us.example.com")] {
+        machine_features::create_machine(
+            &state,
+            CreateMachineReq {
+                machine_id: id.into(),
+                name: id.to_uppercase(),
+                token: None,
+                remark: String::new(),
+                region: None,
+                public_host: Some(host.into()),
+                traffic_limit_bytes: None,
+                expires_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let node = |machine: &str, tag: &str, protocol: &str, port: u16, config: Value| CreateNodeReq {
+        machine_id: machine.into(),
+        name: tag.into(),
+        tag: Some(tag.into()),
+        protocol: protocol.into(),
+        listen: "0.0.0.0".into(),
+        port,
+        enabled: true,
+        config,
+        users: vec![],
+    };
+    let tls = json!({ "cert_path": "/cert.pem", "key_path": "/key.pem" });
+    let trojan = node_features::create_node(
+        &state,
+        node("us-land", "us-trojan", "trojan", 443, json!({ "tls": tls })),
+    )
+    .await
+    .unwrap()
+    .node;
+    let hy2 = node_features::create_node(
+        &state,
+        node(
+            "us-land",
+            "us-hy2",
+            "hysteria2",
+            8443,
+            json!({ "tls": tls }),
+        ),
+    )
+    .await
+    .unwrap()
+    .node;
+    let vision = node_features::create_node(
+        &state,
+        node(
+            "us-land",
+            "us-vision",
+            "vless",
+            9443,
+            json!({ "reality": {
+                "private_key": "dwdtCnMYpX08FsFyUbJmRd9ML4frwJkqwXf7pR25LCo",
+                "dest": "www.microsoft.com:443",
+                "server_names": ["www.microsoft.com"],
+                "short_ids": ["0123456789abcdef"]
+            } }),
+        ),
+    )
+    .await
+    .unwrap()
+    .node;
+    // Port 443 on the entry is already taken, so the relay cannot reuse the landing's port.
+    node_features::create_node(
+        &state,
+        node("cn-entry", "cn-socks", "socks", 443, json!({})),
+    )
+    .await
+    .unwrap();
+
+    let route = |name: &str, landing: u64, port: Option<u16>| UpsertEndpointReq {
+        name: name.into(),
+        mode: "forward".into(),
+        node_id: Some(landing as i64),
+        chain_node_ids: vec![],
+        relay_machine_id: Some("cn-entry".into()),
+        relay_port: port,
+        relay_proxy_protocol: true,
+        host_override: None,
+        port_override: None,
+        sni_override: None,
+        fingerprint: None,
+        skip_cert_verify: false,
+        rate_multiplier: 1.0,
+        sort_order: 0,
+        enabled: true,
+        client_overrides: json!({}),
+        remark: String::new(),
+    };
+    let spec_of = |specs: &[Value], tag: &str| specs.iter().find(|s| s["tag"] == tag).cloned();
+
+    // 1. Trojan landing: auto port, TCP only, real client IP passed on.
+    let ep = sub_features::create_endpoint(&state, route("美国中转", trojan.id, None))
+        .await
+        .unwrap();
+    let relay = ep.relay.clone().expect("relay listener");
+    assert_eq!(
+        (relay.machine_id.as_str(), relay.port, relay.target.as_str()),
+        ("cn-entry", 20000, "us.example.com:443")
+    );
+    assert!(!relay.udp && relay.proxy_protocol);
+    let relay_tag = format!("relay-{}", ep.id);
+    let (_, _, entry_specs) = machine_features::build_desired_state(&state, "cn-entry").unwrap();
+    let spec = spec_of(&entry_specs, &relay_tag).unwrap();
+    assert_eq!(spec["type"], "dokodemo");
+    assert_eq!(spec["port"], 20000);
+    assert_eq!(spec["send_proxy_protocol"], true);
+    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    assert_eq!(
+        spec_of(&land_specs, "us-trojan").unwrap()["transport"],
+        json!({ "type": "tcp", "detect_proxy_protocol": true, "trusted_proxies": ["203.0.113.10"] })
+    );
+
+    // Clients dial the entry relay, with the landing's own settings.
+    let resolve = |id: i64| {
+        let ep = state.subscriptions.require_endpoint(id).unwrap();
+        let nodes = state
+            .nodes
+            .list(None)
+            .unwrap()
+            .into_iter()
+            .map(|n| (n.id, n))
+            .collect();
+        let machines = state
+            .machines
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|m| (m.machine_id.clone(), m))
+            .collect();
+        resolve_endpoint(&ep, &nodes, &machines)
+    };
+    let hop = &resolve(ep.id).unwrap().hops[0];
+    assert_eq!((hop.server.as_str(), hop.port), ("203.0.113.10", 20000));
+    assert_eq!(hop.node.id, trojan.id as i64);
+
+    // 2. A requested port that is taken is refused; Hysteria2 needs UDP and cannot carry headers.
+    let taken = sub_features::create_endpoint(&state, route("HY2", hy2.id, Some(20000))).await;
+    assert!(format!("{:?}", taken.unwrap_err()).contains("Conflict"));
+    let hy_ep = sub_features::create_endpoint(&state, route("HY2", hy2.id, Some(30000)))
+        .await
+        .unwrap();
+    let hy_relay = hy_ep.relay.unwrap();
+    assert!(hy_relay.udp && !hy_relay.proxy_protocol);
+    assert_eq!(hy_relay.target, "us.example.com:8443");
+
+    // Vision keeps Vision: no PROXY header on that landing.
+    let vision_ep = sub_features::create_endpoint(&state, route("Vision", vision.id, None))
+        .await
+        .unwrap();
+    assert!(!vision_ep.relay.as_ref().unwrap().proxy_protocol);
+    assert_eq!(vision_ep.relay.as_ref().unwrap().port, 9443);
+    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    assert!(
+        spec_of(&land_specs, "us-vision")
+            .unwrap()
+            .get("transport")
+            .is_none()
+    );
+    assert!(
+        spec_of(&land_specs, "us-hy2")
+            .unwrap()
+            .get("transport")
+            .is_none()
+    );
+
+    // 3. The relay belongs to its route: direct edits are refused.
+    let relay_id = relay.node_id as u64;
+    let err = node_features::toggle_node(&state, relay_id, Some(false))
+        .await
+        .unwrap_err();
+    assert!(format!("{err:?}").contains("线路管理"));
+    assert!(node_features::delete_node(&state, relay_id).await.is_err());
+    let listed = node_features::list_nodes(&state, Some("cn-entry"))
+        .await
+        .unwrap();
+    let managed = listed.iter().find(|n| n.id == relay_id).unwrap();
+    assert_eq!(managed.managed_by.as_ref().unwrap().endpoint_id, ep.id);
+
+    // 4. The relay follows the landing's port and address.
+    node_features::update_node(
+        &state,
+        trojan.id,
+        UpdateNodeReq {
+            name: trojan.name.clone(),
+            tag: trojan.tag.clone(),
+            protocol: "trojan".into(),
+            listen: "0.0.0.0".into(),
+            port: 10443,
+            enabled: true,
+            config: json!({ "tls": tls }),
+            users: vec![],
+        },
+    )
+    .await
+    .unwrap();
+    machine_features::update_machine(
+        &state,
+        "us-land",
+        UpdateMachineReq {
+            name: "US-LAND".into(),
+            remark: String::new(),
+            token: None,
+            region: None,
+            public_host: Some("us2.example.com".into()),
+            traffic_limit_bytes: None,
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let (_, _, entry_specs) = machine_features::build_desired_state(&state, "cn-entry").unwrap();
+    assert_eq!(
+        spec_of(&entry_specs, &relay_tag).unwrap()["target"],
+        "us2.example.com:10443"
+    );
+
+    // 5. A disabled route stops forwarding and the landing stops expecting headers.
+    let mut off = route("美国中转", trojan.id, None);
+    off.enabled = false;
+    sub_features::update_endpoint(&state, ep.id, off)
+        .await
+        .unwrap();
+    let (_, _, entry_specs) = machine_features::build_desired_state(&state, "cn-entry").unwrap();
+    assert!(spec_of(&entry_specs, &relay_tag).is_none());
+    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    assert!(
+        spec_of(&land_specs, "us-trojan")
+            .unwrap()
+            .get("transport")
+            .is_none()
+    );
+    assert!(resolve(ep.id).is_err());
+
+    // 6. Turning it into a direct route, or deleting it, removes the relay listener.
+    let mut direct = route("美国直连", trojan.id, None);
+    direct.mode = "direct".into();
+    let back = sub_features::update_endpoint(&state, ep.id, direct)
+        .await
+        .unwrap();
+    assert!(back.relay.is_none());
+    assert!(state.nodes.get(relay_id).unwrap().is_none());
+    sub_features::delete_endpoint(&state, hy_ep.id)
+        .await
+        .unwrap();
+    assert!(state.nodes.get(hy_relay.node_id as u64).unwrap().is_none());
+
+    // 7. Forwarding inside one machine, or onto another relay, is refused.
+    let mut same = route("同机", vision.id, None);
+    same.relay_machine_id = Some("us-land".into());
+    assert!(sub_features::create_endpoint(&state, same).await.is_err());
+    let vision_relay = vision_ep.relay.unwrap().node_id as u64;
+    assert!(
+        sub_features::create_endpoint(&state, route("套娃", vision_relay, None))
+            .await
+            .is_err()
+    );
 }

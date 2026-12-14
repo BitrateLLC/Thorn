@@ -3,6 +3,7 @@ use crate::AppState;
 use crate::modules::subscriptions::contracts::{
     ClientTargetInfo, PortalEndpointSummary, PortalSubscriptionView,
 };
+use crate::modules::subscriptions::forward;
 use crate::modules::subscriptions::projection::{
     endpoint_hop_ids, plan_endpoint_ids, sync_online_node_users,
 };
@@ -66,8 +67,10 @@ pub async fn get_portal_subscription(
         let exit_region = exit_node
             .and_then(|n| machines_by_id.get(&n.machine_id))
             .and_then(|m| m.region.clone());
+        // A forward route is only up while its entry relay is up as well.
+        let relay = ep.relay_node_id.filter(|_| ep.mode == forward::MODE);
         let all_online = !hops.is_empty()
-            && hops.iter().all(|nid| {
+            && hops.iter().chain(relay.iter()).all(|nid| {
                 nodes_by_id
                     .get(nid)
                     .is_some_and(|n| n.enabled && online.contains(&n.machine_id))

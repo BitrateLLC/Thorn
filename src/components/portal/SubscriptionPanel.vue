@@ -324,7 +324,9 @@ async function handleResetToken(rotateCreds: boolean) {
                             {{
                                 ep.mode === 'chain'
                                     ? t('portal.route.chain', { n: ep.hop_count })
-                                    : t('portal.route.direct')
+                                    : ep.mode === 'forward'
+                                      ? t('portal.route.forward')
+                                      : t('portal.route.direct')
                             }}
                             <template v-if="ep.rate_multiplier !== 1">
                                 · {{ t('portal.route.rate', { n: ep.rate_multiplier }) }}

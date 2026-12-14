@@ -47,7 +47,7 @@ pub fn ss2022_key_for_method<'a>(sub: &'a UserSubscriptionEntity, method: &str) 
 }
 
 /// Vision is only offered on REALITY over plain TCP. Rose rejects `xtls-rprx-vision` users
-/// when the TCP transport accepts PROXY protocol, so such nodes get flow-less users.
+/// when the TCP transport accepts or detects PROXY protocol, so such nodes get flow-less users.
 pub fn should_use_vless_vision(node_config: &Value) -> bool {
     let has_reality = node_config.get("reality").is_some_and(Value::is_object);
     if !has_reality {
@@ -59,10 +59,9 @@ pub fn should_use_vless_vision(node_config: &Value) -> bool {
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "tcp".to_string());
-    let proxy_protocol = transport
-        .and_then(|t| t.get("accept_proxy_protocol"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let proxy_protocol = ["accept_proxy_protocol", "detect_proxy_protocol"]
+        .iter()
+        .any(|k| transport.and_then(|t| t.get(*k)).and_then(Value::as_bool) == Some(true));
     tr_type == "tcp" && !proxy_protocol
 }
 

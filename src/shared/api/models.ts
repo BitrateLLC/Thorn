@@ -91,6 +91,8 @@ export interface MachineView {
 
 export interface NodeView {
     id: number
+    /** Set on a forward route's entry listener, which only the route may change. */
+    managed_by?: { endpoint_id: number; endpoint_name: string }
     machine_id: string
     name: string
     tag: string
@@ -413,13 +415,33 @@ export interface EndpointHopView {
     online: boolean
 }
 
+/** The panel-managed Dokodemo-door listener on the entry machine of a forward route. */
+export interface EndpointRelayView {
+    node_id: number
+    machine_id: string
+    machine_name: string
+    machine_region: string | null
+    port: number
+    target: string
+    udp: boolean
+    proxy_protocol: boolean
+    enabled: boolean
+    online: boolean
+    runtime_status: string
+    runtime_error: string | null
+}
+
+export type EndpointMode = 'direct' | 'chain' | 'forward'
+
 export interface SubEndpointView {
     id: number
     name: string
-    mode: 'direct' | 'chain' | string
+    mode: EndpointMode | string
     node_id: number | null
     chain_node_ids: number[]
     hops: EndpointHopView[]
+    relay: EndpointRelayView | null
+    relay_proxy_protocol: boolean
     host_override: string | null
     port_override: number | null
     sni_override: string | null
@@ -436,9 +458,12 @@ export interface SubEndpointView {
 
 export interface UpsertEndpointReq {
     name: string
-    mode: 'direct' | 'chain'
+    mode: EndpointMode
     node_id?: number | null
     chain_node_ids: number[]
+    relay_machine_id?: string | null
+    relay_port?: number | null
+    relay_proxy_protocol?: boolean
     host_override?: string | null
     port_override?: number | null
     sni_override?: string | null

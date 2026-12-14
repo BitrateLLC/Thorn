@@ -1,9 +1,11 @@
 use crate::AppState;
 use crate::modules::machines::contracts::DispatchResult;
+use crate::modules::subscriptions::forward;
 use crate::modules::subscriptions::projection::SubscriptionProjection;
 use crate::shared::errors::AppResult;
 use crate::shared::rose_protocol::{PanelMessage, build_node_spec_json};
 use serde_json::Value;
+use std::collections::HashMap;
 
 pub fn build_desired_state(
     state: &AppState,
@@ -21,6 +23,21 @@ pub fn build_desired_state(
     );
     let rows = state.nodes.list(Some(machine_id))?;
     let projection = SubscriptionProjection::build(state)?;
+    let relay_trust = {
+        let nodes: HashMap<_, _> = state
+            .nodes
+            .list(None)?
+            .into_iter()
+            .map(|n| (n.id, n))
+            .collect();
+        let machines: HashMap<_, _> = state
+            .machines
+            .list()?
+            .into_iter()
+            .map(|m| (m.machine_id.clone(), m))
+            .collect();
+        forward::landing_trust(&state.subscriptions.list_endpoints()?, &nodes, &machines)
+    };
     let mut specs = Vec::new();
     for row in rows {
         if !row.enabled {
@@ -30,6 +47,11 @@ pub fn build_desired_state(
             .unwrap_or_else(|_| Value::Object(Default::default()));
         // Mode-A coexistence: merge static manual node users with active projected subscription users.
         let users = projection.merged_users_for_node(&row, &config);
+        // Users are projected from the stored config first: relay headers never change them.
+        let mut config = config;
+        if let Some(trusted) = relay_trust.get(&row.id) {
+            forward::accept_relay_headers(&mut config, trusted);
+        }
         specs.push(build_node_spec_json(
             row.id as u64,
             &row.tag,

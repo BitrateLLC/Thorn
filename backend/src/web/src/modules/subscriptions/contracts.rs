@@ -14,6 +14,25 @@ pub struct EndpointHopView {
     pub online: bool,
 }
 
+/// The panel-managed listener on the entry machine of a `forward` route.
+#[derive(Debug, Clone, Serialize)]
+pub struct EndpointRelayView {
+    pub node_id: i64,
+    pub machine_id: String,
+    pub machine_name: String,
+    pub machine_region: Option<String>,
+    pub port: u16,
+    /// Where it forwards to (`landing-host:port`).
+    pub target: String,
+    pub udp: bool,
+    /// Whether clients' addresses actually reach the landing (asked for and possible).
+    pub proxy_protocol: bool,
+    pub enabled: bool,
+    pub online: bool,
+    pub runtime_status: String,
+    pub runtime_error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SubEndpointView {
     pub id: i64,
@@ -22,6 +41,8 @@ pub struct SubEndpointView {
     pub node_id: Option<i64>,
     pub chain_node_ids: Vec<i64>,
     pub hops: Vec<EndpointHopView>,
+    pub relay: Option<EndpointRelayView>,
+    pub relay_proxy_protocol: bool,
     pub host_override: Option<String>,
     pub port_override: Option<u16>,
     pub sni_override: Option<String>,
@@ -45,6 +66,15 @@ pub struct UpsertEndpointReq {
     pub node_id: Option<i64>,
     #[serde(default)]
     pub chain_node_ids: Vec<i64>,
+    /// `forward` routes: the entry machine that forwards to the landing node.
+    #[serde(default)]
+    pub relay_machine_id: Option<String>,
+    /// `forward` routes: the entry port; chosen automatically when empty.
+    #[serde(default)]
+    pub relay_port: Option<u16>,
+    /// `forward` routes: pass client addresses to the landing (PROXY protocol v2).
+    #[serde(default = "default_true")]
+    pub relay_proxy_protocol: bool,
     #[serde(default)]
     pub host_override: Option<String>,
     #[serde(default)]

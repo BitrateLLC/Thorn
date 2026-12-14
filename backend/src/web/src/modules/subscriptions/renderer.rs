@@ -383,6 +383,29 @@ pub fn resolve_endpoint(
     if hop_ids.is_empty() {
         return Err("线路没有关联节点".into());
     }
+    // Forward routes: clients dial the entry machine's relay listener, which carries their
+    // traffic to the landing node unchanged.
+    let relay_entry = if ep.mode == super::forward::MODE {
+        let relay = ep
+            .relay_node_id
+            .and_then(|id| nodes_by_id.get(&id))
+            .ok_or("中转入口已不存在（入口机器被删除？），请重新保存线路")?;
+        if !relay.enabled {
+            return Err("中转入口已停用".into());
+        }
+        let machine = machines_by_id
+            .get(&relay.machine_id)
+            .ok_or("中转入口所属机器不存在")?;
+        let host = resolve_machine_host(machine).ok_or_else(|| {
+            format!(
+                "入口机器「{}」没有可用地址：Agent 从未上线，也没有填写客户端连接域名 / 公网 IP",
+                machine.name
+            )
+        })?;
+        Some((host, relay.port))
+    } else {
+        None
+    };
     let mut hops = Vec::with_capacity(hop_ids.len());
     for (idx, nid) in hop_ids.iter().enumerate() {
         let node = nodes_by_id
@@ -420,7 +443,9 @@ pub fn resolve_endpoint(
             .map(str::trim)
             .filter(|s| is_entry && !s.is_empty())
             .map(ToOwned::to_owned);
+        let entry_relay = relay_entry.as_ref().filter(|_| is_entry);
         let server = host_override
+            .or_else(|| entry_relay.map(|(host, _)| host.clone()))
             .or_else(|| resolve_machine_host(machine))
             .ok_or_else(|| {
                 format!(
@@ -429,7 +454,9 @@ pub fn resolve_endpoint(
                 )
             })?;
         let port = if is_entry {
-            ep.port_override.unwrap_or(node.port)
+            ep.port_override
+                .or(entry_relay.map(|(_, port)| *port))
+                .unwrap_or(node.port)
         } else {
             node.port
         };
@@ -533,6 +560,8 @@ pub fn notice_endpoint(text: &str) -> ResolvedEndpoint {
         mode: "direct".into(),
         node_id: None,
         chain_node_ids_json: "[]".into(),
+        relay_node_id: None,
+        relay_proxy_protocol: false,
         host_override: None,
         port_override: None,
         sni_override: None,
