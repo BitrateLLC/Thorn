@@ -4,6 +4,8 @@
 //! 1. Disabled user or disabled permission group -> always Deny.
 //! 2. Explicit Deny in either direct permission grants or policy statements -> always Deny.
 //! 3. Accessing `admin:access` (or `scope == "admin"`) additionally requires `group_is_admin == true`.
+//!    That flag is not set by hand: it is derived from the group's own rules by
+//!    [`grants_admin_entry`] whenever the group is saved.
 //! 4. Explicit Allow in a matching policy statement or direct permission grant -> Allow.
 //! 5. Default Deny when nothing matches.
 
@@ -356,6 +358,48 @@ fn statement_matches_without_row_scope(
     true
 }
 
+/// Whether a group with these grants and policy statements may enter the admin console,
+/// i.e. whether it is an admin group. Only IP restrictions are set aside here, since they
+/// depend on where a login comes from and are still checked at login time.
+pub fn grants_admin_entry(grants: &[PermissionGrant], statements: &[PolicyStatement]) -> bool {
+    const ACTION: &str = "admin:access";
+    let ctx = EvalContext {
+        action: ACTION,
+        resource: "admin",
+        scope: Some("admin"),
+        ..Default::default()
+    };
+    let ip_bound = |s: &PolicyStatement| {
+        s.conditions
+            .as_ref()
+            .is_some_and(|c| !c.ip_prefixes.is_empty())
+    };
+    let matches = |s: &PolicyStatement| {
+        let mut s = s.clone();
+        if let Some(c) = s.conditions.as_mut() {
+            c.ip_prefixes.clear();
+        }
+        statement_matches_without_row_scope(&s, &ctx, true)
+    };
+
+    // A deny that holds everywhere wins; one limited to some IPs does not.
+    if grants
+        .iter()
+        .any(|g| g.effect == Effect::Deny && pattern_matches(&g.code, ACTION))
+        || statements
+            .iter()
+            .any(|s| s.effect == Effect::Deny && !ip_bound(s) && matches(s))
+    {
+        return false;
+    }
+    grants
+        .iter()
+        .any(|g| g.effect == Effect::Allow && pattern_matches(&g.code, ACTION))
+        || statements
+            .iter()
+            .any(|s| s.effect == Effect::Allow && matches(s))
+}
+
 /// Computes which registered permission codes are effectively allowed for the subject.
 /// Portal permissions are evaluated under `scope = "portal"`; all management permissions
 /// are evaluated under `scope = "admin"`, preserving `client_ip` context and recognizing
@@ -654,5 +698,66 @@ mod tests {
             vec!["machines:read".to_string()]
         );
         assert!(effective_permissions(&sub, &reg, Some("203.0.113.5")).is_empty());
+    }
+
+    #[test]
+    fn admin_group_follows_the_admin_entry_permission() {
+        let grant = |code: &str, effect| PermissionGrant {
+            code: code.to_string(),
+            effect,
+        };
+        let stmt = |effect, action: &str, cond: Option<PolicyCondition>| PolicyStatement {
+            effect,
+            actions: vec![action.to_string()],
+            resources: vec!["*".to_string()],
+            conditions: cond,
+            description: None,
+        };
+        let ips = || {
+            Some(PolicyCondition {
+                ip_prefixes: vec!["10.0.0.0/8".to_string()],
+                ..Default::default()
+            })
+        };
+
+        // Nothing granted, or only portal access: not an admin group.
+        assert!(!grants_admin_entry(&[], &[]));
+        assert!(!grants_admin_entry(
+            &[grant("portal:access", Effect::Allow)],
+            &[]
+        ));
+        // The admin entry permission, directly or through a wildcard rule.
+        assert!(grants_admin_entry(
+            &[grant("admin:access", Effect::Allow)],
+            &[]
+        ));
+        assert!(grants_admin_entry(&[], &[stmt(Effect::Allow, "*", None)]));
+        // An IP-limited allow still makes it an admin group (checked again at login).
+        assert!(grants_admin_entry(
+            &[],
+            &[stmt(Effect::Allow, "admin:access", ips())]
+        ));
+        // A rule limited to the portal does not.
+        let portal_only = Some(PolicyCondition {
+            scopes: vec!["portal".to_string()],
+            ..Default::default()
+        });
+        assert!(!grants_admin_entry(
+            &[],
+            &[stmt(Effect::Allow, "*", portal_only)]
+        ));
+        // A deny everywhere wins over an allow; a deny for some IPs does not.
+        assert!(!grants_admin_entry(
+            &[grant("admin:access", Effect::Allow)],
+            &[stmt(Effect::Deny, "admin:*", None)]
+        ));
+        assert!(!grants_admin_entry(
+            &[grant("admin:access", Effect::Deny)],
+            &[stmt(Effect::Allow, "*", None)]
+        ));
+        assert!(grants_admin_entry(
+            &[grant("admin:access", Effect::Allow)],
+            &[stmt(Effect::Deny, "admin:access", ips())]
+        ));
     }
 }

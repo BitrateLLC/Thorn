@@ -86,6 +86,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0013_notifications",
         sql: include_str!("../../../migrations/0013_notifications.sql"),
     },
+    Migration {
+        version: 14,
+        name: "0014_admin_entry_permission",
+        sql: include_str!("../../../migrations/0014_admin_entry_permission.sql"),
+    },
+    Migration {
+        version: 15,
+        name: "0015_email_codes",
+        sql: include_str!("../../../migrations/0015_email_codes.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {

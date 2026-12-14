@@ -266,6 +266,7 @@ export interface PermissionGroupView {
     slug: string
     name: string
     description: string
+    /** 由「进入管理后台」权限决定，不能单独设置 */
     is_admin: boolean
     is_system: boolean
     enabled: boolean
@@ -280,7 +281,6 @@ export interface CreateGroupReq {
     slug: string
     name: string
     description: string
-    is_admin: boolean
     enabled: boolean
     grants: PermissionGrant[]
     policies: PolicyStatement[]
@@ -289,7 +289,6 @@ export interface CreateGroupReq {
 export interface UpdateGroupReq {
     name: string
     description: string
-    is_admin: boolean
     enabled: boolean
     grants: PermissionGrant[]
     policies: PolicyStatement[]
@@ -338,6 +337,16 @@ export interface AuthConfigView {
     /** 服务端设置了 THORN_SETUP_TOKEN，初始化时需要提供。 */
     setup_token_required: boolean
     setup_min_password_len: number
+    /** 站点已开启邮件：可以用邮箱找回密码，修改邮箱需验证 */
+    email_enabled: boolean
+    /** 注册需用验证码确认邮箱 */
+    register_email_required: boolean
+}
+
+export interface EmailCodeSentView {
+    message: string
+    /** 多少秒后才能再次获取 */
+    cooldown: number
 }
 
 export interface SetupReq {
@@ -604,6 +613,8 @@ export interface MailSettings {
     password: string
     from_address: string
     from_name: string
+    /** 注册时必须用验证码确认邮箱 */
+    verify_register: boolean
 }
 
 export interface TelegramSettings {

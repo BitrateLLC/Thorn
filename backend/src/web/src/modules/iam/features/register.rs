@@ -2,6 +2,9 @@ use super::common::{
     DEFAULT_MEMBER_GROUP_SLUG, SESSION_TTL_SECS, build_auth_user_view, load_subject,
     validate_password, validate_username,
 };
+use super::email_code::{
+    CodePurpose, consume_email_code, normalize_email, register_email_required,
+};
 use crate::AppState;
 use crate::modules::iam::contracts::{AuthSessionView, RegisterReq};
 use crate::shared::errors::{AppError, AppResult};
@@ -29,10 +32,23 @@ pub fn register(
     } else {
         req.display_name.trim().to_string()
     };
-    let email = req.email.trim().to_string();
+    let verify_email = register_email_required(state);
+    let email = if verify_email {
+        let email = normalize_email(&req.email)?;
+        if state.iam.email_in_use(&email, None)? {
+            return Err(AppError::conflict("该邮箱已被其他账户使用"));
+        }
+        email
+    } else {
+        req.email.trim().to_string()
+    };
 
     if state.iam.get_user_by_username(&username)?.is_some() {
         return Err(AppError::conflict(format!("用户名 '{username}' 已被占用")));
+    }
+    // Last check before creating the account, so other mistakes do not burn the code.
+    if verify_email {
+        consume_email_code(state, CodePurpose::Register, &email, None, &req.email_code)?;
     }
 
     // New users join the members group. Admins may delete it, so fall back to the

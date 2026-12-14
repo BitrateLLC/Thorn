@@ -43,7 +43,6 @@ const emit = defineEmits<{
 const slug = ref('')
 const name = ref('')
 const description = ref('')
-const isAdmin = ref(false)
 const enabled = ref(true)
 const grantState = ref<Record<string, '' | PolicyEffect>>({})
 const statements = ref<EditableStatement[]>([])
@@ -69,7 +68,6 @@ watch(
             slug.value = item.slug
             name.value = item.name
             description.value = item.description
-            isAdmin.value = item.is_admin
             enabled.value = item.enabled
             for (const g of item.grants) {
                 map[g.code] = g.effect
@@ -88,7 +86,6 @@ watch(
             slug.value = ''
             name.value = ''
             description.value = ''
-            isAdmin.value = false
             enabled.value = true
             map['portal:access'] = 'allow'
             map['profile:update'] = 'allow'
@@ -168,7 +165,6 @@ function submit() {
         emit('update', props.editing.id, {
             name: name.value.trim(),
             description: description.value.trim(),
-            is_admin: isAdmin.value,
             enabled: enabled.value,
             grants,
             policies,
@@ -180,7 +176,6 @@ function submit() {
         slug: slug.value.trim().toLowerCase(),
         name: name.value.trim(),
         description: description.value.trim(),
-        is_admin: isAdmin.value,
         enabled: enabled.value,
         grants,
         policies,
@@ -192,7 +187,6 @@ function submit() {
     <ModalShell
         :open="open"
         :title="editing ? `配置权限组 · ${editing.name}` : '创建 PBAC 权限组'"
-        subtitle="显式拒绝 (Deny) 优先于允许 (Allow)，未命中任何策略时默认拒绝"
         width="max-w-3xl"
         @close="emit('close')">
         <form id="group-editor-form" class="flex flex-col gap-5" @submit.prevent="submit">
@@ -231,15 +225,8 @@ function submit() {
                     placeholder="描述该权限组适用的人员与职责边界" />
             </div>
 
+            <!-- 是否为管理员组不再单独勾选：由下面「管理后台 · 进入」权限决定 -->
             <div class="flex flex-wrap gap-5">
-                <label class="flex cursor-pointer items-center gap-2">
-                    <input
-                        v-model="isAdmin"
-                        type="checkbox"
-                        class="checkbox checkbox-xs checkbox-primary"
-                        :disabled="editing?.slug === 'administrators'" />
-                    <span class="text-[12.5px] font-medium">管理员权限组（允许通过后台登录校验）</span>
-                </label>
                 <label class="flex cursor-pointer items-center gap-2">
                     <input
                         v-model="enabled"
@@ -255,9 +242,6 @@ function submit() {
                 <div class="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span class="micro">权限</span>
                     <span class="h-px flex-1 bg-base-300/60" />
-                    <span class="text-[11.5px] text-base-content/50">
-                        点格子切换 未授予 → 允许 → 拒绝；点资源名整行允许或清空
-                    </span>
                 </div>
                 <div class="rounded-lg border border-base-300/70 px-3 pb-2">
                     <PermissionMatrix :permissions="permissions" :grants="grantState" editable @set="setGrants" />

@@ -17,12 +17,12 @@ pub fn update_group(
 
     let grants = validate_grants(state, req.grants)?;
     validate_policies(&req.policies)?;
+    // A group is an admin group exactly when it may enter the admin console.
+    let is_admin = pbac::grants_admin_entry(&grants, &req.policies);
 
     if existing.slug == SYSTEM_ADMIN_GROUP_SLUG {
-        if !req.is_admin || !req.enabled {
-            return Err(AppError::bad_request(
-                "系统内置超级管理员组必须保持启用且具备管理员属性",
-            ));
+        if !req.enabled {
+            return Err(AppError::bad_request("系统内置超级管理员组必须保持启用"));
         }
         let simulated = SubjectContext {
             user_id: 0,
@@ -59,7 +59,7 @@ pub fn update_group(
     }
 
     let was_active_admin_group = existing.enabled && existing.is_admin;
-    let will_be_active_admin_group = req.enabled && req.is_admin;
+    let will_be_active_admin_group = req.enabled && is_admin;
     if was_active_admin_group
         && !will_be_active_admin_group
         && state
@@ -77,7 +77,7 @@ pub fn update_group(
         group_id,
         &name,
         req.description.trim(),
-        req.is_admin,
+        is_admin,
         req.enabled,
         &policies_json,
         &grants,
@@ -85,7 +85,7 @@ pub fn update_group(
 
     if !req.enabled {
         let _ = state.iam.delete_sessions_for_group(group_id);
-    } else if !req.is_admin {
+    } else if !is_admin {
         let _ = state.iam.delete_admin_sessions_for_group(group_id);
     }
 

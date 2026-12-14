@@ -30,6 +30,21 @@ const EXACT: Record<string, string> = {
     '当前已有生效中的订阅，无法重复自助领取免费套餐（防止覆盖付费套餐或重复刷取）':
         'You already have an active subscription, so you cannot claim a free plan',
     每个账号仅限自助领取一次该免费套餐: 'Each account can claim this free plan only once',
+    请填写邮箱验证码: 'Enter the email code',
+    请填写邮箱: 'Enter your email',
+    邮箱格式不正确: 'This email address is not valid',
+    该邮箱已被其他账户使用: 'This email is already used by another account',
+    '验证码不正确或已过期，请重新获取': 'The code is wrong or expired. Request a new one',
+    '验证码错误次数过多，请重新获取': 'Too many wrong codes. Request a new one',
+    '该邮箱请求验证码过于频繁，请一小时后再试': 'Too many codes for this email. Try again in an hour',
+    '请求验证码过于频繁，请稍后再试': 'Too many code requests. Try again later',
+    '验证码邮件发送失败，请稍后再试或联系管理员':
+        'Could not send the code email. Try again later or contact the administrator',
+    '站点未开启邮件发送，请联系管理员': 'Email is not set up on this site. Please contact the administrator',
+    '如果该账户存在且绑定了邮箱，验证码已发送': 'If the account exists and has an email, a code is on its way',
+    '该邮箱绑定了多个账户，请改用用户名找回': 'Several accounts use this email. Use your username instead',
+    请填写用户名或邮箱: 'Enter your username or email',
+    这已经是当前绑定的邮箱: 'This is already your email',
 
     '人工审核 / 预留支付渠道': 'Manual confirmation',
     '通用 URI (Base64)': 'Generic URI (Base64)',
@@ -47,6 +62,9 @@ const PATTERNS: [RegExp, string][] = [
         'You have reached the limit of $1 unpaid orders. Pay or cancel one first',
     ],
     [/^未注册的支付渠道: (.+)$/, 'Unknown payment method: $1'],
+    [/^验证码已发送，请 (\d+) 秒后再试$/, 'A code was just sent. Try again in $1s'],
+    [/^验证码已发送到 (.+)$/, 'Code sent to $1'],
+    [/^验证码不正确，还可以再试 (\d+) 次$/, 'Wrong code. $1 tries left'],
     [/^免费套餐「(.+)」已自动开通$/, 'The free plan $1 is active'],
     [
         /^订单 (\S+) 已创建（(.+)），请联系管理员确认收款或在支付网关接入后自动结算。$/,

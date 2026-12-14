@@ -2,6 +2,7 @@ use super::common::{group_to_view, validate_grants, validate_policies, validate_
 use crate::AppState;
 use crate::modules::iam::contracts::{CreateGroupReq, PermissionGroupView};
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::pbac;
 
 pub fn create_group(state: &AppState, req: CreateGroupReq) -> AppResult<PermissionGroupView> {
     let slug = validate_slug(&req.slug)?;
@@ -18,12 +19,14 @@ pub fn create_group(state: &AppState, req: CreateGroupReq) -> AppResult<Permissi
     let grants = validate_grants(state, req.grants)?;
     validate_policies(&req.policies)?;
     let policies_json = serde_json::to_string(&req.policies).unwrap_or_else(|_| "[]".to_string());
+    // A group is an admin group exactly when it may enter the admin console.
+    let is_admin = pbac::grants_admin_entry(&grants, &req.policies);
 
     let created = state.iam.create_group(
         &slug,
         &name,
         req.description.trim(),
-        req.is_admin,
+        is_admin,
         req.enabled,
         &policies_json,
         &grants,

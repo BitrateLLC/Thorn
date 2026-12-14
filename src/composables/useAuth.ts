@@ -84,7 +84,13 @@ export function useAuth() {
         return res
     }
 
-    async function register(payload: { username: string; display_name: string; email: string; password: string }) {
+    async function register(payload: {
+        username: string
+        display_name: string
+        email: string
+        password: string
+        email_code?: string
+    }) {
         const res = await authApi.register(payload)
         resetPanelTrafficCache()
         token.value = res.token
@@ -120,6 +126,7 @@ export function useAuth() {
         email: string
         current_password?: string
         new_password?: string
+        email_code?: string
     }) {
         const updated = await authApi.updateProfile(payload)
         user.value = updated

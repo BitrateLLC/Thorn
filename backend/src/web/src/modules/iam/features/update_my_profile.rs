@@ -1,4 +1,5 @@
 use super::common::{build_auth_user_view, validate_password};
+use super::email_code::{CodePurpose, consume_email_code, mail_enabled, normalize_email};
 use crate::AppState;
 use crate::modules::iam::contracts::{AuthUserView, UpdateProfileReq};
 use crate::modules::iam::extractor::AuthPrincipal;
@@ -36,10 +37,27 @@ pub fn update_my_profile(
         None => None,
     };
 
+    // While site mail is on, a new address must be confirmed with a code sent to it.
+    let mut email = req.email.trim().to_string();
+    let current = principal.user.email.trim();
+    if !email.is_empty() && !email.eq_ignore_ascii_case(current) && mail_enabled(state) {
+        email = normalize_email(&email)?;
+        if state.iam.email_in_use(&email, Some(principal.user.id))? {
+            return Err(AppError::conflict("该邮箱已被其他账户使用"));
+        }
+        consume_email_code(
+            state,
+            CodePurpose::Bind,
+            &email,
+            Some(principal.user.id),
+            req.email_code.as_deref().unwrap_or(""),
+        )?;
+    }
+
     let updated = state.iam.update_profile(
         principal.user.id,
         &display_name,
-        req.email.trim(),
+        &email,
         new_hash.as_deref(),
     )?;
 

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
 import { errorText, serverText } from '../../i18n/server'
 import { formatTimeAgo } from '../../shared/utils/format'
+import EmailCodeInput from '../auth/EmailCodeInput.vue'
 import PasswordInput from '../auth/PasswordInput.vue'
+import { authApi } from '../../shared/api/modules/auth'
 import ModalShell from '../layout/ModalShell.vue'
 import FormField from '../ui/FormField.vue'
 
@@ -24,6 +26,34 @@ const email = ref('')
 const currentPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
+const emailCode = ref('')
+
+/** 站点开启了邮件时，换绑邮箱要用发到新邮箱的验证码确认 */
+const emailEnabled = ref(false)
+onMounted(async () => {
+    try {
+        emailEnabled.value = (await authApi.getConfig()).email_enabled
+    } catch {
+        emailEnabled.value = false
+    }
+})
+const emailChanged = computed(() => {
+    const next = email.value.trim()
+    return next !== '' && next.toLowerCase() !== (user.value?.email ?? '').trim().toLowerCase()
+})
+const needsCode = computed(() => emailEnabled.value && emailChanged.value)
+const emailError = computed(() =>
+    email.value.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim()) ? t('auth.err.email') : '',
+)
+const codeError = computed(() => (needsCode.value && !/^\d{6}$/.test(emailCode.value) ? t('auth.err.code') : ''))
+
+function sendBindCode() {
+    if (emailError.value) {
+        pushToast('error', emailError.value)
+        return null
+    }
+    return authApi.sendBindCode(email.value.trim())
+}
 
 const rows = computed(() => [
     { label: t('auth.displayName'), value: user.value?.display_name },
@@ -51,6 +81,7 @@ function open(which: 'profile' | 'password') {
     currentPassword.value = ''
     newPassword.value = ''
     confirmPassword.value = ''
+    emailCode.value = ''
     attempted.value = false
     dialog.value = which
 }
@@ -74,8 +105,15 @@ async function save(payload: Parameters<typeof updateProfile>[0], done: string) 
 
 function saveProfile() {
     attempted.value = true
-    if (nameError.value) return
-    void save({ display_name: displayName.value.trim(), email: email.value.trim() }, t('portal.account.profileSaved'))
+    if (nameError.value || emailError.value || codeError.value) return
+    void save(
+        {
+            display_name: displayName.value.trim(),
+            email: email.value.trim(),
+            email_code: needsCode.value ? emailCode.value : undefined,
+        },
+        t('portal.account.profileSaved'),
+    )
 }
 
 function savePassword() {
@@ -136,14 +174,27 @@ function savePassword() {
                         autocomplete="nickname"
                         class="input auth-input w-full" />
                 </FormField>
-                <FormField size="md" :label="t('auth.email')" for="prof-email">
+                <FormField size="md" :label="t('auth.email')" for="prof-email" :error="shown(emailError)">
                     <input
                         id="prof-email"
                         v-model="email"
                         type="email"
                         autocomplete="email"
                         class="input auth-input w-full"
+                        :class="shown(emailError) && 'border-error/70'"
                         placeholder="you@example.com" />
+                </FormField>
+                <FormField
+                    v-if="needsCode"
+                    size="md"
+                    :label="t('auth.code.label')"
+                    for="prof-code"
+                    :error="shown(codeError)">
+                    <EmailCodeInput
+                        id="prof-code"
+                        v-model="emailCode"
+                        :send="sendBindCode"
+                        :invalid="Boolean(shown(codeError))" />
                 </FormField>
             </form>
             <template #footer>

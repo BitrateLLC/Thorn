@@ -106,6 +106,16 @@ impl IamRepository {
 
     // ---- Permission Groups ----
 
+    pub fn set_group_admin(&self, id: i64, is_admin: bool) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE permission_groups SET is_admin = ?1 WHERE id = ?2",
+                &[SqlValue::from(is_admin), SqlValue::from(id)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
     pub fn list_groups(&self) -> AppResult<Vec<PermissionGroupEntity>> {
         let rows = self
             .conn
@@ -522,6 +532,190 @@ impl IamRepository {
         self.require_user(id)
     }
 
+    /// Enabled and disabled accounts whose email matches, ignoring case.
+    pub fn get_users_by_email(&self, email: &str) -> AppResult<Vec<UserEntity>> {
+        let rows = self
+            .conn
+            .query(
+                "SELECT id, username, display_name, email, password_hash, group_id, enabled,
+                        remark, last_login_at, last_login_ip, created_at, updated_at
+                 FROM users
+                 WHERE email != '' AND lower(email) = lower(?1)
+                 ORDER BY id ASC",
+                &[SqlValue::from(email.trim())],
+            )
+            .map_err(AppError::internal)?;
+        rows.into_iter().map(row_to_user).collect()
+    }
+
+    /// Whether another account already uses this email.
+    pub fn email_in_use(&self, email: &str, except_user: Option<i64>) -> AppResult<bool> {
+        Ok(self
+            .get_users_by_email(email)?
+            .iter()
+            .any(|u| Some(u.id) != except_user))
+    }
+
+    pub fn set_password(&self, id: i64, password_hash: &str) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3",
+                &[
+                    SqlValue::from(password_hash),
+                    SqlValue::from(Utc::now().timestamp()),
+                    SqlValue::from(id),
+                ],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
+    // ---- Email verification codes ----
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn insert_email_code(
+        &self,
+        purpose: &str,
+        email: &str,
+        user_id: Option<i64>,
+        code_hash: &str,
+        client_ip: &str,
+        created_at: i64,
+        expires_at: i64,
+    ) -> AppResult<i64> {
+        let (_, id) = self
+            .conn
+            .execute(
+                "INSERT INTO email_codes (purpose, email, user_id, code_hash, client_ip, created_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                &[
+                    SqlValue::from(purpose),
+                    SqlValue::from(email),
+                    SqlValue::from(user_id),
+                    SqlValue::from(code_hash),
+                    SqlValue::from(client_ip),
+                    SqlValue::from(created_at),
+                    SqlValue::from(expires_at),
+                ],
+            )
+            .map_err(AppError::internal)?;
+        Ok(id)
+    }
+
+    pub fn delete_email_code(&self, id: i64) -> AppResult<()> {
+        self.conn
+            .execute(
+                "DELETE FROM email_codes WHERE id = ?1",
+                &[SqlValue::from(id)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
+    /// When the last code for this purpose and address was sent.
+    pub fn last_email_code_at(&self, purpose: &str, email: &str) -> AppResult<Option<i64>> {
+        let row = self
+            .conn
+            .query_one(
+                "SELECT MAX(created_at) FROM email_codes WHERE purpose = ?1 AND email = ?2",
+                &[SqlValue::from(purpose), SqlValue::from(email)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(match row {
+            Some(r) => r.get_opt_i64(0).map_err(AppError::internal)?,
+            None => None,
+        })
+    }
+
+    pub fn count_email_codes_to(&self, email: &str, since: i64) -> AppResult<i64> {
+        self.count_codes("email = ?1", email, since)
+    }
+
+    pub fn count_email_codes_from(&self, client_ip: &str, since: i64) -> AppResult<i64> {
+        self.count_codes("client_ip = ?1", client_ip, since)
+    }
+
+    fn count_codes(&self, filter: &str, value: &str, since: i64) -> AppResult<i64> {
+        let row = self
+            .conn
+            .query_one(
+                &format!("SELECT COUNT(*) FROM email_codes WHERE {filter} AND created_at >= ?2"),
+                &[SqlValue::from(value), SqlValue::from(since)],
+            )
+            .map_err(AppError::internal)?;
+        match row {
+            Some(r) => r.get_i64(0).map_err(AppError::internal),
+            None => Ok(0),
+        }
+    }
+
+    /// The newest code sent for this purpose, address and account.
+    pub fn latest_email_code(
+        &self,
+        purpose: &str,
+        email: &str,
+        user_id: Option<i64>,
+    ) -> AppResult<Option<EmailCodeRow>> {
+        let row = self
+            .conn
+            .query_one(
+                "SELECT id, code_hash, attempts, expires_at, consumed_at
+                 FROM email_codes
+                 WHERE purpose = ?1 AND email = ?2 AND IFNULL(user_id, 0) = ?3 AND code_hash != ''
+                 ORDER BY created_at DESC, id DESC
+                 LIMIT 1",
+                &[
+                    SqlValue::from(purpose),
+                    SqlValue::from(email),
+                    SqlValue::from(user_id.unwrap_or(0)),
+                ],
+            )
+            .map_err(AppError::internal)?;
+        row.map(|r| -> AppResult<EmailCodeRow> {
+            Ok(EmailCodeRow {
+                id: r.get_i64(0).map_err(AppError::internal)?,
+                code_hash: r.get_string(1).map_err(AppError::internal)?,
+                attempts: r.get_i64(2).map_err(AppError::internal)?,
+                expires_at: r.get_i64(3).map_err(AppError::internal)?,
+                consumed: r.get_opt_i64(4).map_err(AppError::internal)?.is_some(),
+            })
+        })
+        .transpose()
+    }
+
+    pub fn record_email_code_attempt(&self, id: i64) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE email_codes SET attempts = attempts + 1 WHERE id = ?1",
+                &[SqlValue::from(id)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
+    /// Marks a code used. Returns false when another request used it first.
+    pub fn consume_email_code(&self, id: i64, now: i64) -> AppResult<bool> {
+        let (changes, _) = self
+            .conn
+            .execute(
+                "UPDATE email_codes SET consumed_at = ?1 WHERE id = ?2 AND consumed_at IS NULL",
+                &[SqlValue::from(now), SqlValue::from(id)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(changes > 0)
+    }
+
+    /// Drops codes that expired more than a day ago.
+    pub fn purge_email_codes(&self, before: i64) -> AppResult<()> {
+        self.conn
+            .execute(
+                "DELETE FROM email_codes WHERE expires_at < ?1",
+                &[SqlValue::from(before)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
     pub fn record_login(&self, id: i64, ip: Option<&str>) -> AppResult<()> {
         let now = Utc::now().timestamp();
         self.conn
@@ -714,6 +908,15 @@ fn row_to_grant(r: SqlRow) -> AppResult<GroupPermissionGrantEntity> {
         permission_code: r.get_string(1).map_err(AppError::internal)?,
         effect: r.get_string(2).map_err(AppError::internal)?,
     })
+}
+
+/// A stored verification code, as read back for checking.
+pub struct EmailCodeRow {
+    pub id: i64,
+    pub code_hash: String,
+    pub attempts: i64,
+    pub expires_at: i64,
+    pub consumed: bool,
 }
 
 fn row_to_user(r: SqlRow) -> AppResult<UserEntity> {

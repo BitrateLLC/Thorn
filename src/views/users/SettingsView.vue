@@ -85,6 +85,7 @@ const notify = ref<NotificationSettingsReq>({
         password: '',
         from_address: '',
         from_name: '',
+        verify_register: false,
     },
     telegram: { enabled: false, bot_token: '', chat_id: '', api_base: '' },
     events: {
@@ -475,7 +476,16 @@ const sessionOptions = [
                         </div>
                         <div class="panel divide-y divide-base-300/60">
                             <div class="px-5 py-3.5">
-                                <h3 class="text-[14px] font-semibold">邮件通知</h3>
+                                <h3 class="text-[14px] font-semibold">邮件用途</h3>
+                            </div>
+                            <div class="flex items-center justify-between gap-4 px-5 py-4">
+                                <div class="min-w-0">
+                                    <div class="text-[13.5px] font-medium">注册时验证邮箱</div>
+                                    <p class="sub mt-1 !text-[12.5px]">
+                                        新用户注册必须填写邮箱，并输入发到邮箱的验证码。开启邮件后，用户还可以用邮箱找回密码，换绑邮箱也需要验证。
+                                    </p>
+                                </div>
+                                <Switch v-model="notify.mail.verify_register" label="注册时验证邮箱" />
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
                                 <div class="min-w-0">

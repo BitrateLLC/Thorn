@@ -1,9 +1,9 @@
 use crate::AppState;
 use crate::modules::iam::contracts::{
-    AuthConfigView, AuthSessionView, AuthUserView, CreateGroupReq, CreatePermissionReq,
-    CreateUserReq, EvaluatePbacReq, LoginReq, PermissionGroupView, PermissionView,
-    PortalSummaryView, RegisterReq, SetupReq, UpdateGroupReq, UpdateProfileReq, UpdateUserReq,
-    UserView,
+    AuthConfigView, AuthSessionView, AuthUserView, BindEmailCodeReq, CreateGroupReq,
+    CreatePermissionReq, CreateUserReq, EmailCodeSentView, EvaluatePbacReq, LoginReq,
+    PermissionGroupView, PermissionView, PortalSummaryView, RegisterReq, ResetPasswordReq,
+    SendEmailCodeReq, SetupReq, UpdateGroupReq, UpdateProfileReq, UpdateUserReq, UserView,
 };
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
 use crate::modules::iam::features;
@@ -26,6 +26,9 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/profile", put(update_profile))
+        .route("/api/v1/auth/email-code", post(send_email_code))
+        .route("/api/v1/auth/profile/email-code", post(send_bind_code))
+        .route("/api/v1/auth/reset-password", post(reset_password))
         // Frontend portal
         .route("/api/v1/portal/summary", get(portal_summary))
         // Admin IAM: Users
@@ -132,6 +135,40 @@ async fn update_profile(
             .await
             .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
     Ok(Json(updated))
+}
+
+async fn send_email_code(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    headers: HeaderMap,
+    Json(req): Json<SendEmailCodeReq>,
+) -> AppResult<Json<EmailCodeSentView>> {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let ip = extract_client_ip(&headers, peer, state.trust_proxy);
+    Ok(Json(
+        features::send_email_code(&state, req, ip.as_deref()).await?,
+    ))
+}
+
+async fn send_bind_code(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<BindEmailCodeReq>,
+) -> AppResult<Json<EmailCodeSentView>> {
+    let ip = principal.client_ip.clone();
+    Ok(Json(
+        features::send_bind_code(&state, &principal, &req.email, ip.as_deref()).await?,
+    ))
+}
+
+async fn reset_password(
+    State(state): State<AppState>,
+    Json(req): Json<ResetPasswordReq>,
+) -> AppResult<Json<Value>> {
+    tokio::task::spawn_blocking(move || features::reset_password(&state, req))
+        .await
+        .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn portal_summary(

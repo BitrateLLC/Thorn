@@ -24,6 +24,8 @@ pub struct MailSettings {
     pub password: String,
     pub from_address: String,
     pub from_name: String,
+    /// New accounts must confirm their email with a code before registering.
+    pub verify_register: bool,
 }
 
 impl Default for MailSettings {
@@ -37,6 +39,7 @@ impl Default for MailSettings {
             password: String::new(),
             from_address: String::new(),
             from_name: String::new(),
+            verify_register: false,
         }
     }
 }
@@ -100,6 +103,7 @@ pub struct MailSettingsView {
     pub password_set: bool,
     pub from_address: String,
     pub from_name: String,
+    pub verify_register: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -130,6 +134,7 @@ impl From<&NotificationSettings> for NotificationSettingsView {
                 password_set: !s.mail.password.is_empty(),
                 from_address: s.mail.from_address.clone(),
                 from_name: s.mail.from_name.clone(),
+                verify_register: s.mail.verify_register,
             },
             telegram: TelegramSettingsView {
                 enabled: s.telegram.enabled,

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import AuthShell from '../../components/auth/AuthShell.vue'
+import EmailCodeInput from '../../components/auth/EmailCodeInput.vue'
 import PasswordInput from '../../components/auth/PasswordInput.vue'
 import FormField from '../../components/ui/FormField.vue'
 import Segmented from '../../components/ui/Segmented.vue'
@@ -19,30 +20,46 @@ const { pushToast } = useToast()
 const { t } = useI18n()
 
 const allowRegister = ref(false)
-const mode = ref<'login' | 'register'>('login')
+/** 站点开启了邮件：可以找回密码 */
+const emailEnabled = ref(false)
+/** 注册需用验证码确认邮箱 */
+const emailRequired = ref(false)
+const mode = ref<'login' | 'register' | 'reset'>('login')
 const username = ref('')
 const displayName = ref('')
 const email = ref('')
 const password = ref('')
 const confirm = ref('')
+const emailCode = ref('')
+/** 找回密码：用户名或邮箱 */
+const account = ref('')
 const submitting = ref(false)
 const attempted = ref(false)
 
 const isRegister = computed(() => allowRegister.value && mode.value === 'register')
+const isReset = computed(() => emailEnabled.value && mode.value === 'reset')
+/** 注册和找回密码都要设新密码，校验规则相同 */
+const settingPassword = computed(() => isRegister.value || isReset.value)
 
 onMounted(async () => {
     try {
         const cfg = await authApi.getConfig()
         allowRegister.value = cfg.allow_register
+        emailEnabled.value = cfg.email_enabled
+        emailRequired.value = cfg.register_email_required
         if (allowRegister.value && route.query.mode === 'register') mode.value = 'register'
     } catch {
         allowRegister.value = false
     }
 })
 
-function switchMode(next: 'login' | 'register') {
+function switchMode(next: 'login' | 'register' | 'reset') {
+    if (next === 'reset' && !account.value) account.value = username.value.trim()
     mode.value = next
     attempted.value = false
+    emailCode.value = ''
+    password.value = ''
+    confirm.value = ''
 }
 
 // 注册时的前端校验与后端规则一致；登录时只要求非空
@@ -53,28 +70,69 @@ const usernameError = computed(() => {
     if (!/^[a-z0-9_.-]+$/.test(u)) return t('auth.err.usernameChars')
     return ''
 })
-const emailError = computed(() =>
-    isRegister.value && email.value.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim())
-        ? t('auth.err.email')
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const emailError = computed(() => {
+    if (!isRegister.value) return ''
+    const e = email.value.trim()
+    if (!e) return emailRequired.value ? t('auth.err.emailRequired') : ''
+    return EMAIL_RE.test(e) ? '' : t('auth.err.email')
+})
+const codeError = computed(() =>
+    (isReset.value || (isRegister.value && emailRequired.value)) && !/^\d{6}$/.test(emailCode.value)
+        ? t('auth.err.code')
         : '',
 )
+const accountError = computed(() => (isReset.value && !account.value.trim() ? t('auth.reset.accountPh') : ''))
 const passwordError = computed(() =>
-    isRegister.value && (password.value.length < 6 || password.value.length > 128)
+    settingPassword.value && (password.value.length < 6 || password.value.length > 128)
         ? t('auth.err.length', { min: 6, max: 128 })
         : '',
 )
 const confirmError = computed(() =>
-    isRegister.value && confirm.value !== password.value ? t('auth.err.mismatch') : '',
+    settingPassword.value && confirm.value !== password.value ? t('auth.err.mismatch') : '',
 )
+
+/** 发验证码前只检查邮箱 / 账户这一项，不把还没填的其他字段标红 */
+function sendRegisterCode() {
+    if (emailError.value) {
+        pushToast('error', emailError.value)
+        return null
+    }
+    return authApi.sendEmailCode({ purpose: 'register', email: email.value.trim() })
+}
+function sendResetCode() {
+    if (accountError.value) {
+        pushToast('error', t('auth.err.account'))
+        return null
+    }
+    return authApi.sendEmailCode({ purpose: 'reset', account: account.value.trim() })
+}
+
+async function handleReset() {
+    attempted.value = true
+    if (accountError.value || codeError.value || passwordError.value || confirmError.value) return
+    submitting.value = true
+    try {
+        await authApi.resetPassword({ account: account.value.trim(), code: emailCode.value, password: password.value })
+        pushToast('success', t('auth.reset.done'))
+        if (!account.value.includes('@')) username.value = account.value.trim()
+        switchMode('login')
+    } catch (err) {
+        pushToast('error', errorText(err))
+    } finally {
+        submitting.value = false
+    }
+}
 const show = (msg: string) => (attempted.value ? msg : '')
 
 async function handleSubmit() {
+    if (isReset.value) return handleReset()
     attempted.value = true
     if (!username.value.trim() || !password.value) {
         pushToast('error', t('auth.err.credentials'))
         return
     }
-    if (usernameError.value || emailError.value || passwordError.value || confirmError.value) return
+    if (usernameError.value || emailError.value || codeError.value || passwordError.value || confirmError.value) return
     submitting.value = true
     try {
         if (!isRegister.value) {
@@ -86,6 +144,7 @@ async function handleSubmit() {
                 display_name: displayName.value.trim(),
                 email: email.value.trim(),
                 password: password.value,
+                email_code: emailRequired.value ? emailCode.value : undefined,
             })
             pushToast('success', t('auth.registered', { group: serverText(res.user.group_name) }))
         }
@@ -105,10 +164,10 @@ async function handleSubmit() {
 <template>
     <AuthShell
         variant="portal"
-        :title="t(isRegister ? 'auth.portal.registerTitle' : 'auth.portal.title')"
-        :subtitle="t(isRegister ? 'auth.portal.registerSub' : 'auth.portal.sub')">
+        :title="t(isReset ? 'auth.reset.title' : isRegister ? 'auth.portal.registerTitle' : 'auth.portal.title')"
+        :subtitle="t(isReset ? 'auth.reset.sub' : isRegister ? 'auth.portal.registerSub' : 'auth.portal.sub')">
         <Segmented
-            v-if="allowRegister"
+            v-if="allowRegister && !isReset"
             :model-value="mode"
             class="mt-6"
             block
@@ -119,7 +178,60 @@ async function handleSubmit() {
             ]"
             @update:model-value="switchMode" />
 
-        <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
+        <!-- 找回密码 -->
+        <form v-if="isReset" class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
+            <FormField size="md" :label="t('auth.reset.account')" for="reset-account" :error="show(accountError)">
+                <input
+                    id="reset-account"
+                    v-model="account"
+                    type="text"
+                    autocomplete="username"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    class="input auth-input w-full"
+                    :class="show(accountError) && 'border-error/70'"
+                    :placeholder="t('auth.reset.accountPh')"
+                    autofocus />
+            </FormField>
+            <FormField size="md" :label="t('auth.code.label')" for="reset-code" :error="show(codeError)">
+                <EmailCodeInput
+                    id="reset-code"
+                    v-model="emailCode"
+                    :send="sendResetCode"
+                    :invalid="Boolean(show(codeError))" />
+            </FormField>
+            <FormField size="md" :label="t('auth.reset.newPassword')" for="reset-password" :error="show(passwordError)">
+                <PasswordInput
+                    id="reset-password"
+                    v-model="password"
+                    autocomplete="new-password"
+                    :placeholder="t('auth.err.min', { n: 6 })"
+                    :invalid="Boolean(show(passwordError))" />
+            </FormField>
+            <FormField size="md" :label="t('auth.confirm')" for="reset-confirm" :error="show(confirmError)">
+                <PasswordInput
+                    id="reset-confirm"
+                    v-model="confirm"
+                    autocomplete="new-password"
+                    :placeholder="t('auth.confirmPh')"
+                    :invalid="Boolean(show(confirmError))" />
+            </FormField>
+            <button
+                type="submit"
+                class="btn btn-primary mt-2 h-11 min-h-11 w-full rounded-xl text-[15px]"
+                :disabled="submitting">
+                <span v-if="submitting" class="loading loading-spinner loading-xs" />
+                {{ t('auth.reset.submit') }}
+            </button>
+            <button
+                type="button"
+                class="self-center text-[13.5px] text-base-content/60 hover:text-primary hover:underline"
+                @click="switchMode('login')">
+                {{ t('auth.reset.back') }}
+            </button>
+        </form>
+
+        <form v-else class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
             <FormField
                 size="md"
                 :label="t('auth.username')"
@@ -149,7 +261,11 @@ async function handleSubmit() {
                         class="input auth-input w-full"
                         :placeholder="t('auth.displayNamePh')" />
                 </FormField>
-                <FormField size="md" :label="t('auth.emailOptional')" for="portal-email" :error="show(emailError)">
+                <FormField
+                    size="md"
+                    :label="t(emailRequired ? 'auth.email' : 'auth.emailOptional')"
+                    for="portal-email"
+                    :error="show(emailError)">
                     <input
                         id="portal-email"
                         v-model="email"
@@ -161,7 +277,28 @@ async function handleSubmit() {
                 </FormField>
             </div>
 
+            <FormField
+                v-if="isRegister && emailRequired"
+                size="md"
+                :label="t('auth.code.label')"
+                for="portal-code"
+                :error="show(codeError)">
+                <EmailCodeInput
+                    id="portal-code"
+                    v-model="emailCode"
+                    :send="sendRegisterCode"
+                    :invalid="Boolean(show(codeError))" />
+            </FormField>
+
             <FormField size="md" :label="t('auth.password')" for="portal-password" :error="show(passwordError)">
+                <template v-if="!isRegister && emailEnabled" #aside>
+                    <button
+                        type="button"
+                        class="shrink-0 text-[12.5px] text-base-content/55 hover:text-primary hover:underline"
+                        @click="switchMode('reset')">
+                        {{ t('auth.forgot') }}
+                    </button>
+                </template>
                 <PasswordInput
                     id="portal-password"
                     v-model="password"

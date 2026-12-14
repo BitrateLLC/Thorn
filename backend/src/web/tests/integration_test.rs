@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 13);
+    assert_eq!(first.len(), 15);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[12].version, 13);
+    assert_eq!(first[14].version, 15);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 13);
+    assert_eq!(second.len(), 15);
 }
 
 async fn json_call(
@@ -3030,4 +3030,338 @@ async fn notification_settings_keep_secrets_and_send_test_messages() {
         let (status, _) = authed_call(&app, "GET", uri, user_token, Value::Null).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{user}");
     }
+}
+
+#[tokio::test]
+async fn admin_group_follows_the_admin_entry_permission() {
+    use http::StatusCode;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn.clone(), false, true);
+    let app = build_router(state.clone(), None);
+    let token = setup_first_admin(&app, "first-admin-pw").await;
+
+    // No checkbox any more: granting "进入管理后台" is what makes an admin group.
+    let (status, group) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/groups",
+        &token,
+        json!({
+            "slug": "support",
+            "name": "客服",
+            "grants": [
+                { "code": "admin:access", "effect": "allow" },
+                { "code": "dashboard:read", "effect": "allow" }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    assert_eq!(group["is_admin"], true);
+    let id = group["id"].as_i64().unwrap();
+
+    // A member of it can sign in to the admin console.
+    let (status, user) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        &token,
+        json!({ "username": "agent", "display_name": "Agent", "password": "password123", "group_id": id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{user}");
+    let login = |target: &'static str| {
+        json_call(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            json!({ "username": "agent", "password": "password123", "target": target }),
+        )
+    };
+    let (status, body) = login("admin").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Taking the permission away demotes the group, whatever an old client still sends.
+    let (status, group) = authed_call(
+        &app,
+        "PUT",
+        &format!("/api/v1/groups/{id}"),
+        &token,
+        json!({
+            "name": "客服",
+            "is_admin": true,
+            "enabled": true,
+            "grants": [{ "code": "dashboard:read", "effect": "allow" }]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    assert_eq!(group["is_admin"], false);
+    let (status, _) = login("admin").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Groups saved before this rule existed are brought in line at startup.
+    conn.execute(
+        "UPDATE permission_groups SET is_admin = 1 WHERE slug = 'support'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(
+        thorn_web::modules::iam::features::sync_admin_groups(&state).unwrap(),
+        1
+    );
+    assert_eq!(
+        thorn_web::modules::iam::features::sync_admin_groups(&state).unwrap(),
+        0
+    );
+}
+
+/// Decodes standard base64 (as lettre uses for non-ASCII text bodies).
+fn decode_base64(input: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let (mut buf, mut bits) = (0u32, 0u32);
+    for c in input.bytes() {
+        let Some(v) = ALPHABET.iter().position(|&a| a == c) else {
+            continue;
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    out
+}
+
+/// A local SMTP sink: accepts every message and keeps its decoded body.
+async fn spawn_smtp_sink() -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let mails: Arc<Mutex<Vec<String>>> = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let store = mails.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let store = store.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                write.write_all(b"220 sink ESMTP\r\n").await.unwrap();
+                let (mut in_data, mut in_body, mut body) = (false, false, String::new());
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if in_data {
+                        if line == "." {
+                            in_data = false;
+                            let text = String::from_utf8(decode_base64(&body)).unwrap_or_default();
+                            store.lock().unwrap().push(text);
+                            write.write_all(b"250 queued\r\n").await.unwrap();
+                        } else if in_body {
+                            body.push_str(&line);
+                        } else if line.is_empty() {
+                            in_body = true;
+                        }
+                        continue;
+                    }
+                    let reply: &[u8] =
+                        match line.get(..4).unwrap_or("").to_ascii_uppercase().as_str() {
+                            "EHLO" | "HELO" => b"250-sink\r\n250 8BITMIME\r\n",
+                            "DATA" => {
+                                (in_data, in_body) = (true, false);
+                                body.clear();
+                                b"354 go ahead\r\n"
+                            }
+                            "QUIT" => {
+                                write.write_all(b"221 bye\r\n").await.unwrap();
+                                break;
+                            }
+                            _ => b"250 ok\r\n",
+                        };
+                    write.write_all(reply).await.unwrap();
+                }
+            });
+        }
+    });
+    (port, mails)
+}
+
+/// The six-digit code in the newest mail.
+fn last_code(mails: &std::sync::Mutex<Vec<String>>) -> String {
+    let mails = mails.lock().unwrap();
+    let body = mails.last().expect("a mail was sent");
+    let digits: String = body
+        .split("验证码是：")
+        .nth(1)
+        .expect("code line")
+        .chars()
+        .filter(char::is_ascii_digit)
+        .take(6)
+        .collect();
+    assert_eq!(digits.len(), 6, "{body}");
+    digits
+}
+
+#[tokio::test]
+async fn email_codes_guard_register_reset_and_email_change() {
+    use http::StatusCode;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let token = setup_first_admin(&app, "first-admin-pw").await;
+    let (port, mails) = spawn_smtp_sink().await;
+
+    // Without site mail nothing changes: registering needs no code.
+    let (_, config) = json_call(&app, "GET", "/api/v1/auth/config", Value::Null).await;
+    assert_eq!(config["email_enabled"], false);
+    assert_eq!(config["register_email_required"], false);
+
+    let (status, body) = authed_call(
+        &app,
+        "PUT",
+        "/api/v1/system/notifications",
+        &token,
+        json!({ "mail": {
+            "enabled": true, "host": "127.0.0.1", "port": port, "security": "none",
+            "from_address": "noreply@thorn.test", "verify_register": true
+        } }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, config) = json_call(&app, "GET", "/api/v1/auth/config", Value::Null).await;
+    assert_eq!(config["email_enabled"], true);
+    assert_eq!(config["register_email_required"], true);
+
+    // ---- Register ----
+    let register = |code: &str, username: &str| {
+        json_call(
+            &app,
+            "POST",
+            "/api/v1/auth/register",
+            json!({ "username": username, "email": "New@Example.com", "password": "password123", "email_code": code }),
+        )
+    };
+    let (status, body) = register("", "newbie").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("请填写邮箱验证码"), "{body}");
+
+    let send_register = || {
+        json_call(
+            &app,
+            "POST",
+            "/api/v1/auth/email-code",
+            json!({ "purpose": "register", "email": "new@example.com" }),
+        )
+    };
+    let (status, body) = send_register().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["message"], "验证码已发送到 n***@example.com");
+    assert_eq!(body["cooldown"], 60);
+    // Asking again right away is refused.
+    let (status, body) = send_register().await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+
+    let code = last_code(&mails);
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    let (status, body) = register(wrong, "newbie").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("还可以再试 4 次"), "{body}");
+
+    let (status, body) = register(&code, "newbie").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["user"]["email"], "new@example.com");
+    let session = body["token"].as_str().unwrap().to_string();
+    // The code is used up, and the address is now taken.
+    let (status, _) = register(&code, "other").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // ---- Change email ----
+    let profile = |email: &str, code: Option<&str>| {
+        authed_call(
+            &app,
+            "PUT",
+            "/api/v1/auth/profile",
+            &session,
+            json!({ "display_name": "Newbie", "email": email, "email_code": code }),
+        )
+    };
+    let (status, body) = profile("moved@example.com", None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/auth/profile/email-code",
+        &session,
+        json!({ "email": "moved@example.com" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let code = last_code(&mails);
+    let (status, body) = profile("moved@example.com", Some(&code)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["email"], "moved@example.com");
+    // Keeping the same address needs no code.
+    let (status, body) = profile("moved@example.com", None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // ---- Reset password ----
+    let sent_before = mails.lock().unwrap().len();
+    let (status, unknown) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/email-code",
+        json!({ "purpose": "reset", "account": "nobody" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unknown}");
+    assert_eq!(
+        mails.lock().unwrap().len(),
+        sent_before,
+        "no mail for an unknown account"
+    );
+
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/email-code",
+        json!({ "purpose": "reset", "account": "moved@example.com" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let code = last_code(&mails);
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/reset-password",
+        json!({ "account": "newbie", "code": code, "password": "brand-new-pw" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // Signed out everywhere; the new password works.
+    let (status, _) = authed_call(&app, "GET", "/api/v1/auth/me", &session, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "newbie", "password": "brand-new-pw" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // And the code cannot be used twice.
+    let (status, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/reset-password",
+        json!({ "account": "newbie", "code": code, "password": "another-pw" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

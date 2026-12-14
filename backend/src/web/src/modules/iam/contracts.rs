@@ -52,8 +52,6 @@ pub struct CreateGroupReq {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    #[serde(default)]
-    pub is_admin: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -67,7 +65,6 @@ pub struct UpdateGroupReq {
     pub name: String,
     #[serde(default)]
     pub description: String,
-    pub is_admin: bool,
     pub enabled: bool,
     #[serde(default)]
     pub grants: Vec<PermissionGrant>,
@@ -145,6 +142,43 @@ pub struct RegisterReq {
     #[serde(default)]
     pub email: String,
     pub password: String,
+    /// Required when the site makes new accounts confirm their email.
+    #[serde(default)]
+    pub email_code: String,
+}
+
+/// Asks for a verification code by mail.
+#[derive(Debug, Deserialize)]
+pub struct SendEmailCodeReq {
+    /// "register" or "reset".
+    pub purpose: String,
+    /// register: the address to confirm.
+    #[serde(default)]
+    pub email: String,
+    /// reset: the username or email of the account.
+    #[serde(default)]
+    pub account: String,
+}
+
+/// Signed in: asks for a code at the new address to bind.
+#[derive(Debug, Deserialize)]
+pub struct BindEmailCodeReq {
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetPasswordReq {
+    /// Username or email of the account.
+    pub account: String,
+    pub code: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EmailCodeSentView {
+    pub message: String,
+    /// Seconds before another code can be requested.
+    pub cooldown: i64,
 }
 
 /// First-run setup: creates the first administrator of an uninitialized panel.
@@ -170,6 +204,9 @@ pub struct UpdateProfileReq {
     pub current_password: Option<String>,
     #[serde(default)]
     pub new_password: Option<String>,
+    /// Code sent to the new email; needed to change it while site mail is on.
+    #[serde(default)]
+    pub email_code: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -180,6 +217,10 @@ pub struct AuthConfigView {
     /// First-run setup must present `THORN_SETUP_TOKEN`.
     pub setup_token_required: bool,
     pub setup_min_password_len: usize,
+    /// Site mail is on: passwords can be reset by email and email changes are confirmed.
+    pub email_enabled: bool,
+    /// Registering needs an email confirmed with a code.
+    pub register_email_required: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
