@@ -43,6 +43,9 @@ pub struct SubEndpointView {
     pub hops: Vec<EndpointHopView>,
     pub relay: Option<EndpointRelayView>,
     pub relay_proxy_protocol: bool,
+    /// Entered through a forwarder the panel does not run (address in the host/port override).
+    pub relay_external: bool,
+    pub relay_trusted_ips: Vec<String>,
     pub host_override: Option<String>,
     pub port_override: Option<u16>,
     pub sni_override: Option<String>,
@@ -75,6 +78,13 @@ pub struct UpsertEndpointReq {
     /// `forward` routes: pass client addresses to the landing (PROXY protocol v2).
     #[serde(default = "default_true")]
     pub relay_proxy_protocol: bool,
+    /// `forward` routes: entered through a forwarder the panel does not run, such as a
+    /// third-party relay; `host_override` / `port_override` are its address.
+    #[serde(default)]
+    pub relay_external: bool,
+    /// External entries: the forwarder's source addresses, trusted to send PROXY headers.
+    #[serde(default)]
+    pub relay_trusted_ips: Vec<String>,
     #[serde(default)]
     pub host_override: Option<String>,
     #[serde(default)]

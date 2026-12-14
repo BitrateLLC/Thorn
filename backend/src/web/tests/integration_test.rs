@@ -15,12 +15,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 20);
+    assert_eq!(first.len(), 21);
     assert_eq!(first[0].version, 1);
-    assert_eq!(first[19].version, 20);
+    assert_eq!(first[20].version, 21);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 20);
+    assert_eq!(second.len(), 21);
 
     let stale: i64 = conn
         .query_one(
@@ -1572,6 +1572,8 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_machine_id: None,
             relay_port: None,
             relay_proxy_protocol: true,
+            relay_external: false,
+            relay_trusted_ips: vec![],
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -1597,6 +1599,8 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_machine_id: None,
             relay_port: None,
             relay_proxy_protocol: true,
+            relay_external: false,
+            relay_trusted_ips: vec![],
             host_override: None,
             port_override: None,
             sni_override: Some("jp.example.com".into()),
@@ -2116,6 +2120,8 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_machine_id: None,
             relay_port: None,
             relay_proxy_protocol: true,
+            relay_external: false,
+            relay_trusted_ips: vec![],
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -2193,6 +2199,8 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_machine_id: None,
             relay_port: None,
             relay_proxy_protocol: true,
+            relay_external: false,
+            relay_trusted_ips: vec![],
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -2261,6 +2269,8 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_machine_id: None,
             relay_port: None,
             relay_proxy_protocol: true,
+            relay_external: false,
+            relay_trusted_ips: vec![],
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -4173,6 +4183,8 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
         relay_machine_id: Some("cn-entry".into()),
         relay_port: port,
         relay_proxy_protocol: true,
+        relay_external: false,
+        relay_trusted_ips: vec![],
         host_override: None,
         port_override: None,
         sni_override: None,
@@ -4351,5 +4363,99 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
         sub_features::create_endpoint(&state, route("套娃", vision_relay, None))
             .await
             .is_err()
+    );
+
+    // 8. An external forwarder (no Rose on the entry): clients dial its address, the landing
+    //    trusts its sources to announce clients, and no listener is created anywhere.
+    let external = |name: &str, landing: u64, pp: bool, ips: &[&str]| {
+        let mut req = route(name, landing, None);
+        req.relay_external = true;
+        req.relay_machine_id = None;
+        req.host_override = Some("relay.thirdparty.net".into());
+        req.port_override = Some(31000);
+        req.relay_proxy_protocol = pp;
+        req.relay_trusted_ips = ips.iter().map(|s| s.to_string()).collect();
+        req
+    };
+    let nodes_before = state.nodes.list(None).unwrap().len();
+    let ext = sub_features::create_endpoint(
+        &state,
+        external(
+            "第三方中转",
+            trojan.id,
+            true,
+            &["198.51.100.0/24", " ", "198.51.100.0/24"],
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(ext.relay_external && ext.relay.is_none());
+    assert_eq!(ext.relay_trusted_ips, vec!["198.51.100.0/24".to_string()]);
+    assert_eq!(state.nodes.list(None).unwrap().len(), nodes_before);
+    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    assert_eq!(
+        spec_of(&land_specs, "us-trojan").unwrap()["transport"],
+        json!({ "type": "tcp", "detect_proxy_protocol": true, "trusted_proxies": ["198.51.100.0/24"] })
+    );
+    let hop = &resolve(ext.id).unwrap().hops[0];
+    assert_eq!(
+        (hop.server.as_str(), hop.port),
+        ("relay.thirdparty.net", 31000)
+    );
+
+    // The address is required, and real IPs need sources and a landing that can take headers.
+    let mut no_port = external("x", trojan.id, false, &[]);
+    no_port.port_override = None;
+    assert!(
+        sub_features::create_endpoint(&state, no_port)
+            .await
+            .is_err()
+    );
+    assert!(
+        sub_features::create_endpoint(&state, external("x", trojan.id, true, &[]))
+            .await
+            .is_err()
+    );
+    assert!(
+        sub_features::create_endpoint(&state, external("x", trojan.id, false, &["not-an-ip"]))
+            .await
+            .is_err()
+    );
+    assert!(
+        sub_features::create_endpoint(&state, external("x", hy2.id, true, &["198.51.100.7"]))
+            .await
+            .is_err()
+    );
+    sub_features::create_endpoint(&state, external("HY2 外部", hy2.id, false, &[]))
+        .await
+        .unwrap();
+
+    // 9. Switching a panel-run relay to an external entry removes its listener.
+    let vision_ep_id = state
+        .subscriptions
+        .list_endpoints()
+        .unwrap()
+        .into_iter()
+        .find(|e| e.name == "Vision")
+        .unwrap()
+        .id;
+    let switched = sub_features::update_endpoint(
+        &state,
+        vision_ep_id,
+        external("Vision", vision.id, false, &[]),
+    )
+    .await
+    .unwrap();
+    assert!(switched.relay_external && switched.relay.is_none());
+    assert!(state.nodes.get(vision_relay).unwrap().is_none());
+
+    // 10. Deleting the external route stops the landing from expecting headers.
+    sub_features::delete_endpoint(&state, ext.id).await.unwrap();
+    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    assert!(
+        spec_of(&land_specs, "us-trojan")
+            .unwrap()
+            .get("transport")
+            .is_none()
     );
 }

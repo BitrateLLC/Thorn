@@ -49,7 +49,7 @@ impl SubscriptionRepository {
                 "SELECT id, name, mode, node_id, chain_node_ids_json, host_override, port_override,
                         sni_override, fingerprint, skip_cert_verify, rate_multiplier, sort_order,
                         enabled, client_overrides_json, remark, created_at, updated_at,
-                        relay_node_id, relay_proxy_protocol
+                        relay_node_id, relay_proxy_protocol, relay_external, relay_trusted_ips_json
                  FROM sub_endpoints
                  ORDER BY sort_order ASC, id ASC",
                 &[],
@@ -65,7 +65,7 @@ impl SubscriptionRepository {
                 "SELECT id, name, mode, node_id, chain_node_ids_json, host_override, port_override,
                         sni_override, fingerprint, skip_cert_verify, rate_multiplier, sort_order,
                         enabled, client_overrides_json, remark, created_at, updated_at,
-                        relay_node_id, relay_proxy_protocol
+                        relay_node_id, relay_proxy_protocol, relay_external, relay_trusted_ips_json
                  FROM sub_endpoints WHERE id = ?1",
                 &[SqlValue::from(id)],
             )
@@ -185,19 +185,27 @@ impl SubscriptionRepository {
         self.require_endpoint(id)
     }
 
-    /// Records the managed relay listener of a `forward` route (`None` clears it).
+    /// Records how a `forward` route is entered: its managed relay listener, or an external
+    /// forwarder with the addresses trusted to announce clients (`None` / `[]` clear them).
     pub fn set_endpoint_relay(
         &self,
         id: i64,
         relay_node_id: Option<i64>,
         proxy_protocol: bool,
+        external: bool,
+        trusted_ips_json: &str,
     ) -> AppResult<SubEndpointEntity> {
         self.conn
             .execute(
-                "UPDATE sub_endpoints SET relay_node_id = ?1, relay_proxy_protocol = ?2 WHERE id = ?3",
+                "UPDATE sub_endpoints
+                 SET relay_node_id = ?1, relay_proxy_protocol = ?2, relay_external = ?3,
+                     relay_trusted_ips_json = ?4
+                 WHERE id = ?5",
                 &[
                     SqlValue::from(relay_node_id),
                     SqlValue::from(proxy_protocol),
+                    SqlValue::from(external),
+                    SqlValue::from(trusted_ips_json),
                     SqlValue::from(id),
                 ],
             )
@@ -1311,6 +1319,8 @@ fn row_to_endpoint(r: SqlRow) -> AppResult<SubEndpointEntity> {
         updated_at: r.get_i64(16).map_err(AppError::internal)?,
         relay_node_id: r.get_opt_i64(17).map_err(AppError::internal)?,
         relay_proxy_protocol: r.get_i64(18).map_err(AppError::internal)? != 0,
+        relay_external: r.get_i64(19).map_err(AppError::internal)? != 0,
+        relay_trusted_ips_json: r.get_string(20).map_err(AppError::internal)?,
     })
 }
 

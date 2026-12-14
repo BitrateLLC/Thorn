@@ -121,6 +121,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0020_forward_routes",
         sql: include_str!("../../../migrations/0020_forward_routes.sql"),
     },
+    Migration {
+        version: 21,
+        name: "0021_forward_external_entry",
+        sql: include_str!("../../../migrations/0021_forward_external_entry.sql"),
+    },
 ];
 
 fn checksum_hex(sql: &str) -> String {

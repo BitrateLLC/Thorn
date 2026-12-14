@@ -442,6 +442,9 @@ export interface SubEndpointView {
     hops: EndpointHopView[]
     relay: EndpointRelayView | null
     relay_proxy_protocol: boolean
+    /** 中转线路经由面板不管理的外部转发进入，入口就是 host_override:port_override */
+    relay_external: boolean
+    relay_trusted_ips: string[]
     host_override: string | null
     port_override: number | null
     sni_override: string | null
@@ -464,6 +467,8 @@ export interface UpsertEndpointReq {
     relay_machine_id?: string | null
     relay_port?: number | null
     relay_proxy_protocol?: boolean
+    relay_external?: boolean
+    relay_trusted_ips?: string[]
     host_override?: string | null
     port_override?: number | null
     sni_override?: string | null

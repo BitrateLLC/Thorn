@@ -64,10 +64,19 @@ pub(super) struct ValidatedEndpoint {
     pub remark: String,
 }
 
-pub(super) struct ValidatedRelay {
-    pub entry_machine_id: String,
-    pub port: Option<u16>,
-    pub proxy_protocol: bool,
+/// How a forward route is entered.
+pub(super) enum ValidatedRelay {
+    /// A relay listener the panel keeps on one of its machines.
+    Managed {
+        entry_machine_id: String,
+        port: Option<u16>,
+        proxy_protocol: bool,
+    },
+    /// A forwarder the panel does not run; clients dial the host/port override.
+    External {
+        proxy_protocol: bool,
+        trusted_ips: Vec<String>,
+    },
 }
 
 pub(super) fn validate_endpoint_req(
@@ -129,26 +138,53 @@ pub(super) fn validate_endpoint_req(
         if forward::managing_route(state, landing.id)?.is_some() {
             return Err(AppError::bad_request("落地节点不能是另一条线路的中转入口"));
         }
-        let entry = req
-            .relay_machine_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| AppError::bad_request("中转线路必须选择入口机器"))?;
-        let entry = state
-            .machines
-            .get(entry)?
-            .ok_or_else(|| AppError::bad_request(format!("入口机器 {entry} 不存在")))?;
-        if entry.machine_id == landing.machine_id {
-            return Err(AppError::bad_request(
-                "入口机器和落地节点在同一台机器上，直接用直连线路即可",
-            ));
+        if req.relay_external {
+            let host = req.host_override.as_deref().map(str::trim).unwrap_or("");
+            if host.is_empty() {
+                return Err(AppError::bad_request("外部转发需要填写入口地址"));
+            }
+            if req.port_override.is_none() {
+                return Err(AppError::bad_request("外部转发需要填写入口端口"));
+            }
+            let trusted_ips = forward::normalize_trusted_ips(&req.relay_trusted_ips)?;
+            if req.relay_proxy_protocol {
+                if !forward::landing_takes_proxy_protocol(&landing) {
+                    return Err(AppError::bad_request(
+                        "落地节点无法接收 PROXY protocol（UDP/QUIC、非 TCP 传输或 VLESS Vision），请关闭真实 IP 选项",
+                    ));
+                }
+                if trusted_ips.is_empty() {
+                    return Err(AppError::bad_request(
+                        "传递真实 IP 需要填写转发的出口 IP，落地只信任这些地址发来的 PROXY 头",
+                    ));
+                }
+            }
+            Some(ValidatedRelay::External {
+                proxy_protocol: req.relay_proxy_protocol,
+                trusted_ips,
+            })
+        } else {
+            let entry = req
+                .relay_machine_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::bad_request("中转线路必须选择入口机器"))?;
+            let entry = state
+                .machines
+                .get(entry)?
+                .ok_or_else(|| AppError::bad_request(format!("入口机器 {entry} 不存在")))?;
+            if entry.machine_id == landing.machine_id {
+                return Err(AppError::bad_request(
+                    "入口机器和落地节点在同一台机器上，直接用直连线路即可",
+                ));
+            }
+            Some(ValidatedRelay::Managed {
+                entry_machine_id: entry.machine_id,
+                port: req.relay_port,
+                proxy_protocol: req.relay_proxy_protocol,
+            })
         }
-        Some(ValidatedRelay {
-            entry_machine_id: entry.machine_id,
-            port: req.relay_port,
-            proxy_protocol: req.relay_proxy_protocol,
-        })
     } else {
         None
     };
@@ -236,6 +272,8 @@ pub(super) fn to_endpoint_view(
         .collect();
     let client_overrides: Value = serde_json::from_str(&ep.client_overrides_json)
         .unwrap_or_else(|_| Value::Object(Default::default()));
+    let relay_external = ep.relay_external && ep.mode == forward::MODE;
+    let relay_trusted_ips = forward::external_trusted_ips(&ep);
     let relay = ep
         .relay_node_id
         .filter(|_| ep.mode == forward::MODE)
@@ -277,6 +315,8 @@ pub(super) fn to_endpoint_view(
         hops,
         relay,
         relay_proxy_protocol: ep.relay_proxy_protocol,
+        relay_external,
+        relay_trusted_ips,
         host_override: ep.host_override,
         port_override: ep.port_override,
         sni_override: ep.sni_override,

@@ -5,6 +5,8 @@ import ModalShell from '../../components/layout/ModalShell.vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import CouponsPanel from '../../components/subscriptions/CouponsPanel.vue'
 import Switch from '../../components/ui/Switch.vue'
+import FormField from '../../components/ui/FormField.vue'
+import EditorSection from '../../components/nodes/EditorSection.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { findModule } from '../../shared/constants/modules'
@@ -120,6 +122,20 @@ const epDirectNodeId = ref<number | ''>('')
 const epRelayMachineId = ref('')
 const epRelayPort = ref<string | number>('')
 const epRelayProxyProtocol = ref(true)
+/** 中转入口：面板管理的 Rose 机器，或没法装 Rose、只能在别处配转发的外部入口 */
+const epRelayExternal = ref(false)
+/** 外部入口发 PROXY 头时用的出口 IP，逗号或换行分隔 */
+const epRelayTrustedIps = ref('')
+const epAdvancedOpen = ref(false)
+const EP_MODES: { value: EndpointMode; label: string }[] = [
+    { value: 'direct', label: '直连' },
+    { value: 'chain', label: '链式' },
+    { value: 'forward', label: '中转' },
+]
+const RELAY_KINDS = [
+    { value: false, label: 'Rose 机器' },
+    { value: true, label: '外部转发' },
+]
 const epChainNodeIds = ref<(number | '')[]>([])
 const epHostOverride = ref('')
 const epPortOverride = ref<string | number>('')
@@ -141,6 +157,9 @@ function openCreateEndpoint() {
     epRelayMachineId.value = ''
     epRelayPort.value = ''
     epRelayProxyProtocol.value = true
+    epRelayExternal.value = false
+    epRelayTrustedIps.value = ''
+    epAdvancedOpen.value = false
     epHostOverride.value = ''
     epPortOverride.value = ''
     epSniOverride.value = ''
@@ -166,6 +185,8 @@ function openEditEndpoint(ep: SubEndpointView) {
     epRelayMachineId.value = ep.relay?.machine_id ?? ''
     epRelayPort.value = ep.relay?.port ?? ''
     epRelayProxyProtocol.value = ep.relay_proxy_protocol
+    epRelayExternal.value = ep.mode === 'forward' && ep.relay_external
+    epRelayTrustedIps.value = (ep.relay_trusted_ips ?? []).join(', ')
     epHostOverride.value = ep.host_override ?? ''
     epPortOverride.value = ep.port_override ?? ''
     epSniOverride.value = ep.sni_override ?? ''
@@ -177,6 +198,7 @@ function openEditEndpoint(ep: SubEndpointView) {
     epOverridesJson.value =
         Object.keys(ep.client_overrides ?? {}).length > 0 ? JSON.stringify(ep.client_overrides, null, 2) : '{}'
     epRemark.value = ep.remark
+    epAdvancedOpen.value = ep.skip_cert_verify || Object.keys(ep.client_overrides ?? {}).length > 0
     epModalOpen.value = true
 }
 
@@ -242,7 +264,12 @@ async function saveEndpoint() {
             pushToast('warning', '中转线路请选择 1 个落地节点')
             return
         }
-        if (!epRelayMachineId.value) {
+        if (epRelayExternal.value) {
+            if (!epHostOverride.value.trim() || portVal === null) {
+                pushToast('warning', '外部转发请填写入口地址和端口')
+                return
+            }
+        } else if (!epRelayMachineId.value) {
             pushToast('warning', '中转线路请选择入口机器')
             return
         }
@@ -263,7 +290,12 @@ async function saveEndpoint() {
         mode: epMode.value,
         node_id: epMode.value === 'chain' ? null : chainIds[0],
         chain_node_ids: chainIds,
-        relay_machine_id: epMode.value === 'forward' ? epRelayMachineId.value : null,
+        relay_machine_id: epMode.value === 'forward' && !epRelayExternal.value ? epRelayMachineId.value : null,
+        relay_external: epMode.value === 'forward' && epRelayExternal.value,
+        relay_trusted_ips: epRelayTrustedIps.value
+            .split(/[\s,，]+/)
+            .map((v) => v.trim())
+            .filter(Boolean),
         relay_port: relayPort,
         relay_proxy_protocol: epRelayProxyProtocol.value,
         host_override: epHostOverride.value.trim() || null,
@@ -832,6 +864,18 @@ const grantPlanOptions = computed(() =>
                                                 </span>
                                             </span>
                                             <span
+                                                v-else-if="ep.relay_external"
+                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[11px]"
+                                                title="外部转发（面板不管理）">
+                                                <span>外部</span>
+                                                <span class="num text-[10px] text-base-content/60">
+                                                    {{ ep.host_override }}:{{ ep.port_override }}
+                                                </span>
+                                                <span v-if="ep.relay_proxy_protocol" class="text-[10px] text-success">
+                                                    真实IP
+                                                </span>
+                                            </span>
+                                            <span
                                                 v-else
                                                 class="rounded bg-error/10 px-1.5 py-0.5 text-[11px] text-error">
                                                 入口转发丢失，请重新保存
@@ -1164,260 +1208,299 @@ const grantPlanOptions = computed(() =>
         <ModalShell
             :open="epModalOpen"
             :title="editingEp ? `编辑线路 #${editingEp.id}` : '新增线路'"
-            subtitle="支持直连单节点、「好线路前置 → 烂线路落地」多跳链式代理，或入口机四层中转到落地，保存后自动热同步至在线节点"
-            width="max-w-3xl"
+            width="max-w-2xl"
             @close="epModalOpen = false">
-            <div class="flex flex-col gap-4">
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                        <label class="field-label">线路显示名称</label>
-                        <input
-                            v-model="epName"
-                            type="text"
-                            class="input input-sm w-full"
-                            placeholder="如 香港 IPLC → 日本落地" />
-                    </div>
-                    <div>
-                        <label class="field-label">线路模式</label>
-                        <div class="flex gap-1 rounded-lg bg-base-200/80 p-0.5">
-                            <button
-                                type="button"
-                                class="flex-1 rounded-md py-1 text-[12px]"
-                                :class="
-                                    epMode === 'direct'
-                                        ? 'bg-primary/20 text-primary font-medium'
-                                        : 'text-base-content/65'
-                                "
-                                @click="epMode = 'direct'">
-                                直连单节点
-                            </button>
-                            <button
-                                type="button"
-                                class="flex-1 rounded-md py-1 text-[12px]"
-                                :class="
-                                    epMode === 'chain'
-                                        ? 'bg-primary/20 text-primary font-medium'
-                                        : 'text-base-content/65'
-                                "
-                                @click="epMode = 'chain'">
-                                链式 Relay（多跳）
-                            </button>
-                            <button
-                                type="button"
-                                class="flex-1 rounded-md py-1 text-[12px]"
-                                :class="
-                                    epMode === 'forward'
-                                        ? 'bg-primary/20 text-primary font-medium'
-                                        : 'text-base-content/65'
-                                "
-                                @click="epMode = 'forward'">
-                                中转（四层转发）
-                            </button>
+            <div class="flex flex-col gap-3">
+                <!-- 线路 -->
+                <EditorSection id="route" title="线路">
+                    <template #aside>
+                        <label class="flex cursor-pointer items-center gap-2 text-[12px] text-base-content/75">
+                            <Switch v-model="epEnabled" size="xs" />
+                            {{ epEnabled ? '启用' : '停用' }}
+                        </label>
+                    </template>
+                    <div class="flex flex-col gap-3.5">
+                        <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-[1fr_auto]">
+                            <FormField label="名称" required>
+                                <input
+                                    v-model="epName"
+                                    type="text"
+                                    class="input input-sm w-full"
+                                    placeholder="如 香港 IPLC → 日本落地" />
+                            </FormField>
+                            <FormField label="模式">
+                                <div class="flex h-8 gap-0.5 rounded-lg bg-base-200 p-0.5">
+                                    <button
+                                        v-for="m in EP_MODES"
+                                        :key="m.value"
+                                        type="button"
+                                        class="min-w-16 flex-1 rounded-md px-3 text-[12.5px] transition-colors"
+                                        :class="
+                                            epMode === m.value
+                                                ? 'bg-base-100 font-medium text-base-content shadow-sm'
+                                                : 'text-base-content/60 hover:text-base-content'
+                                        "
+                                        @click="epMode = m.value">
+                                        {{ m.label }}
+                                    </button>
+                                </div>
+                            </FormField>
                         </div>
-                    </div>
-                </div>
 
-                <!-- 节点选择：直连 / 链式 Relay / 中转 -->
-                <div
-                    v-if="epMode === 'forward'"
-                    class="flex flex-col gap-3 rounded-lg border border-base-300/60 bg-base-200/35 p-3">
-                    <div>
-                        <div class="text-[12px] font-medium">入口机器直接转发到落地节点</div>
-                        <div class="sub text-[11px]">
-                            入口机器上不跑代理节点，面板自动在入口机创建并维护一个 Dokodemo-door 四层转发（TCP，需要时含
-                            UDP）。落地节点改了地址或端口，转发会自动跟着改；客户端订阅里填的是入口地址和入口端口。
-                        </div>
-                    </div>
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                        <div>
-                            <label class="field-label">落地节点</label>
+                        <!-- 直连 -->
+                        <FormField v-if="epMode === 'direct'" label="节点" required>
                             <Select
                                 v-model="epDirectNodeId"
-                                :options="landingNodeOptions"
-                                placeholder="选择落地节点"
+                                :options="physicalNodeOptions"
+                                placeholder="选择节点"
                                 class="num w-full" />
-                        </div>
-                        <div>
-                            <label class="field-label">入口机器</label>
-                            <Select
-                                v-model="epRelayMachineId"
-                                :options="relayMachineOptions"
-                                placeholder="选择入口机器"
-                                class="w-full" />
-                        </div>
-                        <div>
-                            <label class="field-label">入口端口</label>
-                            <input
-                                v-model="epRelayPort"
-                                type="number"
-                                min="1"
-                                max="65535"
-                                class="input input-sm num w-full text-[12px]"
-                                placeholder="留空自动分配（优先与落地同端口）" />
-                        </div>
-                        <div class="flex flex-col justify-end gap-1 pb-1">
-                            <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
-                                <input v-model="epRelayProxyProtocol" type="checkbox" class="checkbox checkbox-xs" />
-                                把客户端真实 IP 传给落地（PROXY protocol）
-                            </label>
-                        </div>
-                    </div>
-                    <div v-if="landingRelayHint" class="flex flex-wrap gap-1.5 text-[11px]">
-                        <span class="rounded bg-base-300/50 px-1.5 py-0.5">
-                            {{ landingRelayHint.udp ? '转发 TCP + UDP' : '转发 TCP' }}
-                        </span>
-                        <span
-                            v-if="epRelayProxyProtocol"
-                            class="rounded px-1.5 py-0.5"
-                            :class="
-                                landingRelayHint.realIp ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'
-                            ">
-                            {{ landingRelayHint.realIp ?? '落地可看到客户端真实 IP，设备数限制照常生效' }}
-                        </span>
-                    </div>
-                    <div v-if="editingEp?.relay" class="sub num text-[11px]">
-                        当前转发：{{ editingEp.relay.machine_name }}:{{ editingEp.relay.port }} →
-                        {{ editingEp.relay.target }}
-                    </div>
-                    <div class="sub text-[11px]">
-                        需要入口机和落地机都运行支持该功能的新版 Rose Agent。下方「入口 Host / 端口覆写」仍可用于 NAT
-                        或自定义域名。
-                    </div>
-                </div>
+                        </FormField>
 
-                <div v-else-if="epMode === 'direct'">
-                    <label class="field-label">绑定物理节点</label>
-                    <Select
-                        v-model="epDirectNodeId"
-                        :options="physicalNodeOptions"
-                        placeholder="选择物理节点"
-                        class="num w-full" />
-                </div>
+                        <!-- 链式 -->
+                        <FormField v-else-if="epMode === 'chain'" label="转发顺序" required>
+                            <template #aside>
+                                <button
+                                    type="button"
+                                    class="text-[11.5px] text-primary disabled:opacity-40"
+                                    :disabled="epChainNodeIds.length >= 5"
+                                    @click="addChainHop">
+                                    + 加一跳
+                                </button>
+                            </template>
+                            <ol class="flex flex-col gap-2">
+                                <li v-for="(_, idx) in epChainNodeIds" :key="idx" class="flex items-center gap-2">
+                                    <span
+                                        class="num flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-medium"
+                                        :class="
+                                            idx + 1 === epChainNodeIds.length
+                                                ? 'bg-primary/15 text-primary'
+                                                : 'bg-base-200 text-base-content/70'
+                                        "
+                                        :title="
+                                            idx === 0 ? '入口' : idx + 1 === epChainNodeIds.length ? '落地' : '中转'
+                                        ">
+                                        {{ idx + 1 }}
+                                    </span>
+                                    <Select
+                                        v-model="epChainNodeIds[idx]"
+                                        :options="physicalNodeOptions"
+                                        placeholder="选择节点"
+                                        class="num min-w-0 flex-1" />
+                                    <div class="flex shrink-0 items-center">
+                                        <button
+                                            type="button"
+                                            class="act px-1.5"
+                                            title="上移"
+                                            :disabled="idx === 0"
+                                            @click="moveChainHop(idx, -1)">
+                                            ↑
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="act px-1.5"
+                                            title="下移"
+                                            :disabled="idx + 1 === epChainNodeIds.length"
+                                            @click="moveChainHop(idx, 1)">
+                                            ↓
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="act px-1.5 text-error"
+                                            title="移除"
+                                            :disabled="epChainNodeIds.length <= 2"
+                                            @click="removeChainHop(idx)">
+                                            ✕
+                                        </button>
+                                    </div>
+                                </li>
+                            </ol>
+                        </FormField>
 
-                <div v-else class="flex flex-col gap-2 rounded-lg border border-base-300/60 bg-base-200/35 p-3">
-                    <div class="flex items-center justify-between">
-                        <div>
-                            <div class="text-[12px] font-medium">链式转发顺序（入口好线路 → 出口烂线路）</div>
-                            <div class="sub text-[11px]">
-                                客户端将按顺序拨号：第 1 跳为前置中转（dialer-proxy / detour /
-                                underlying-proxy），最后一跳为出口落地
+                        <!-- 中转 -->
+                        <template v-else>
+                            <FormField label="落地节点" required>
+                                <Select
+                                    v-model="epDirectNodeId"
+                                    :options="landingNodeOptions"
+                                    placeholder="选择落地节点"
+                                    class="num w-full" />
+                            </FormField>
+                            <div class="rounded-lg border border-base-300/70 bg-base-200/40 p-3">
+                                <div class="mb-3 flex items-center justify-between gap-3">
+                                    <span class="text-[12px] font-medium text-base-content/75">入口</span>
+                                    <div class="flex gap-0.5 rounded-md bg-base-300/50 p-0.5 text-[12px]">
+                                        <button
+                                            v-for="opt in RELAY_KINDS"
+                                            :key="String(opt.value)"
+                                            type="button"
+                                            class="rounded px-2.5 py-0.5 transition-colors"
+                                            :class="
+                                                epRelayExternal === opt.value
+                                                    ? 'bg-base-100 font-medium shadow-sm'
+                                                    : 'text-base-content/60 hover:text-base-content'
+                                            "
+                                            @click="epRelayExternal = opt.value">
+                                            {{ opt.label }}
+                                        </button>
+                                    </div>
+                                </div>
+                                <div v-if="!epRelayExternal" class="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_10rem]">
+                                    <FormField label="入口机器" required>
+                                        <Select
+                                            v-model="epRelayMachineId"
+                                            :options="relayMachineOptions"
+                                            placeholder="选择入口机器"
+                                            class="w-full" />
+                                    </FormField>
+                                    <FormField label="入口端口">
+                                        <input
+                                            v-model="epRelayPort"
+                                            type="number"
+                                            min="1"
+                                            max="65535"
+                                            class="input input-sm num w-full"
+                                            placeholder="自动分配" />
+                                    </FormField>
+                                </div>
+                                <div v-else class="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_10rem]">
+                                    <FormField label="入口地址" required>
+                                        <input
+                                            v-model="epHostOverride"
+                                            type="text"
+                                            class="input input-sm num w-full"
+                                            placeholder="转发服务给的域名或 IP" />
+                                    </FormField>
+                                    <FormField label="入口端口" required>
+                                        <input
+                                            v-model="epPortOverride"
+                                            type="number"
+                                            min="1"
+                                            max="65535"
+                                            class="input input-sm num w-full"
+                                            placeholder="如 31000" />
+                                    </FormField>
+                                </div>
+                                <div
+                                    class="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-base-300/60 pt-3">
+                                    <label class="flex cursor-pointer items-center gap-2 text-[12px]">
+                                        <Switch v-model="epRelayProxyProtocol" size="xs" />
+                                        传递客户端真实 IP
+                                    </label>
+                                    <template v-if="landingRelayHint">
+                                        <span
+                                            v-if="!epRelayExternal"
+                                            class="rounded bg-base-300/60 px-1.5 py-0.5 text-[11px] text-base-content/70">
+                                            {{ landingRelayHint.udp ? 'TCP + UDP' : 'TCP' }}
+                                        </span>
+                                        <span
+                                            v-if="epRelayProxyProtocol && landingRelayHint.realIp"
+                                            class="rounded bg-warning/15 px-1.5 py-0.5 text-[11px] text-warning">
+                                            {{ landingRelayHint.realIp }}
+                                        </span>
+                                    </template>
+                                    <span
+                                        v-if="!epRelayExternal && editingEp?.relay"
+                                        class="num ml-auto text-[11px] text-base-content/50">
+                                        {{ editingEp.relay.machine_name }}:{{ editingEp.relay.port }} →
+                                        {{ editingEp.relay.target }}
+                                    </span>
+                                </div>
+                                <FormField
+                                    v-if="epRelayExternal && epRelayProxyProtocol"
+                                    class="mt-3"
+                                    label="转发出口 IP"
+                                    required
+                                    hint="转发服务连到落地时用的 IP 或网段，需要它发送 PROXY protocol；多个用逗号分隔">
+                                    <input
+                                        v-model="epRelayTrustedIps"
+                                        type="text"
+                                        class="input input-sm num w-full"
+                                        placeholder="如 198.51.100.7, 203.0.113.0/24" />
+                                </FormField>
                             </div>
-                        </div>
-                        <button
-                            type="button"
-                            class="act !text-primary"
-                            :disabled="epChainNodeIds.length >= 5"
-                            @click="addChainHop">
-                            + 加一跳
-                        </button>
-                    </div>
-                    <div v-for="(_, idx) in epChainNodeIds" :key="idx" class="flex items-center gap-2">
-                        <span class="chip w-20 shrink-0 justify-center text-[10px]">
-                            {{
-                                idx === 0
-                                    ? '入口中转'
-                                    : idx + 1 === epChainNodeIds.length
-                                      ? '最终落地'
-                                      : `中转 #${idx + 1}`
-                            }}
-                        </span>
-                        <Select
-                            v-model="epChainNodeIds[idx]"
-                            :options="physicalNodeOptions"
-                            placeholder="选择物理节点"
-                            class="num min-w-0 flex-1" />
-                        <button type="button" class="act" :disabled="idx === 0" @click="moveChainHop(idx, -1)">
-                            ↑
-                        </button>
-                        <button
-                            type="button"
-                            class="act"
-                            :disabled="idx + 1 === epChainNodeIds.length"
-                            @click="moveChainHop(idx, 1)">
-                            ↓
-                        </button>
-                        <button
-                            type="button"
-                            class="act text-error"
-                            :disabled="epChainNodeIds.length <= 2"
-                            @click="removeChainHop(idx)">
-                            删
-                        </button>
-                    </div>
-                </div>
+                        </template>
 
-                <!-- 客户端入口参数覆写 -->
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                    <div>
-                        <label class="field-label">入口 Host 覆写</label>
-                        <input
-                            v-model="epHostOverride"
-                            type="text"
-                            class="input input-sm num w-full text-[12px]"
-                            placeholder="留空用机器公网地址" />
+                        <FormField label="备注">
+                            <input v-model="epRemark" type="text" class="input input-sm w-full" placeholder="可选" />
+                        </FormField>
                     </div>
-                    <div>
-                        <label class="field-label">入口端口覆写</label>
-                        <input
-                            v-model="epPortOverride"
-                            type="number"
-                            min="1"
-                            max="65535"
-                            class="input input-sm num w-full text-[12px]"
-                            placeholder="留空用节点端口" />
-                    </div>
-                    <div>
-                        <label class="field-label">SNI 覆写</label>
-                        <input
-                            v-model="epSniOverride"
-                            type="text"
-                            class="input input-sm num w-full text-[12px]"
-                            placeholder="留空自动推断" />
-                    </div>
-                    <div>
-                        <label class="field-label">uTLS 指纹</label>
-                        <input
-                            v-model="epFingerprint"
-                            type="text"
-                            class="input input-sm num w-full text-[12px]"
-                            placeholder="如 chrome / safari" />
-                    </div>
-                </div>
+                </EditorSection>
 
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                    <div>
-                        <label class="field-label">流量倍率</label>
-                        <input v-model="epRate" type="number" step="0.1" min="0.1" class="input input-sm num w-full" />
+                <!-- 客户端参数 -->
+                <EditorSection id="client" title="客户端参数">
+                    <div class="grid grid-cols-2 gap-3.5 sm:grid-cols-4">
+                        <template v-if="!(epMode === 'forward' && epRelayExternal)">
+                            <FormField label="入口 Host 覆写" class="col-span-2">
+                                <input
+                                    v-model="epHostOverride"
+                                    type="text"
+                                    class="input input-sm num w-full"
+                                    placeholder="默认用机器地址" />
+                            </FormField>
+                            <FormField label="入口端口覆写">
+                                <input
+                                    v-model="epPortOverride"
+                                    type="number"
+                                    min="1"
+                                    max="65535"
+                                    class="input input-sm num w-full"
+                                    placeholder="默认" />
+                            </FormField>
+                        </template>
+                        <FormField label="流量倍率">
+                            <input
+                                v-model="epRate"
+                                type="number"
+                                step="0.1"
+                                min="0.1"
+                                class="input input-sm num w-full" />
+                        </FormField>
+                        <FormField
+                            label="SNI 覆写"
+                            :class="epMode === 'forward' && epRelayExternal ? '' : 'col-span-2'">
+                            <input
+                                v-model="epSniOverride"
+                                type="text"
+                                class="input input-sm num w-full"
+                                placeholder="自动" />
+                        </FormField>
+                        <FormField label="uTLS 指纹">
+                            <input
+                                v-model="epFingerprint"
+                                type="text"
+                                class="input input-sm num w-full"
+                                placeholder="chrome / safari" />
+                        </FormField>
+                        <FormField label="排序">
+                            <input v-model="epSort" type="number" class="input input-sm num w-full" />
+                        </FormField>
                     </div>
-                    <div>
-                        <label class="field-label">排序权重</label>
-                        <input v-model="epSort" type="number" class="input input-sm num w-full" />
-                    </div>
-                    <div class="flex items-end gap-4 pb-1.5">
-                        <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
+                </EditorSection>
+
+                <!-- 高级 -->
+                <EditorSection id="advanced" title="高级" :collapsed="!epAdvancedOpen">
+                    <template #aside>
+                        <button
+                            type="button"
+                            class="text-[12px] text-base-content/60 hover:text-base-content"
+                            @click="epAdvancedOpen = !epAdvancedOpen">
+                            {{ epAdvancedOpen ? '收起' : '展开' }}
+                        </button>
+                    </template>
+                    <div class="flex flex-col gap-3.5">
+                        <label class="flex w-fit cursor-pointer items-center gap-2 text-[12px]">
                             <input v-model="epSkipCert" type="checkbox" class="checkbox checkbox-xs" />
                             跳过证书校验
                         </label>
-                        <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
-                            <Switch v-model="epEnabled" size="xs" />
-                            启用
-                        </label>
+                        <FormField label="按客户端覆写 JSON">
+                            <textarea
+                                v-model="epOverridesJson"
+                                rows="4"
+                                class="textarea textarea-sm num w-full font-mono text-[11.5px]"
+                                placeholder='{"mihomo": {"tfo": true}, "singbox": {"tcp_fast_open": true}}' />
+                        </FormField>
                     </div>
-                </div>
-
-                <div>
-                    <label class="field-label">按客户端自定义覆写 JSON（可选，深度合并到最终节点配置）</label>
-                    <textarea
-                        v-model="epOverridesJson"
-                        rows="4"
-                        class="textarea textarea-sm num w-full font-mono text-[11.5px]"
-                        placeholder='{"mihomo": {"tfo": true}, "singbox": {"tcp_fast_open": true}, "surge": {"tfo": true}}' />
-                </div>
-
-                <div>
-                    <label class="field-label">备注</label>
-                    <input v-model="epRemark" type="text" class="input input-sm w-full" placeholder="内部备注，可选" />
-                </div>
+                </EditorSection>
             </div>
 
             <template #footer>

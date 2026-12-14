@@ -385,7 +385,8 @@ pub fn resolve_endpoint(
     }
     // Forward routes: clients dial the entry machine's relay listener, which carries their
     // traffic to the landing node unchanged.
-    let relay_entry = if ep.mode == super::forward::MODE {
+    // External entries are reached through the host/port override like any entry hop.
+    let relay_entry = if ep.mode == super::forward::MODE && !ep.relay_external {
         let relay = ep
             .relay_node_id
             .and_then(|id| nodes_by_id.get(&id))
@@ -562,6 +563,8 @@ pub fn notice_endpoint(text: &str) -> ResolvedEndpoint {
         chain_node_ids_json: "[]".into(),
         relay_node_id: None,
         relay_proxy_protocol: false,
+        relay_external: false,
+        relay_trusted_ips_json: "[]".into(),
         host_override: None,
         port_override: None,
         sni_override: None,

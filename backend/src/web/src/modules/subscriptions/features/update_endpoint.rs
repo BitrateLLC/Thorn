@@ -1,4 +1,4 @@
-use super::common::{get_endpoint_view, validate_endpoint_req};
+use super::common::{ValidatedRelay, get_endpoint_view, validate_endpoint_req};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{SubEndpointView, UpsertEndpointReq};
 use crate::modules::subscriptions::forward;
@@ -13,7 +13,11 @@ pub async fn update_endpoint(
     let before = state.subscriptions.require_endpoint(id)?;
     let validated = validate_endpoint_req(state, req)?;
     let relay_port = match &validated.relay {
-        Some(relay) => {
+        Some(ValidatedRelay::Managed {
+            entry_machine_id,
+            port,
+            ..
+        }) => {
             let landing = state
                 .nodes
                 .require(validated.exit_node_id.unwrap_or(0) as u64)?;
@@ -24,13 +28,13 @@ pub async fn update_endpoint(
                 .flatten();
             Some(forward::choose_port(
                 state,
-                &relay.entry_machine_id,
+                entry_machine_id,
                 current.as_ref(),
-                relay.port,
+                *port,
                 &landing,
             )?)
         }
-        None => None,
+        _ => None,
     };
     let mut ep = state.subscriptions.update_endpoint(
         id,
@@ -50,15 +54,32 @@ pub async fn update_endpoint(
         &validated.remark,
     )?;
     match (&validated.relay, relay_port) {
-        (Some(relay), Some(port)) => {
+        (
+            Some(ValidatedRelay::Managed {
+                entry_machine_id,
+                proxy_protocol,
+                ..
+            }),
+            Some(port),
+        ) => {
             let request = forward::RelayRequest {
-                entry_machine_id: &relay.entry_machine_id,
+                entry_machine_id,
                 port,
-                proxy_protocol: relay.proxy_protocol,
+                proxy_protocol: *proxy_protocol,
             };
             ep = forward::apply(state, ep, Some(&before), request).await?;
         }
-        _ if before.relay_node_id.is_some() => {
+        (
+            Some(ValidatedRelay::External {
+                proxy_protocol,
+                trusted_ips,
+            }),
+            _,
+        ) => {
+            ep = forward::apply_external(state, ep, Some(&before), *proxy_protocol, trusted_ips)
+                .await?;
+        }
+        _ if before.mode == forward::MODE => {
             // No longer a forward route: its entry listener goes away.
             forward::remove(state, &before, true).await?;
             ep = state.subscriptions.require_endpoint(id)?;

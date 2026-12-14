@@ -9,6 +9,11 @@ pub struct SubEndpointEntity {
     pub relay_node_id: Option<i64>,
     /// `forward` routes: pass the client address to the landing with PROXY protocol v2.
     pub relay_proxy_protocol: bool,
+    /// `forward` routes entered through a forwarder the panel does not run: clients dial the
+    /// host/port override and no relay listener is kept.
+    pub relay_external: bool,
+    /// External entries: source addresses the landing trusts to send PROXY protocol headers.
+    pub relay_trusted_ips_json: String,
     pub host_override: Option<String>,
     pub port_override: Option<u16>,
     pub sni_override: Option<String>,

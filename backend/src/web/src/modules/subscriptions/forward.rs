@@ -120,8 +120,51 @@ fn relay_announces(relay: &NodeEntity) -> bool {
         .unwrap_or(false)
 }
 
-/// For each landing node, the entry addresses whose PROXY headers it should accept: exactly the
-/// landings whose enabled relays announce clients.
+/// Source addresses an external entry's PROXY headers come from.
+pub fn external_trusted_ips(ep: &SubEndpointEntity) -> Vec<String> {
+    serde_json::from_str(&ep.relay_trusted_ips_json).unwrap_or_default()
+}
+
+/// Checks the external entry's source addresses (IP or CIDR) and drops blanks and repeats.
+pub fn normalize_trusted_ips(list: &[String]) -> AppResult<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in list {
+        let spec = raw.trim();
+        if spec.is_empty() {
+            continue;
+        }
+        let (ip, prefix) = match spec.split_once('/') {
+            Some((ip, prefix)) => (ip.trim(), Some(prefix.trim())),
+            None => (spec, None),
+        };
+        let ip: IpAddr = ip
+            .parse()
+            .map_err(|_| AppError::bad_request(format!("「{spec}」不是有效的 IP 或 CIDR")))?;
+        let max = if ip.is_ipv4() { 32 } else { 128 };
+        let spec = match prefix {
+            None => ip.to_string(),
+            Some(p) => match p.parse::<u8>() {
+                Ok(p) if p <= max => format!("{ip}/{p}"),
+                _ => {
+                    return Err(AppError::bad_request(format!(
+                        "「{spec}」不是有效的 IP 或 CIDR"
+                    )));
+                }
+            },
+        };
+        if !out.contains(&spec) {
+            out.push(spec);
+        }
+    }
+    if out.len() > 32 {
+        return Err(AppError::bad_request("入口来源 IP 最多填写 32 条"));
+    }
+    Ok(out)
+}
+
+/// For each landing node, the addresses whose PROXY headers it should accept: the entry
+/// machines of enabled relays that announce clients, and the sources of external entries that
+/// send headers.
 pub fn landing_trust(
     endpoints: &[SubEndpointEntity],
     nodes_by_id: &HashMap<i64, NodeEntity>,
@@ -129,6 +172,20 @@ pub fn landing_trust(
 ) -> HashMap<i64, Vec<String>> {
     let mut out: HashMap<i64, BTreeSet<String>> = HashMap::new();
     for ep in endpoints.iter().filter(|e| e.mode == MODE) {
+        if ep.relay_external {
+            let landing = ep.node_id.and_then(|id| nodes_by_id.get(&id));
+            if ep.enabled
+                && ep.relay_proxy_protocol
+                && let Some(landing) = landing
+                && landing.enabled
+                && landing_takes_proxy_protocol(landing)
+            {
+                out.entry(landing.id)
+                    .or_default()
+                    .extend(external_trusted_ips(ep));
+            }
+            continue;
+        }
         let (Some(landing_id), Some(relay)) = (
             ep.node_id,
             ep.relay_node_id.and_then(|id| nodes_by_id.get(&id)),
@@ -339,14 +396,49 @@ pub async fn apply(
             row
         }
     };
-    let ep = state
-        .subscriptions
-        .set_endpoint_relay(ep.id, Some(relay.id), req.proxy_protocol)?;
+    let ep = state.subscriptions.set_endpoint_relay(
+        ep.id,
+        Some(relay.id),
+        req.proxy_protocol,
+        false,
+        "[]",
+    )?;
     push(state, touched, "forward route updated").await;
     Ok(ep)
 }
 
-/// Removes the relay listener of a route that is deleted or no longer a forward route.
+/// Switches a forward route to an external entry: any relay listener it had goes away, and the
+/// landing learns which sources may announce clients.
+pub async fn apply_external(
+    state: &AppState,
+    ep: SubEndpointEntity,
+    before: Option<&SubEndpointEntity>,
+    proxy_protocol: bool,
+    trusted_ips: &[String],
+) -> AppResult<SubEndpointEntity> {
+    let mut touched: BTreeSet<String> = landing_machine_of(state, ep.node_id).into_iter().collect();
+    touched.extend(before.and_then(|b| landing_machine_of(state, b.node_id)));
+    if let Some(relay) = ep
+        .relay_node_id
+        .map(|id| state.nodes.get(id as u64))
+        .transpose()?
+        .flatten()
+    {
+        state
+            .nodes
+            .delete_and_bump_revision(relay.id as u64, &relay.machine_id)?;
+        touched.insert(relay.machine_id);
+    }
+    let trusted = serde_json::to_string(trusted_ips).unwrap_or_else(|_| "[]".into());
+    let ep = state
+        .subscriptions
+        .set_endpoint_relay(ep.id, None, proxy_protocol, true, &trusted)?;
+    push(state, touched, "forward route updated").await;
+    Ok(ep)
+}
+
+/// Removes the relay listener of a route that is deleted or no longer a forward route, and stops
+/// its landing from expecting relay headers.
 pub async fn remove(state: &AppState, ep: &SubEndpointEntity, still_exists: bool) -> AppResult<()> {
     let mut touched: BTreeSet<String> = landing_machine_of(state, ep.node_id).into_iter().collect();
     if let Some(relay) = ep
@@ -361,7 +453,9 @@ pub async fn remove(state: &AppState, ep: &SubEndpointEntity, still_exists: bool
         touched.insert(relay.machine_id);
     }
     if still_exists {
-        state.subscriptions.set_endpoint_relay(ep.id, None, true)?;
+        state
+            .subscriptions
+            .set_endpoint_relay(ep.id, None, true, false, "[]")?;
     }
     push(state, touched, "forward route removed").await;
     Ok(())
