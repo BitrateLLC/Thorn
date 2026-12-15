@@ -133,7 +133,7 @@ export interface OverviewResponse {
     active_conns: number
     total_up: number
     total_down: number
-    sqlite_version: string
+    database: string
     migrations_applied: number
 }
 

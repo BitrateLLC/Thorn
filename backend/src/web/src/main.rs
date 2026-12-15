@@ -1,7 +1,9 @@
 use std::net::SocketAddr;
-use thorn_data::{SqliteConnection, run_migrations};
+use thorn_data::{Database, DbConfig, run_migrations};
+use thorn_web::shared::import_sqlite;
 use thorn_web::shared::logging::{LogConfig, init_logging};
 use thorn_web::shared::startup::PanelConfig;
+use thorn_web::shared::startup::redact_database_url;
 use thorn_web::{AppState, build_router};
 
 #[tokio::main]
@@ -9,21 +11,53 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let log_cfg = LogConfig::from_env();
     let _log_guard = init_logging(&log_cfg)?;
 
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        None => {}
+        Some("import-sqlite") => {
+            let import = import_sqlite::parse_args(&args[1..]).unwrap_or_else(|e| {
+                eprintln!("error: {e}\n\n{}", import_sqlite::USAGE);
+                std::process::exit(2);
+            });
+            match import_sqlite::run(&import, std::env::var("THORN_DATABASE_URL").ok()) {
+                Ok(report) => println!("{report}"),
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    std::process::exit(1);
+                }
+            }
+            return Ok(());
+        }
+        Some("help" | "-h" | "--help") => {
+            println!("{}", import_sqlite::USAGE);
+            return Ok(());
+        }
+        Some(other) => {
+            eprintln!(
+                "error: unknown command '{other}'\n\n{}",
+                import_sqlite::USAGE
+            );
+            std::process::exit(2);
+        }
+    }
+
     // Mail and Telegram use rustls; make ring the process-wide crypto provider.
     let _ = thorn_web::modules::notify::telegram::crypto_provider().install_default();
 
-    let cfg = PanelConfig::from_env();
-    let sqlite_ver = SqliteConnection::sqlite_version()?;
+    let cfg = PanelConfig::from_env()?;
+    let target = match &cfg.database {
+        DbConfig::Sqlite { path } => path.display().to_string(),
+        DbConfig::Postgres { url } => redact_database_url(url),
+    };
+    let conn = Database::open(&cfg.database)?;
     tracing::info!(
         event = "server.db_open",
-        sqlite_version = %sqlite_ver,
-        db_path = %cfg.db_path.display(),
+        database = %conn.version().unwrap_or_else(|_| conn.kind().as_str().into()),
+        target = %target,
         log_format = ?log_cfg.format,
         log_dir = ?log_cfg.dir,
-        "opening SQLite database"
+        "database opened"
     );
-
-    let conn = SqliteConnection::open(&cfg.db_path)?;
     let applied = run_migrations(&conn)?;
     tracing::info!(
         event = "server.migrations_ready",

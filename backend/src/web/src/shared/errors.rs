@@ -45,7 +45,8 @@ impl AppError {
     }
 
     pub fn from_db(err: String) -> Self {
-        if err.contains("UNIQUE constraint failed") {
+        // SQLite: "UNIQUE constraint failed: ..."; PostgreSQL: unique_violation (23505).
+        if err.contains("UNIQUE constraint failed") || err.contains("(23505)") {
             Self::Conflict(err)
         } else {
             Self::Internal(err)
@@ -86,3 +87,27 @@ impl IntoResponse for AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unique_violations_become_conflicts_on_both_engines() {
+        let sqlite = "SQLite step error (rc=19): UNIQUE constraint failed: machines.machine_id";
+        let postgres = "PostgreSQL error: duplicate key value violates unique constraint \
+                        \"machines_machine_id_key\" (23505): Key (machine_id)=(hk) already exists.";
+        assert!(matches!(
+            AppError::from_db(sqlite.into()),
+            AppError::Conflict(_)
+        ));
+        assert!(matches!(
+            AppError::from_db(postgres.into()),
+            AppError::Conflict(_)
+        ));
+        assert!(matches!(
+            AppError::from_db("disk I/O error".into()),
+            AppError::Internal(_)
+        ));
+    }
+}

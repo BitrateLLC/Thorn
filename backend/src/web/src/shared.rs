@@ -3,6 +3,7 @@
 pub mod agent_hub;
 pub mod embedded_frontend;
 pub mod errors;
+pub mod import_sqlite;
 pub mod logging;
 pub mod pbac;
 pub mod rose_protocol;

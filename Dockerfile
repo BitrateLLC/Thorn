@@ -25,7 +25,10 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data
 WORKDIR /data
+# 数据库：默认 SQLite（文件在 /data 卷里）；改用 PostgreSQL 时设
+# THORN_DB_TYPE=postgres 和 THORN_DATABASE_URL=postgres://user:pass@host:5432/thorn
 ENV THORN_BIND=0.0.0.0:8080 \
+    THORN_DB_TYPE=sqlite \
     THORN_DB_PATH=/data/thorn.db \
     THORN_LOG_FORMAT=compact \
     RUST_LOG=thorn_web=info,thorn_data=info,tower_http=warn

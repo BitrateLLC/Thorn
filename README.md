@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./README.zh-CN.md)
 
-A lightweight, modular control panel for [Rose](https://github.com/BitrateLLC/Rose) in **Agent Mode** — built with **TypeScript + Vue 3 + TailwindCSS v4 + daisyUI v5 + Rust + SQLite + Embedded Migrations**.
+A lightweight, modular control panel for [Rose](https://github.com/BitrateLLC/Rose) in **Agent Mode** — built with **TypeScript + Vue 3 + TailwindCSS v4 + daisyUI v5 + Rust + SQLite / PostgreSQL + Embedded Migrations**.
 
 Thorn communicates with `rose` agents over persistent WebSocket connections (`ws://` / `wss://`), providing real-time node configuration dispatch (`sync_nodes`), zero-downtime user updates, live node status & error reporting, traffic telemetry with ACK verification, and single-binary or Docker deployment with the frontend embedded directly inside the Rust executable.
 
@@ -20,9 +20,10 @@ Thorn communicates with `rose` agents over persistent WebSocket connections (`ws
 - **Full Rose Protocol & Transport Coverage**:
     - Visual editor + live `sync_nodes` JSON preview for all **16 Rose proxy protocols** (`vless`, `vmess`, `trojan`, `shadowsocks`, `snell`, `snell-v6`, `socks`, `http`, `mixed`, `dokodemo`, `anytls`, `naive`, `hysteria`, `hysteria2`, `tuic`, `masque`) and **10 transports** (`tcp`, `ws`, `grpc`, `xhttp`, `httpupgrade`, `h2`, `quic`, `mkcp`, `obfs`, `shadowtls`), plus TLS 1.3 and REALITY settings.
     - Automatic `desired_revision` increment and real-time WebSocket dispatch whenever nodes are created, edited, toggled, or deleted.
-- **SQLite + Transactional Migration Engine**:
+- **SQLite / PostgreSQL + Transactional Migration Engine**:
     - Versioned SQL migrations under `backend/migrations/` are embedded into `thorn-data`, executed transactionally on startup, and verified via SHA-256 checksums in `_schema_migrations`.
-    - Dynamically loads the host SQLite 3 shared library (`libsqlite3.so.0` on Linux, `winsqlite3.dll` on Windows, `libsqlite3.dylib` on macOS) — zero C compiler required to build the Rust backend.
+    - SQLite by default: dynamically loads the host SQLite 3 shared library (`libsqlite3.so.0` on Linux, `winsqlite3.dll` on Windows, `libsqlite3.dylib` on macOS) — zero C compiler required to build the Rust backend.
+    - Optional PostgreSQL (`THORN_DB_TYPE=postgres`) through a pure-Rust client, again without libpq; its schema lives in `backend/migrations/postgres/`.
 - **Flexible Deployment Modes**:
     - **All-in-One Binary / Docker (`--features embed-frontend`)**: Embeds the compiled Vue 3 `dist/` directly into `thorn-panel` at build time and serves the panel + API + WebSocket on port `8080`.
     - **Standalone Backend Binary (default)**: Pure API + WebSocket backend (optionally serves external static files via `THORN_STATIC_DIR`).
@@ -54,12 +55,12 @@ Thorn/
 │       └── utils/format.ts
 ├── backend/                          # Rust Cargo Workspace (Data + Web modular monolith)
 │   ├── Cargo.toml                    # members = ["src/data", "src/web"]
-│   ├── migrations/                   # Versioned SQLite SQL migrations
+│   ├── migrations/                   # Versioned SQLite SQL migrations (PostgreSQL ones in postgres/)
 │   │   ├── 0001_create_machines.sql
 │   │   ├── 0002_create_nodes.sql
 │   │   └── 0003_create_sync_logs.sql
 │   └── src/
-│       ├── data/                     # thorn-data: SQLite driver, migration runner, entities
+│       ├── data/                     # thorn-data: SQLite / PostgreSQL drivers, migration runner, entities
 │       │   └── src/{lib.rs, db.rs, migrations.rs, entities.rs, entities/*.rs}
 │       └── web/                      # thorn-web: depends strictly on thorn-data
 │           ├── build.rs              # Embeds root dist/ when `--features embed-frontend` is set
@@ -105,6 +106,46 @@ Or build locally from source:
 docker build -t thorn:local .
 docker run -d --name thorn -p 8080:8080 -v thorn-data:/data thorn:local
 ```
+
+SQLite at `/data/thorn.db` is the default. Switching to PostgreSQL takes two environment variables, for example with Docker Compose:
+
+```yaml
+services:
+  thorn:
+    image: ghcr.io/<owner>/<repo>:latest
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    environment:
+      THORN_DB_TYPE: postgres
+      THORN_DATABASE_URL: postgres://thorn:change-me@db:5432/thorn
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: thorn
+      POSTGRES_PASSWORD: change-me
+      POSTGRES_DB: thorn
+    volumes: [thorn-pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U thorn"]
+      interval: 5s
+volumes:
+  thorn-pg:
+```
+
+The panel creates its tables on first start against an empty database. To bring existing SQLite data along, stop the panel and run `import-sqlite` against the same volume (the target must be empty; `--replace` overwrites it):
+
+```bash
+docker stop thorn
+docker run --rm -v thorn-data:/data \
+  -e THORN_DATABASE_URL=postgres://thorn:change-me@db-host:5432/thorn \
+  ghcr.io/<owner>/<repo>:latest import-sqlite /data/thorn.db
+```
+
+The copy runs in one transaction (all or nothing), keeps every id, password and login session, and checks row counts table by table. The SQLite file is left as it is, so switching back only takes resetting `THORN_DB_TYPE`.
 
 ### 2. Local Development
 
@@ -166,7 +207,9 @@ Once connected, any node created, edited, toggled, or deleted in Thorn is automa
 | Variable                | Default                                          | Description                                                                    |
 | :---------------------- | :----------------------------------------------- | :----------------------------------------------------------------------------- |
 | `THORN_BIND`            | `0.0.0.0:8080`                                   | HTTP & WebSocket listen address                                                |
-| `THORN_DB_PATH`         | `data/thorn.db`                                  | Path to the SQLite database file                                               |
+| `THORN_DB_TYPE`         | `sqlite`                                         | Database engine: `sqlite` or `postgres`                                        |
+| `THORN_DB_PATH`         | `data/thorn.db`                                  | Path to the SQLite database file (when `THORN_DB_TYPE=sqlite`)                 |
+| `THORN_DATABASE_URL`    | _(unset)_                                        | PostgreSQL connection string (required when `THORN_DB_TYPE=postgres`)          |
 | `THORN_STATIC_DIR`      | _(unset)_                                        | Optional external frontend `dist` directory (overrides embedded assets if set) |
 | `THORN_SQLITE_LIB`      | _(auto)_                                         | Optional custom path to SQLite 3 shared library                                |
 | `THORN_LOG_FORMAT`      | `compact`                                        | Structured log format: `compact` or `json`                                     |

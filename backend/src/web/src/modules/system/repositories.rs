@@ -3,16 +3,16 @@ use chrono::Utc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use thorn_data::entities::SyncLogEntity;
-use thorn_data::{AppliedMigration, SqlValue, SqliteConnection, list_applied_migrations};
+use thorn_data::{AppliedMigration, Database, SqlValue, list_applied_migrations};
 
 #[derive(Clone)]
 pub struct SyncLogRepository {
-    conn: SqliteConnection,
+    conn: Database,
     write_failures: Arc<AtomicU64>,
 }
 
 impl SyncLogRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self {
             conn,
             write_failures: Arc::new(AtomicU64::new(0)),
@@ -100,11 +100,11 @@ impl SyncLogRepository {
 /// Read-only aggregate queries behind the admin dashboard.
 #[derive(Clone)]
 pub struct DashboardRepository {
-    conn: SqliteConnection,
+    conn: Database,
 }
 
 impl DashboardRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self { conn }
     }
 

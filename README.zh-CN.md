@@ -2,7 +2,7 @@
 
 [English](./README.md) | **简体中文**
 
-专为 [Rose](https://github.com/BitrateLLC/Rose) **面板 Agent 模式** 打造的轻量级模块化控制面板 —— 基于 **TypeScript + Vue 3 + TailwindCSS v4 + daisyUI v5 + Rust + SQLite + 嵌入式 Migration 机制** 构建。
+专为 [Rose](https://github.com/BitrateLLC/Rose) **面板 Agent 模式** 打造的轻量级模块化控制面板 —— 基于 **TypeScript + Vue 3 + TailwindCSS v4 + daisyUI v5 + Rust + SQLite / PostgreSQL + 嵌入式 Migration 机制** 构建。
 
 Thorn 通过持久化 WebSocket（`ws://` / `wss://`）与 `rose` Agent 对接，支持节点配置实时下发（`sync_nodes`）、用户热更新、节点运行状态与错误实时上报、带 ACK 确认的流量统计，以及将前端 `dist` 直接嵌入 Rust 单二进制与 Docker 镜像的一体化部署。
 
@@ -20,9 +20,10 @@ Thorn 通过持久化 WebSocket（`ws://` / `wss://`）与 `rose` Agent 对接�
 - **完整覆盖 Rose 协议与传输层**：
     - 可视化配置表单 + 实时 `sync_nodes` JSON 预览，完整覆盖 Rose **16 种代理协议**（`vless`、`vmess`、`trojan`、`shadowsocks`、`snell`、`snell-v6`、`socks`、`http`、`mixed`、`dokodemo`、`anytls`、`naive`、`hysteria`、`hysteria2`、`tuic`、`masque`）与 **10 种传输层**（`tcp`、`ws`、`grpc`、`xhttp`、`httpupgrade`、`h2`、`quic`、`mkcp`、`obfs`、`shadowtls`），支持 TLS 1.3 与 REALITY 配置。
     - 新增、编辑、启停或删除节点时自动递增 `desired_revision` 并实时推送给在线 Agent。
-- **SQLite + 事务化 Migration 机制**：
+- **SQLite / PostgreSQL + 事务化 Migration 机制**：
     - `backend/migrations/` 下的版本化 SQL 迁移脚本编译期嵌入 `thorn-data`，启动时按版本原子事务执行，并在 `_schema_migrations` 中校验 SHA-256 指纹。
-    - 动态加载宿主机原生 SQLite 3 共享库（Linux `libsqlite3.so.0`、Windows 内置 `winsqlite3.dll`、macOS `libsqlite3.dylib`），编译 Rust 后端零 C 编译器依赖。
+    - 默认 SQLite：动态加载宿主机原生 SQLite 3 共享库（Linux `libsqlite3.so.0`、Windows 内置 `winsqlite3.dll`、macOS `libsqlite3.dylib`），编译 Rust 后端零 C 编译器依赖。
+    - 可选 PostgreSQL（`THORN_DB_TYPE=postgres`）：纯 Rust 客户端，同样无需 libpq；表结构见 `backend/migrations/postgres/`。
 - **灵活的交付与部署形态**：
     - **内置前端一体化二进制 / Docker（`--features embed-frontend`）**：编译期将前端构建产物 `dist/` 直接嵌入 `thorn-panel` 二进制，单进程默认监听 `8080` 端口。
     - **无前端托管纯后端二进制（默认）**：仅提供 API 与 WebSocket 控制面（也可通过 `THORN_STATIC_DIR` 挂载外部静态目录）。
@@ -54,12 +55,12 @@ Thorn/
 │       └── utils/format.ts
 ├── backend/                          # Rust Cargo Workspace（Data + Web 模块化单体）
 │   ├── Cargo.toml                    # members = ["src/data", "src/web"]
-│   ├── migrations/                   # SQLite 版本化 SQL 迁移脚本
+│   ├── migrations/                   # SQLite 版本化 SQL 迁移脚本（postgres/ 下为 PostgreSQL 版）
 │   │   ├── 0001_create_machines.sql
 │   │   ├── 0002_create_nodes.sql
 │   │   └── 0003_create_sync_logs.sql
 │   └── src/
-│       ├── data/                     # thorn-data：SQLite 驱动、迁移引擎与实体
+│       ├── data/                     # thorn-data：SQLite / PostgreSQL 驱动、迁移引擎与实体
 │       │   └── src/{lib.rs, db.rs, migrations.rs, entities.rs, entities/*.rs}
 │       └── web/                      # thorn-web：单向依赖 thorn-data
 │           ├── build.rs              # 开启 `--features embed-frontend` 时嵌入根目录 dist/
@@ -105,6 +106,46 @@ docker run -d --name thorn \
 docker build -t thorn:local .
 docker run -d --name thorn -p 8080:8080 -v thorn-data:/data thorn:local
 ```
+
+默认使用 `/data/thorn.db` 里的 SQLite。改用 PostgreSQL 只需两个环境变量，例如 Docker Compose：
+
+```yaml
+services:
+  thorn:
+    image: ghcr.io/<owner>/<repo>:latest
+    restart: unless-stopped
+    ports: ["8080:8080"]
+    environment:
+      THORN_DB_TYPE: postgres
+      THORN_DATABASE_URL: postgres://thorn:change-me@db:5432/thorn
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: thorn
+      POSTGRES_PASSWORD: change-me
+      POSTGRES_DB: thorn
+    volumes: [thorn-pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U thorn"]
+      interval: 5s
+volumes:
+  thorn-pg:
+```
+
+面板首次连上空库时会自动建表。已有的 SQLite 数据可以用 `import-sqlite` 一次性复制进 PostgreSQL：先停掉面板，再对同一个数据卷运行（目标库需为空，加 `--replace` 则覆盖已有内容）：
+
+```bash
+docker stop thorn
+docker run --rm -v thorn-data:/data \
+  -e THORN_DATABASE_URL=postgres://thorn:change-me@db-host:5432/thorn \
+  ghcr.io/<owner>/<repo>:latest import-sqlite /data/thorn.db
+```
+
+复制在一个事务里完成（要么全部成功，要么什么都不写），保留所有 ID、密码与登录会话，并逐表核对行数。SQLite 文件本身不会被清空，切回 SQLite 只需改回 `THORN_DB_TYPE`。
 
 ### 2. 本地开发运行
 
@@ -166,7 +207,9 @@ Agent 上线后，在面板中新增、修改、启停或删除节点均会自�
 | 环境变量                | 默认值                                           | 说明                                                  |
 | :---------------------- | :----------------------------------------------- | :---------------------------------------------------- |
 | `THORN_BIND`            | `0.0.0.0:8080`                                   | HTTP 与 WebSocket 监听地址                            |
-| `THORN_DB_PATH`         | `data/thorn.db`                                  | SQLite 数据库文件路径                                 |
+| `THORN_DB_TYPE`         | `sqlite`                                         | 数据库类型：`sqlite` 或 `postgres`                    |
+| `THORN_DB_PATH`         | `data/thorn.db`                                  | SQLite 数据库文件路径（`THORN_DB_TYPE=sqlite` 时）    |
+| `THORN_DATABASE_URL`    | _(未设置)_                                       | PostgreSQL 连接串（`THORN_DB_TYPE=postgres` 时必填）  |
 | `THORN_STATIC_DIR`      | _(未设置)_                                       | 可选外部前端静态目录（设置后优先于内嵌前端）          |
 | `THORN_SQLITE_LIB`      | _(自动探测)_                                     | 可选自定义 SQLite 3 共享库路径                        |
 | `THORN_LOG_FORMAT`      | `compact`                                        | 结构化日志格式：`compact` 或 `json`                   |

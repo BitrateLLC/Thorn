@@ -1,18 +1,18 @@
 use super::contracts::PaymentSettings;
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
-use thorn_data::{SqlValue, SqliteConnection};
+use thorn_data::{Database, SqlValue};
 
 const PAYMENTS_KEY: &str = "payments";
 
 /// 支付设置存在 `system_settings` 表里的一条 JSON。
 #[derive(Clone)]
 pub struct PaymentRepository {
-    conn: SqliteConnection,
+    conn: Database,
 }
 
 impl PaymentRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self { conn }
     }
 

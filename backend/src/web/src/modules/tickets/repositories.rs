@@ -1,6 +1,6 @@
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
-use thorn_data::{SqlRow, SqlValue, SqliteConnection};
+use thorn_data::{Database, SqlRow, SqlValue};
 
 #[derive(Debug, Clone)]
 pub struct TicketEntity {
@@ -27,7 +27,7 @@ pub struct TicketMessageEntity {
 
 #[derive(Clone)]
 pub struct TicketRepository {
-    conn: SqliteConnection,
+    conn: Database,
 }
 
 const TICKET_COLUMNS: &str =
@@ -50,7 +50,7 @@ fn row_to_ticket(r: SqlRow) -> AppResult<TicketEntity> {
 }
 
 impl TicketRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self { conn }
     }
 
@@ -62,7 +62,7 @@ impl TicketRepository {
                 &format!(
                     "SELECT {TICKET_COLUMNS}
                      FROM tickets t JOIN users u ON u.id = t.user_id
-                     WHERE (?1 IS NULL OR t.user_id = ?1) AND (?2 IS NULL OR t.status = ?2)
+                     WHERE (t.user_id = ?1 OR ?1 IS NULL) AND (t.status = ?2 OR ?2 IS NULL)
                      ORDER BY t.updated_at DESC, t.id DESC
                      LIMIT 500"
                 ),

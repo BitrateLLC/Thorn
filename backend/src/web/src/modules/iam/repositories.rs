@@ -6,15 +6,15 @@ use thorn_data::entities::{
     GroupPermissionGrantEntity, PermissionEntity, PermissionGroupEntity, UserEntity,
     UserSessionEntity,
 };
-use thorn_data::{SqlRow, SqlValue, SqliteConnection};
+use thorn_data::{Database, SqlRow, SqlValue};
 
 #[derive(Clone)]
 pub struct IamRepository {
-    conn: SqliteConnection,
+    conn: Database,
 }
 
 impl IamRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self { conn }
     }
 
@@ -661,7 +661,7 @@ impl IamRepository {
             .query_one(
                 "SELECT id, code_hash, attempts, expires_at, consumed_at
                  FROM email_codes
-                 WHERE purpose = ?1 AND email = ?2 AND IFNULL(user_id, 0) = ?3 AND code_hash != ''
+                 WHERE purpose = ?1 AND email = ?2 AND COALESCE(user_id, 0) = ?3 AND code_hash != ''
                  ORDER BY created_at DESC, id DESC
                  LIMIT 1",
                 &[

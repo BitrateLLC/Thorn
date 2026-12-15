@@ -1,15 +1,15 @@
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
 use thorn_data::entities::NodeEntity;
-use thorn_data::{SqlRow, SqlTx, SqlValue, SqliteConnection};
+use thorn_data::{Database, SqlRow, SqlTx, SqlValue};
 
 #[derive(Clone)]
 pub struct NodeRepository {
-    conn: SqliteConnection,
+    conn: Database,
 }
 
 impl NodeRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self { conn }
     }
 

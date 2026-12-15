@@ -12,7 +12,8 @@ pub struct OverviewResponse {
     pub active_conns: u64,
     pub total_up: u64,
     pub total_down: u64,
-    pub sqlite_version: String,
+    /// Engine and version, e.g. `SQLite 3.46.1` or `PostgreSQL 17.2`.
+    pub database: String,
     pub migrations_applied: usize,
 }
 

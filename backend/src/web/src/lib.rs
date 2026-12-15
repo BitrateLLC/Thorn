@@ -19,12 +19,14 @@ use shared::security::LoginRateLimiter;
 use shared::startup::env_bool;
 use std::path::PathBuf;
 use std::time::Duration;
-use thorn_data::SqliteConnection;
+use thorn_data::Database;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Clone)]
 pub struct AppState {
+    /// The panel database; repositories hold their own clones.
+    pub db: Database,
     pub machines: MachineRepository,
     pub nodes: NodeRepository,
     pub logs: SyncLogRepository,
@@ -41,7 +43,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn from_connection(conn: SqliteConnection) -> Self {
+    pub fn from_connection(conn: Database) -> Self {
         Self::with_options(
             conn,
             env_bool("THORN_TRUST_PROXY", false),
@@ -49,8 +51,9 @@ impl AppState {
         )
     }
 
-    pub fn with_options(conn: SqliteConnection, trust_proxy: bool, allow_register: bool) -> Self {
+    pub fn with_options(conn: Database, trust_proxy: bool, allow_register: bool) -> Self {
         Self {
+            db: conn.clone(),
             machines: MachineRepository::new(conn.clone()),
             nodes: NodeRepository::new(conn.clone()),
             logs: SyncLogRepository::new(conn.clone()),

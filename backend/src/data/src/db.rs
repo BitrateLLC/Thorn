@@ -1,178 +1,33 @@
-//! Zero-C-compiler SQLite 3 driver backed by dynamic loading of the host OS SQLite
-//! shared library (`winsqlite3.dll` / `sqlite3.dll` on Windows, `libsqlite3.so.0` on
-//! Linux, `libsqlite3.dylib` on macOS).
+//! Database handle shared by every repository. Thorn runs on SQLite (default) or
+//! PostgreSQL; both sit behind the same small synchronous API, and SQL is written once
+//! with `?N` placeholders.
 
-use libloading::Library;
-use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
-use std::path::Path;
-use std::ptr;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use crate::postgres::{PgConn, PgTx};
+use crate::sqlite::{SqliteConn, SqliteTx};
+use std::path::PathBuf;
 
-pub const SQLITE_OK: c_int = 0;
-pub const SQLITE_ROW: c_int = 100;
-pub const SQLITE_DONE: c_int = 101;
-
-const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
-const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
-const SQLITE_OPEN_FULLMUTEX: c_int = 0x0001_0000;
-
-const SQLITE_INTEGER: c_int = 1;
-const SQLITE_FLOAT: c_int = 2;
-const SQLITE_TEXT: c_int = 3;
-const SQLITE_BLOB: c_int = 4;
-const SQLITE_NULL: c_int = 5;
-
-#[repr(C)]
-struct Sqlite3Raw {
-    _private: [u8; 0],
+/// Which database to open. Built from `THORN_DB_TYPE` and friends by the panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DbConfig {
+    /// A SQLite file (`:memory:` for an in-memory database).
+    Sqlite { path: PathBuf },
+    /// A PostgreSQL connection string, e.g. `postgres://thorn:secret@db:5432/thorn`.
+    Postgres { url: String },
 }
 
-#[repr(C)]
-struct Sqlite3StmtRaw {
-    _private: [u8; 0],
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbKind {
+    Sqlite,
+    Postgres,
 }
 
-type DestructorFn = Option<unsafe extern "C" fn(*mut c_void)>;
-
-struct SqliteApi {
-    _lib: Library,
-    libversion: unsafe extern "C" fn() -> *const c_char,
-    open_v2:
-        unsafe extern "C" fn(*const c_char, *mut *mut Sqlite3Raw, c_int, *const c_char) -> c_int,
-    close_v2: unsafe extern "C" fn(*mut Sqlite3Raw) -> c_int,
-    busy_timeout: unsafe extern "C" fn(*mut Sqlite3Raw, c_int) -> c_int,
-    exec: unsafe extern "C" fn(
-        *mut Sqlite3Raw,
-        *const c_char,
-        Option<
-            unsafe extern "C" fn(*mut c_void, c_int, *mut *mut c_char, *mut *mut c_char) -> c_int,
-        >,
-        *mut c_void,
-        *mut *mut c_char,
-    ) -> c_int,
-    free: unsafe extern "C" fn(*mut c_void),
-    prepare_v2: unsafe extern "C" fn(
-        *mut Sqlite3Raw,
-        *const c_char,
-        c_int,
-        *mut *mut Sqlite3StmtRaw,
-        *mut *const c_char,
-    ) -> c_int,
-    step: unsafe extern "C" fn(*mut Sqlite3StmtRaw) -> c_int,
-    finalize: unsafe extern "C" fn(*mut Sqlite3StmtRaw) -> c_int,
-    bind_null: unsafe extern "C" fn(*mut Sqlite3StmtRaw, c_int) -> c_int,
-    bind_int64: unsafe extern "C" fn(*mut Sqlite3StmtRaw, c_int, i64) -> c_int,
-    bind_double: unsafe extern "C" fn(*mut Sqlite3StmtRaw, c_int, c_double) -> c_int,
-    bind_text: unsafe extern "C" fn(
-        *mut Sqlite3StmtRaw,
-        c_int,
-        *const c_char,
-        c_int,
-        DestructorFn,
-    ) -> c_int,
-    column_count: unsafe extern "C" fn(*mut Sqlite3StmtRaw) -> c_int,
-    column_type: unsafe extern "C" fn(*mut Sqlite3StmtRaw, c_int) -> c_int,
-    column_int64: unsafe extern "C" fn(*mut Sqlite3StmtRaw, c_int) -> i64,
-    column_double: unsafe extern "C" fn(*mut Sqlite3StmtRaw, c_int) -> c_double,
-    column_text: unsafe extern "C" fn(*mut Sqlite3StmtRaw, c_int) -> *const u8,
-    column_bytes: unsafe extern "C" fn(*mut Sqlite3StmtRaw, c_int) -> c_int,
-    last_insert_rowid: unsafe extern "C" fn(*mut Sqlite3Raw) -> i64,
-    changes: unsafe extern "C" fn(*mut Sqlite3Raw) -> c_int,
-    errmsg: unsafe extern "C" fn(*mut Sqlite3Raw) -> *const c_char,
-}
-
-unsafe impl Send for SqliteApi {}
-unsafe impl Sync for SqliteApi {}
-
-static SQLITE_API: OnceLock<Result<SqliteApi, String>> = OnceLock::new();
-
-fn sqlite_transient() -> DestructorFn {
-    // SQLITE_TRANSIENT is ((sqlite3_destructor_type)-1) in sqlite3.h
-    unsafe { std::mem::transmute::<isize, DestructorFn>(-1isize) }
-}
-
-fn load_api() -> Result<&'static SqliteApi, String> {
-    let res = SQLITE_API.get_or_init(|| {
-        let mut candidates: Vec<String> = Vec::new();
-        if let Ok(custom) = std::env::var("THORN_SQLITE_LIB") {
-            if !custom.trim().is_empty() {
-                candidates.push(custom);
-            }
+impl DbKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+            Self::Postgres => "postgres",
         }
-        #[cfg(target_os = "windows")]
-        {
-            candidates.push("sqlite3.dll".to_string());
-            candidates.push("winsqlite3.dll".to_string());
-        }
-        #[cfg(target_os = "linux")]
-        {
-            candidates.push("libsqlite3.so.0".to_string());
-            candidates.push("libsqlite3.so".to_string());
-        }
-        #[cfg(target_os = "macos")]
-        {
-            candidates.push("libsqlite3.dylib".to_string());
-            candidates.push("/usr/lib/libsqlite3.dylib".to_string());
-        }
-
-        let mut last_err = String::new();
-        let mut loaded: Option<Library> = None;
-        for name in &candidates {
-            match unsafe { Library::new(name) } {
-                Ok(lib) => {
-                    loaded = Some(lib);
-                    break;
-                }
-                Err(e) => {
-                    last_err = format!("{name}: {e}");
-                }
-            }
-        }
-        let lib = loaded.ok_or_else(|| {
-            format!(
-                "failed to load SQLite shared library (tried {}): {}",
-                candidates.join(", "),
-                last_err
-            )
-        })?;
-
-        macro_rules! sym {
-            ($name:literal) => {
-                *unsafe { lib.get($name) }.map_err(|e| {
-                    format!("missing symbol {}: {e}", String::from_utf8_lossy($name))
-                })?
-            };
-        }
-
-        let api = SqliteApi {
-            libversion: sym!(b"sqlite3_libversion\0"),
-            open_v2: sym!(b"sqlite3_open_v2\0"),
-            close_v2: sym!(b"sqlite3_close_v2\0"),
-            busy_timeout: sym!(b"sqlite3_busy_timeout\0"),
-            exec: sym!(b"sqlite3_exec\0"),
-            free: sym!(b"sqlite3_free\0"),
-            prepare_v2: sym!(b"sqlite3_prepare_v2\0"),
-            step: sym!(b"sqlite3_step\0"),
-            finalize: sym!(b"sqlite3_finalize\0"),
-            bind_null: sym!(b"sqlite3_bind_null\0"),
-            bind_int64: sym!(b"sqlite3_bind_int64\0"),
-            bind_double: sym!(b"sqlite3_bind_double\0"),
-            bind_text: sym!(b"sqlite3_bind_text\0"),
-            column_count: sym!(b"sqlite3_column_count\0"),
-            column_type: sym!(b"sqlite3_column_type\0"),
-            column_int64: sym!(b"sqlite3_column_int64\0"),
-            column_double: sym!(b"sqlite3_column_double\0"),
-            column_text: sym!(b"sqlite3_column_text\0"),
-            column_bytes: sym!(b"sqlite3_column_bytes\0"),
-            last_insert_rowid: sym!(b"sqlite3_last_insert_rowid\0"),
-            changes: sym!(b"sqlite3_changes\0"),
-            errmsg: sym!(b"sqlite3_errmsg\0"),
-            _lib: lib,
-        };
-        Ok(api)
-    });
-
-    res.as_ref().map_err(Clone::clone)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -252,6 +107,15 @@ pub struct SqlRow {
 }
 
 impl SqlRow {
+    pub(crate) fn new(cols: Vec<SqlValue>) -> Self {
+        Self { cols }
+    }
+
+    /// The row's values, in column order.
+    pub fn into_values(self) -> Vec<SqlValue> {
+        self.cols
+    }
+
     pub fn get_i64(&self, idx: usize) -> Result<i64, String> {
         match self.cols.get(idx) {
             Some(SqlValue::Int(v)) => Ok(*v),
@@ -292,403 +156,142 @@ impl SqlRow {
     }
 }
 
-struct ConnGuard {
-    api: &'static SqliteApi,
-    raw: *mut Sqlite3Raw,
-}
-
-unsafe impl Send for ConnGuard {}
-
-impl Drop for ConnGuard {
-    fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe {
-                (self.api.close_v2)(self.raw);
-            }
-            self.raw = ptr::null_mut();
-        }
-    }
-}
-
-struct StmtGuard {
-    api: &'static SqliteApi,
-    raw: *mut Sqlite3StmtRaw,
-}
-
-impl Drop for StmtGuard {
-    fn drop(&mut self) {
-        if !self.raw.is_null() {
-            unsafe {
-                (self.api.finalize)(self.raw);
-            }
-        }
-    }
-}
-
-/// Thread-safe handle to a SQLite database connection.
+/// Thread-safe, cloneable handle to the panel database.
 #[derive(Clone)]
-pub struct SqliteConnection {
-    inner: Arc<Mutex<ConnGuard>>,
+pub struct Database {
+    inner: Backend,
 }
 
-impl SqliteConnection {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
-        let api = load_api()?;
-        let path_ref = path.as_ref();
-        if path_ref != Path::new(":memory:") {
-            if let Some(parent) = path_ref.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).map_err(|e| {
-                        format!("failed to create db dir '{}': {e}", parent.display())
-                    })?;
-                }
-            }
-        }
-        let path_str = path_ref.to_string_lossy().into_owned();
-        let c_path = CString::new(path_str.clone())
-            .map_err(|_| format!("invalid SQLite path containing NUL: '{path_str}'"))?;
+#[derive(Clone)]
+enum Backend {
+    Sqlite(SqliteConn),
+    Postgres(PgConn),
+}
 
-        let mut raw: *mut Sqlite3Raw = ptr::null_mut();
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
-        let rc = unsafe { (api.open_v2)(c_path.as_ptr(), &mut raw, flags, ptr::null()) };
-        if rc != SQLITE_OK {
-            let msg = if !raw.is_null() {
-                let err = unsafe {
-                    CStr::from_ptr((api.errmsg)(raw))
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                unsafe {
-                    (api.close_v2)(raw);
-                }
-                err
-            } else {
-                format!("sqlite3_open_v2 failed with code {rc}")
-            };
-            return Err(msg);
+impl Database {
+    pub fn open(cfg: &DbConfig) -> Result<Self, String> {
+        match cfg {
+            DbConfig::Sqlite { path } => Self::open_sqlite(path),
+            DbConfig::Postgres { url } => Self::open_postgres(url),
         }
-
-        unsafe {
-            (api.busy_timeout)(raw, 5_000);
-        }
-
-        let conn = Self {
-            inner: Arc::new(Mutex::new(ConnGuard { api, raw })),
-        };
-        conn.exec_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;",
-        )?;
-        Ok(conn)
     }
 
-    pub fn sqlite_version() -> Result<String, String> {
-        let api = load_api()?;
-        let ptr = unsafe { (api.libversion)() };
-        if ptr.is_null() {
-            return Ok("unknown".to_string());
+    pub fn open_sqlite(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        Ok(Self {
+            inner: Backend::Sqlite(SqliteConn::open(path)?),
+        })
+    }
+
+    pub fn open_postgres(url: &str) -> Result<Self, String> {
+        Ok(Self {
+            inner: Backend::Postgres(PgConn::open(url)?),
+        })
+    }
+
+    pub fn kind(&self) -> DbKind {
+        match &self.inner {
+            Backend::Sqlite(_) => DbKind::Sqlite,
+            Backend::Postgres(_) => DbKind::Postgres,
         }
-        Ok(unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() })
+    }
+
+    /// Engine and version for status pages, e.g. `SQLite 3.46.1` or `PostgreSQL 17.2`.
+    pub fn version(&self) -> Result<String, String> {
+        match &self.inner {
+            Backend::Sqlite(_) => Ok(format!("SQLite {}", SqliteConn::sqlite_version()?)),
+            Backend::Postgres(c) => Ok(format!("PostgreSQL {}", c.server_version()?)),
+        }
     }
 
     /// Execute one or more semicolon-separated SQL statements without bound parameters.
     pub fn exec_batch(&self, sql: &str) -> Result<(), String> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| "sqlite mutex poisoned".to_string())?;
-        exec_batch_locked(&guard, sql)
+        match &self.inner {
+            Backend::Sqlite(c) => c.exec_batch(sql),
+            Backend::Postgres(c) => c.exec_batch(sql),
+        }
     }
 
-    /// Execute a single DML statement and return `(rows_affected, last_insert_rowid)`.
+    /// Execute a single DML statement and return `(rows_affected, last_insert_id)`.
     pub fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(usize, i64), String> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| "sqlite mutex poisoned".to_string())?;
-        execute_locked(&guard, sql, params)
+        match &self.inner {
+            Backend::Sqlite(c) => c.execute(sql, params),
+            Backend::Postgres(c) => c.execute(sql, params),
+        }
     }
 
     /// Execute a SELECT query and collect all rows.
     pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, String> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| "sqlite mutex poisoned".to_string())?;
-        query_locked(&guard, sql, params)
+        match &self.inner {
+            Backend::Sqlite(c) => c.query(sql, params),
+            Backend::Postgres(c) => c.query(sql, params),
+        }
     }
 
     pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Option<SqlRow>, String> {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| "sqlite mutex poisoned".to_string())?;
-        query_one_locked(&guard, sql, params)
+        match &self.inner {
+            Backend::Sqlite(c) => c.query_one(sql, params),
+            Backend::Postgres(c) => c.query_one(sql, params),
+        }
     }
 
-    /// Runs a closure inside an exclusive `BEGIN IMMEDIATE ... COMMIT` transaction.
-    ///
-    /// Holds the connection mutex continuously from `BEGIN IMMEDIATE` through `COMMIT` or
-    /// `ROLLBACK`, preventing concurrent writes on cloned handles from interleaving into
-    /// this transaction or triggering nested-transaction errors.
+    /// Runs a closure inside a transaction that holds the connection for its whole length,
+    /// so writes on cloned handles never interleave with it. Commits on `Ok`, rolls back on
+    /// `Err`.
     pub fn transaction<T, F>(&self, f: F) -> Result<T, String>
     where
         F: FnOnce(&SqlTx<'_>) -> Result<T, String>,
     {
-        let guard = self
-            .inner
-            .lock()
-            .map_err(|_| "sqlite mutex poisoned".to_string())?;
-        let tx = SqlTx { guard };
-        tx.exec_batch("BEGIN IMMEDIATE;")?;
-        match f(&tx) {
-            Ok(val) => {
-                if let Err(commit_err) = tx.exec_batch("COMMIT;") {
-                    let _ = tx.exec_batch("ROLLBACK;");
-                    return Err(commit_err);
-                }
-                Ok(val)
-            }
-            Err(err) => {
-                let _ = tx.exec_batch("ROLLBACK;");
-                Err(err)
-            }
+        match &self.inner {
+            Backend::Sqlite(c) => c.transaction(|tx| {
+                f(&SqlTx {
+                    inner: TxBackend::Sqlite(tx),
+                })
+            }),
+            Backend::Postgres(c) => c.transaction(|tx| {
+                f(&SqlTx {
+                    inner: TxBackend::Postgres(tx),
+                })
+            }),
         }
     }
 }
 
-/// Exclusive handle to an active SQLite transaction (holds the connection lock until drop).
+/// Exclusive handle to an active transaction (holds the connection lock until it ends).
 pub struct SqlTx<'a> {
-    guard: MutexGuard<'a, ConnGuard>,
+    inner: TxBackend<'a>,
+}
+
+enum TxBackend<'a> {
+    Sqlite(&'a SqliteTx<'a>),
+    Postgres(&'a PgTx<'a>),
 }
 
 impl SqlTx<'_> {
     pub fn exec_batch(&self, sql: &str) -> Result<(), String> {
-        exec_batch_locked(&self.guard, sql)
+        match &self.inner {
+            TxBackend::Sqlite(t) => t.exec_batch(sql),
+            TxBackend::Postgres(t) => t.exec_batch(sql),
+        }
     }
 
     pub fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(usize, i64), String> {
-        execute_locked(&self.guard, sql, params)
+        match &self.inner {
+            TxBackend::Sqlite(t) => t.execute(sql, params),
+            TxBackend::Postgres(t) => t.execute(sql, params),
+        }
     }
 
     pub fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, String> {
-        query_locked(&self.guard, sql, params)
+        match &self.inner {
+            TxBackend::Sqlite(t) => t.query(sql, params),
+            TxBackend::Postgres(t) => t.query(sql, params),
+        }
     }
 
     pub fn query_one(&self, sql: &str, params: &[SqlValue]) -> Result<Option<SqlRow>, String> {
-        query_one_locked(&self.guard, sql, params)
-    }
-}
-
-fn exec_batch_locked(guard: &ConnGuard, sql: &str) -> Result<(), String> {
-    let c_sql = CString::new(sql).map_err(|_| "SQL contains NUL byte".to_string())?;
-    let mut err_ptr: *mut c_char = ptr::null_mut();
-    let rc = unsafe {
-        (guard.api.exec)(
-            guard.raw,
-            c_sql.as_ptr(),
-            None,
-            ptr::null_mut(),
-            &mut err_ptr,
-        )
-    };
-    if rc != SQLITE_OK {
-        let msg = if !err_ptr.is_null() {
-            let s = unsafe { CStr::from_ptr(err_ptr).to_string_lossy().into_owned() };
-            unsafe {
-                (guard.api.free)(err_ptr as *mut c_void);
-            }
-            s
-        } else {
-            last_error(guard.api, guard.raw)
-        };
-        return Err(format!("SQLite exec error (rc={rc}): {msg}"));
-    }
-    Ok(())
-}
-
-fn execute_locked(
-    guard: &ConnGuard,
-    sql: &str,
-    params: &[SqlValue],
-) -> Result<(usize, i64), String> {
-    let stmt = prepare_and_bind(guard.api, guard.raw, sql, params)?;
-    let rc = unsafe { (guard.api.step)(stmt.raw) };
-    if rc != SQLITE_DONE && rc != SQLITE_ROW {
-        return Err(format!(
-            "SQLite step error (rc={rc}): {}",
-            last_error(guard.api, guard.raw)
-        ));
-    }
-    let changes = unsafe { (guard.api.changes)(guard.raw) } as usize;
-    let last_id = unsafe { (guard.api.last_insert_rowid)(guard.raw) };
-    Ok((changes, last_id))
-}
-
-fn query_locked(guard: &ConnGuard, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, String> {
-    let stmt = prepare_and_bind(guard.api, guard.raw, sql, params)?;
-    let col_count = unsafe { (guard.api.column_count)(stmt.raw) } as usize;
-    let mut rows = Vec::new();
-    loop {
-        let rc = unsafe { (guard.api.step)(stmt.raw) };
-        match rc {
-            SQLITE_ROW => {
-                let mut cols = Vec::with_capacity(col_count);
-                for i in 0..col_count {
-                    let ci = i as c_int;
-                    let col_type = unsafe { (guard.api.column_type)(stmt.raw, ci) };
-                    let val = match col_type {
-                        SQLITE_NULL => SqlValue::Null,
-                        SQLITE_INTEGER => {
-                            SqlValue::Int(unsafe { (guard.api.column_int64)(stmt.raw, ci) })
-                        }
-                        SQLITE_FLOAT => {
-                            SqlValue::Float(unsafe { (guard.api.column_double)(stmt.raw, ci) })
-                        }
-                        SQLITE_TEXT | SQLITE_BLOB => {
-                            let ptr = unsafe { (guard.api.column_text)(stmt.raw, ci) };
-                            let len = unsafe { (guard.api.column_bytes)(stmt.raw, ci) } as usize;
-                            if ptr.is_null() || len == 0 {
-                                SqlValue::Text(String::new())
-                            } else {
-                                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
-                                SqlValue::Text(String::from_utf8_lossy(bytes).into_owned())
-                            }
-                        }
-                        _ => SqlValue::Null,
-                    };
-                    cols.push(val);
-                }
-                rows.push(SqlRow { cols });
-            }
-            SQLITE_DONE => break,
-            other => {
-                return Err(format!(
-                    "SQLite query error (rc={other}): {}",
-                    last_error(guard.api, guard.raw)
-                ));
-            }
+        match &self.inner {
+            TxBackend::Sqlite(t) => t.query_one(sql, params),
+            TxBackend::Postgres(t) => t.query_one(sql, params),
         }
-    }
-    Ok(rows)
-}
-
-fn query_one_locked(
-    guard: &ConnGuard,
-    sql: &str,
-    params: &[SqlValue],
-) -> Result<Option<SqlRow>, String> {
-    let mut rows = query_locked(guard, sql, params)?;
-    if rows.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(rows.swap_remove(0)))
-    }
-}
-
-fn prepare_and_bind(
-    api: &'static SqliteApi,
-    db: *mut Sqlite3Raw,
-    sql: &str,
-    params: &[SqlValue],
-) -> Result<StmtGuard, String> {
-    let c_sql = CString::new(sql).map_err(|_| "SQL contains NUL byte".to_string())?;
-    let mut stmt: *mut Sqlite3StmtRaw = ptr::null_mut();
-    let rc = unsafe { (api.prepare_v2)(db, c_sql.as_ptr(), -1, &mut stmt, ptr::null_mut()) };
-    if rc != SQLITE_OK || stmt.is_null() {
-        return Err(format!(
-            "SQLite prepare error (rc={rc}): {} [sql={sql}]",
-            last_error(api, db)
-        ));
-    }
-    let guard = StmtGuard { api, raw: stmt };
-
-    for (idx, param) in params.iter().enumerate() {
-        let pos = (idx + 1) as c_int;
-        let bind_rc = match param {
-            SqlValue::Null => unsafe { (api.bind_null)(guard.raw, pos) },
-            SqlValue::Int(v) => unsafe { (api.bind_int64)(guard.raw, pos, *v) },
-            SqlValue::Float(v) => unsafe { (api.bind_double)(guard.raw, pos, *v) },
-            SqlValue::Text(s) => unsafe {
-                (api.bind_text)(
-                    guard.raw,
-                    pos,
-                    s.as_ptr() as *const c_char,
-                    s.len() as c_int,
-                    sqlite_transient(),
-                )
-            },
-        };
-        if bind_rc != SQLITE_OK {
-            return Err(format!(
-                "SQLite bind error at param {pos} (rc={bind_rc}): {}",
-                last_error(api, db)
-            ));
-        }
-    }
-
-    Ok(guard)
-}
-
-fn last_error(api: &'static SqliteApi, db: *mut Sqlite3Raw) -> String {
-    if db.is_null() {
-        return "null sqlite handle".to_string();
-    }
-    let ptr = unsafe { (api.errmsg)(db) };
-    if ptr.is_null() {
-        "unknown sqlite error".to_string()
-    } else {
-        unsafe { CStr::from_ptr(ptr).to_string_lossy().into_owned() }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    #[test]
-    fn concurrent_transaction_rollback_does_not_revert_independent_write() {
-        let conn = SqliteConnection::open(":memory:").expect("open sqlite");
-        conn.exec_batch("CREATE TABLE items (name TEXT NOT NULL);")
-            .expect("create table");
-
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let conn_a = conn.clone();
-        let conn_b = conn.clone();
-
-        let thread_a = std::thread::spawn(move || {
-            let res: Result<(), String> = conn_a.transaction(|tx| {
-                tx.execute(
-                    "INSERT INTO items (name) VALUES (?1)",
-                    &[SqlValue::from("rolled_back")],
-                )?;
-                let _ = entered_tx.send(());
-                std::thread::sleep(Duration::from_millis(80));
-                Err("intentional rollback".to_string())
-            });
-            assert!(res.is_err());
-        });
-
-        entered_rx.recv().expect("thread A entered transaction");
-
-        let thread_b = std::thread::spawn(move || {
-            let (changes, _) = conn_b
-                .execute(
-                    "INSERT INTO items (name) VALUES (?1)",
-                    &[SqlValue::from("committed")],
-                )
-                .expect("independent write succeeds");
-            assert_eq!(changes, 1);
-        });
-
-        thread_a.join().expect("join A");
-        thread_b.join().expect("join B");
-
-        let rows = conn
-            .query("SELECT name FROM items ORDER BY name ASC", &[])
-            .expect("query items");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].get_string(0).unwrap(), "committed");
     }
 }

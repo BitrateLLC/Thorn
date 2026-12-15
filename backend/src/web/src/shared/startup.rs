@@ -1,20 +1,19 @@
 use std::path::PathBuf;
+use thorn_data::DbConfig;
 
 #[derive(Debug, Clone)]
 pub struct PanelConfig {
     pub bind: String,
-    pub db_path: PathBuf,
+    pub database: DbConfig,
     pub static_dir: Option<PathBuf>,
     pub trust_proxy: bool,
     pub allow_register: bool,
 }
 
 impl PanelConfig {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> Result<Self, String> {
         let bind = std::env::var("THORN_BIND").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
-        let db_path = std::env::var("THORN_DB_PATH")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("data/thorn.db"));
+        let database = database_from_env(|key| std::env::var(key).ok())?;
         let static_dir = std::env::var("THORN_STATIC_DIR")
             .ok()
             .filter(|s| !s.trim().is_empty())
@@ -22,13 +21,57 @@ impl PanelConfig {
         let trust_proxy = env_bool("THORN_TRUST_PROXY", false);
         let allow_register = env_bool("THORN_ALLOW_REGISTER", false);
 
-        Self {
+        Ok(Self {
             bind,
-            db_path,
+            database,
             static_dir,
             trust_proxy,
             allow_register,
-        }
+        })
+    }
+}
+
+/// Picks the database from `THORN_DB_TYPE`:
+///
+/// * `sqlite` (default): file at `THORN_DB_PATH` (default `data/thorn.db`).
+/// * `postgres` / `postgresql` / `pg`: server at `THORN_DATABASE_URL`, e.g.
+///   `postgres://thorn:secret@db:5432/thorn`.
+pub fn database_from_env(var: impl Fn(&str) -> Option<String>) -> Result<DbConfig, String> {
+    let var = |key: &str| {
+        var(key)
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    let kind = var("THORN_DB_TYPE").unwrap_or_else(|| "sqlite".into());
+    match kind.to_ascii_lowercase().as_str() {
+        "sqlite" | "sqlite3" => Ok(DbConfig::Sqlite {
+            path: var("THORN_DB_PATH")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("data/thorn.db")),
+        }),
+        "postgres" | "postgresql" | "pg" => match var("THORN_DATABASE_URL") {
+            Some(url) => Ok(DbConfig::Postgres { url }),
+            None => Err("THORN_DB_TYPE=postgres needs THORN_DATABASE_URL, \
+                 e.g. postgres://thorn:secret@db:5432/thorn"
+                .into()),
+        },
+        other => Err(format!(
+            "unknown THORN_DB_TYPE '{other}'; use sqlite or postgres"
+        )),
+    }
+}
+
+/// The connection string with its password masked, for logs.
+pub fn redact_database_url(url: &str) -> String {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return url.to_string();
+    };
+    let Some((userinfo, host)) = rest.split_once('@') else {
+        return url.to_string();
+    };
+    match userinfo.split_once(':') {
+        Some((user, _)) => format!("{scheme}://{user}:***@{host}"),
+        None => url.to_string(),
     }
 }
 
@@ -40,5 +83,58 @@ pub fn env_bool(key: &str, default: bool) -> bool {
             _ => default,
         },
         Err(_) => default,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn pick(vars: &[(&str, &str)]) -> Result<DbConfig, String> {
+        let vars: HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        database_from_env(|k| vars.get(k).cloned())
+    }
+
+    #[test]
+    fn database_type_comes_from_the_environment() {
+        assert_eq!(
+            pick(&[]).unwrap(),
+            DbConfig::Sqlite {
+                path: "data/thorn.db".into()
+            }
+        );
+        assert_eq!(
+            pick(&[("THORN_DB_TYPE", "SQLite"), ("THORN_DB_PATH", "/data/x.db")]).unwrap(),
+            DbConfig::Sqlite {
+                path: "/data/x.db".into()
+            }
+        );
+        let url = "postgres://thorn:pw@db:5432/thorn";
+        assert_eq!(
+            pick(&[("THORN_DB_TYPE", "postgres"), ("THORN_DATABASE_URL", url)]).unwrap(),
+            DbConfig::Postgres { url: url.into() }
+        );
+        assert!(
+            pick(&[("THORN_DB_TYPE", "pg")])
+                .unwrap_err()
+                .contains("THORN_DATABASE_URL")
+        );
+        assert!(pick(&[("THORN_DB_TYPE", "mysql")]).is_err());
+    }
+
+    #[test]
+    fn database_url_password_is_masked() {
+        assert_eq!(
+            redact_database_url("postgres://thorn:s3cr3t@db:5432/thorn?sslmode=disable"),
+            "postgres://thorn:***@db:5432/thorn?sslmode=disable"
+        );
+        assert_eq!(
+            redact_database_url("postgres://db/thorn"),
+            "postgres://db/thorn"
+        );
     }
 }

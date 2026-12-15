@@ -13,7 +13,7 @@ license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 # ---- 内部 Workspace Crate ----
-thorn-data = { path = "src/data" }                                                   # SQLite 数据层、迁移与实体
+thorn-data = { path = "src/data" }                                                   # SQLite / PostgreSQL 数据层、迁移与实体
 
 # ---- 异步运行时与流处理 ----
 tokio = { version = "1", features = ["full"] }                                       # 异步运行时（网络 / 定时器 / 并发任务）
@@ -30,6 +30,9 @@ chrono = { version = "0.4", features = ["serde"] }                              
 
 # ---- 数据库与安全工具 ----
 libloading = "0.8"                                                                   # 动态加载系统原生 SQLite 3 共享库（零 C 编译依赖）
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] } # 纯 Rust PostgreSQL 客户端（可选数据库，THORN_DB_TYPE=postgres）
+futures-executor = "0.3"                                                             # 在同步数据层里等待 PostgreSQL 查询完成
+bytes = "1"                                                                          # PostgreSQL 参数二进制编码
 sha2 = "0.10"                                                                        # SQL 迁移脚本 SHA-256 校验和
 x25519-dalek = { version = "2", features = ["static_secrets"] }                       # 由 Reality 私钥推导订阅所需公钥
 rand = "0.9"                                                                         # 生成安全随机 Machine Token

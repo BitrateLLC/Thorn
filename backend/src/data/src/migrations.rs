@@ -1,6 +1,10 @@
-//! Embedded transactional SQLite migration runner with SHA-256 checksum verification.
+//! Embedded transactional migration runner with SHA-256 checksum verification.
+//!
+//! SQLite and PostgreSQL keep separate migration lists. PostgreSQL starts from one
+//! baseline (`migrations/postgres/0021_baseline.sql`) equal to the SQLite schema after
+//! 0021; every later migration needs a file in both lists under the same version.
 
-use crate::db::{SqlValue, SqliteConnection};
+use crate::db::{Database, DbKind, SqlValue};
 use chrono::Utc;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -128,6 +132,20 @@ pub const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+pub const POSTGRES_MIGRATIONS: &[Migration] = &[Migration {
+    version: 21,
+    name: "0021_postgres_baseline",
+    sql: include_str!("../../../migrations/postgres/0021_baseline.sql"),
+}];
+
+/// The migrations that apply to this database's engine.
+pub fn migrations_for(kind: DbKind) -> &'static [Migration] {
+    match kind {
+        DbKind::Sqlite => MIGRATIONS,
+        DbKind::Postgres => POSTGRES_MIGRATIONS,
+    }
+}
+
 fn checksum_hex(sql: &str) -> String {
     let normalized = sql.replace("\r\n", "\n");
     let digest = Sha256::digest(normalized.as_bytes());
@@ -139,15 +157,19 @@ fn checksum_hex(sql: &str) -> String {
     out
 }
 
-pub fn run_migrations(conn: &SqliteConnection) -> Result<Vec<AppliedMigration>, String> {
-    conn.exec_batch(
+pub fn run_migrations(conn: &Database) -> Result<Vec<AppliedMigration>, String> {
+    let int = match conn.kind() {
+        DbKind::Sqlite => "INTEGER",
+        DbKind::Postgres => "BIGINT",
+    };
+    conn.exec_batch(&format!(
         "CREATE TABLE IF NOT EXISTS _schema_migrations (
-            version INTEGER PRIMARY KEY,
+            version {int} PRIMARY KEY,
             name TEXT NOT NULL,
             checksum TEXT NOT NULL,
-            applied_at INTEGER NOT NULL
-        );",
-    )?;
+            applied_at {int} NOT NULL
+        );"
+    ))?;
 
     let existing_rows = conn.query(
         "SELECT version, name, checksum, applied_at FROM _schema_migrations ORDER BY version ASC",
@@ -164,7 +186,7 @@ pub fn run_migrations(conn: &SqliteConnection) -> Result<Vec<AppliedMigration>, 
         applied_map.insert(m.version, m);
     }
 
-    for migration in MIGRATIONS {
+    for migration in migrations_for(conn.kind()) {
         let expected_checksum = checksum_hex(migration.sql);
         if let Some(existing) = applied_map.get(&migration.version) {
             if existing.checksum != expected_checksum {
@@ -200,7 +222,7 @@ pub fn run_migrations(conn: &SqliteConnection) -> Result<Vec<AppliedMigration>, 
     list_applied_migrations(conn)
 }
 
-pub fn list_applied_migrations(conn: &SqliteConnection) -> Result<Vec<AppliedMigration>, String> {
+pub fn list_applied_migrations(conn: &Database) -> Result<Vec<AppliedMigration>, String> {
     let rows = conn.query(
         "SELECT version, name, checksum, applied_at FROM _schema_migrations ORDER BY version ASC",
         &[],
@@ -221,7 +243,7 @@ pub fn list_applied_migrations(conn: &SqliteConnection) -> Result<Vec<AppliedMig
 mod tests {
     use super::*;
 
-    fn grants_of(conn: &SqliteConnection, slug: &str) -> Vec<String> {
+    fn grants_of(conn: &Database, slug: &str) -> Vec<String> {
         conn.query(
             "SELECT gp.permission_code || '=' || gp.effect
              FROM permission_group_permissions gp
@@ -238,7 +260,7 @@ mod tests {
 
     #[test]
     fn structured_permissions_migration_carries_grants_and_policies_over() {
-        let conn = SqliteConnection::open(":memory:").unwrap();
+        let conn = Database::open_sqlite(":memory:").unwrap();
         let (old, rest) = MIGRATIONS.split_at(10);
         assert_eq!(rest[0].name, "0011_structured_permissions");
         for m in old {
@@ -365,7 +387,7 @@ mod tests {
 
     #[test]
     fn page_access_migration_keeps_what_each_group_could_see() {
-        let conn = SqliteConnection::open(":memory:").unwrap();
+        let conn = Database::open_sqlite(":memory:").unwrap();
         let (old, rest) = MIGRATIONS.split_at(11);
         assert_eq!(rest[0].name, "0012_page_access_permissions");
         for m in old {
@@ -436,7 +458,7 @@ mod tests {
     }
     #[test]
     fn entry_permissions_become_read() {
-        let conn = SqliteConnection::open(":memory:").unwrap();
+        let conn = Database::open_sqlite(":memory:").unwrap();
         let (old, rest) = MIGRATIONS.split_at(15);
         assert_eq!(rest[0].name, "0016_entry_is_read");
         for m in old {
@@ -499,7 +521,7 @@ mod tests {
     }
     #[test]
     fn revenue_and_sync_fold_into_read_and_update() {
-        let conn = SqliteConnection::open(":memory:").unwrap();
+        let conn = Database::open_sqlite(":memory:").unwrap();
         let (old, rest) = MIGRATIONS.split_at(16);
         assert_eq!(rest[0].name, "0017_fold_revenue_and_sync");
         for m in old {
@@ -555,7 +577,7 @@ mod tests {
     }
     #[test]
     fn routes_survive_the_forward_mode_rebuild() {
-        let conn = SqliteConnection::open(":memory:").unwrap();
+        let conn = Database::open_sqlite(":memory:").unwrap();
         let (old, rest) = MIGRATIONS.split_at(19);
         assert_eq!(rest[0].name, "0020_forward_routes");
         for m in old {
@@ -609,7 +631,7 @@ mod tests {
 
     #[test]
     fn user_subscriptions_fold_into_orders() {
-        let conn = SqliteConnection::open(":memory:").unwrap();
+        let conn = Database::open_sqlite(":memory:").unwrap();
         let (old, rest) = MIGRATIONS.split_at(18);
         assert_eq!(rest[0].name, "0019_coupons_and_tickets");
         for m in old {

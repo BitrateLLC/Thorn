@@ -1,7 +1,7 @@
 use super::contracts::NotificationSettings;
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
-use thorn_data::{SqlValue, SqliteConnection};
+use thorn_data::{Database, SqlValue};
 
 const NOTIFICATIONS_KEY: &str = "notifications";
 pub const EXPIRY_REMINDER: &str = "expiry";
@@ -18,11 +18,11 @@ pub struct ExpiringSubscription {
 
 #[derive(Clone)]
 pub struct NotifyRepository {
-    conn: SqliteConnection,
+    conn: Database,
 }
 
 impl NotifyRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self { conn }
     }
 
@@ -113,8 +113,9 @@ impl NotifyRepository {
     ) -> AppResult<()> {
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO subscription_reminders (subscription_id, kind, expires_at, sent_at)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO subscription_reminders (subscription_id, kind, expires_at, sent_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT DO NOTHING",
                 &[
                     SqlValue::from(subscription_id),
                     SqlValue::from(kind),

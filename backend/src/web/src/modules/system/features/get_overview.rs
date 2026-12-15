@@ -2,7 +2,6 @@ use crate::AppState;
 use crate::modules::system::contracts::OverviewResponse;
 use crate::shared::errors::AppResult;
 use std::collections::HashSet;
-use thorn_data::SqliteConnection;
 use thorn_data::entities::MachineEntity;
 
 pub async fn get_overview(state: &AppState) -> AppResult<OverviewResponse> {
@@ -31,7 +30,7 @@ where
         .collect();
     let online = state.hub.online_machines().await;
     let migrations = state.logs.applied_migrations()?;
-    let sqlite_version = SqliteConnection::sqlite_version().unwrap_or_else(|_| "unknown".into());
+    let database = state.db.version().unwrap_or_else(|_| "unknown".into());
 
     let machines_online = machines
         .iter()
@@ -75,7 +74,7 @@ where
         active_conns,
         total_up,
         total_down,
-        sqlite_version,
+        database,
         migrations_applied: migrations.len(),
     })
 }

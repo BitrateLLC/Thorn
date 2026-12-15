@@ -1,7 +1,8 @@
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
-use thorn_data::{SqliteConnection, run_migrations};
+use thorn_data::migrations::migrations_for;
+use thorn_data::{Database, run_migrations};
 use thorn_web::modules::machines::contracts::CreateMachineReq;
 use thorn_web::modules::machines::features as machine_features;
 use thorn_web::modules::nodes::contracts::CreateNodeReq;
@@ -11,16 +12,47 @@ use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+/// A fresh, empty database for one test: in-memory SQLite, or — when
+/// `THORN_TEST_DATABASE_URL` is set — a new schema of its own on that PostgreSQL server,
+/// so the whole suite can run against either engine.
+fn test_db() -> Database {
+    test_pg().unwrap_or_else(|| Database::open_sqlite(":memory:").expect("open in-memory sqlite"))
+}
+
+/// A new, empty schema on the PostgreSQL server at `THORN_TEST_DATABASE_URL`, if set.
+fn test_pg() -> Option<Database> {
+    let url = std::env::var("THORN_TEST_DATABASE_URL")
+        .ok()
+        .filter(|u| !u.is_empty())?;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let schema = format!(
+        "t_{}_{}_{}",
+        std::process::id(),
+        chrono::Utc::now().timestamp_micros(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    Database::open_postgres(&url)
+        .expect("open postgres")
+        .exec_batch(&format!("CREATE SCHEMA {schema}"))
+        .expect("create test schema");
+    let sep = if url.contains('?') { '&' } else { '?' };
+    Some(
+        Database::open_postgres(&format!("{url}{sep}options=-csearch_path%3D{schema}"))
+            .expect("open postgres test schema"),
+    )
+}
+
 #[test]
 fn migrations_are_idempotent_and_persist_schema() {
-    let conn = SqliteConnection::open(":memory:").expect("open in-memory sqlite");
+    let conn = test_db();
+    let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
-    assert_eq!(first.len(), 21);
-    assert_eq!(first[0].version, 1);
-    assert_eq!(first[20].version, 21);
+    assert_eq!(first.len(), expected.len());
+    assert_eq!(first.last().unwrap().version, 21);
 
     let second = run_migrations(&conn).expect("second migration run");
-    assert_eq!(second.len(), 21);
+    assert_eq!(second.len(), expected.len());
 
     let stale: i64 = conn
         .query_one(
@@ -80,7 +112,7 @@ async fn setup_first_admin(app: &axum::Router, password: &str) -> String {
 async fn first_run_setup_creates_the_only_administrator() {
     use http::StatusCode;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let app = build_router(AppState::with_options(conn, false, true), None);
 
@@ -147,7 +179,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
     use http::{Request, StatusCode};
     use tower::ServiceExt;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
 
     // 0. Public registration disabled by default
@@ -885,7 +917,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
 
 #[tokio::test]
 async fn agent_ws_handshake_sync_nodes_and_metrics_ack() {
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::from_connection(conn);
 
@@ -1383,7 +1415,7 @@ async fn embedded_frontend_serves_index_and_rejects_unknown_api() {
     use http::{Request, StatusCode};
     use tower::ServiceExt;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::from_connection(conn);
     let app = build_router(state, None);
@@ -1427,7 +1459,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
     use thorn_web::modules::subscriptions::features as sub_features;
     use tower::ServiceExt;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn, false, true);
     let app = build_router(state.clone(), None);
@@ -2338,7 +2370,7 @@ async fn invalid_rose_config_is_rejected_before_dispatch() {
     use thorn_web::modules::machines::contracts::UpdateRoutingReq;
     use thorn_web::modules::nodes::contracts::UpdateNodeUsersReq;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::from_connection(conn);
     machine_features::create_machine(
@@ -2441,7 +2473,7 @@ async fn invalid_rose_config_is_rejected_before_dispatch() {
 async fn agent_sync_errors_are_stored_logged_and_cleared() {
     use thorn_web::modules::agent::features::handle_agent_message;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::from_connection(conn);
     machine_features::create_machine(
@@ -2539,7 +2571,7 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
     use thorn_web::shared::rose_protocol::{NodeMetricsDelta, SystemStats};
     use tower::ServiceExt;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn, false, true);
     let app = build_router(state.clone(), None);
@@ -2823,7 +2855,7 @@ async fn authed_call(
 async fn only_the_super_admin_group_is_builtin() {
     use http::StatusCode;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let app = build_router(AppState::with_options(conn, false, true), None);
     let token = setup_first_admin(&app, "first-admin-pw").await;
@@ -2927,7 +2959,7 @@ async fn notification_settings_keep_secrets_and_send_test_messages() {
     use http::StatusCode;
     use std::sync::{Arc, Mutex};
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let app = build_router(AppState::with_options(conn, false, true), None);
     let token = setup_first_admin(&app, "first-admin-pw").await;
@@ -3080,7 +3112,7 @@ async fn notification_settings_keep_secrets_and_send_test_messages() {
 async fn admin_group_follows_the_admin_entry_permission() {
     use http::StatusCode;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn.clone(), false, true);
     let app = build_router(state.clone(), None);
@@ -3255,7 +3287,7 @@ fn last_code(mails: &std::sync::Mutex<Vec<String>>) -> String {
 async fn email_codes_guard_register_reset_and_email_change() {
     use http::StatusCode;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let app = build_router(AppState::with_options(conn, false, true), None);
     let token = setup_first_admin(&app, "first-admin-pw").await;
@@ -3438,7 +3470,7 @@ async fn register_user(app: &axum::Router, username: &str) -> (i64, String) {
 async fn coupons_discount_orders_within_their_limits() {
     use http::StatusCode;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn, false, true);
     let app = build_router(state.clone(), None);
@@ -3642,7 +3674,7 @@ async fn coupons_discount_orders_within_their_limits() {
 async fn tickets_go_back_and_forth_between_user_and_staff() {
     use http::StatusCode;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn, false, true);
     let app = build_router(state.clone(), None);
@@ -3824,7 +3856,7 @@ async fn payment_channels_settle_orders_from_signed_callbacks() {
     use thorn_web::modules::payments::crypto::form_encode;
     use thorn_web::modules::payments::providers::epay;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn, false, true);
     let app = build_router(state.clone(), None);
@@ -4101,7 +4133,7 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
     use thorn_web::modules::subscriptions::features as sub_features;
     use thorn_web::modules::subscriptions::renderer::resolve_endpoint;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn, false, true);
 
@@ -4472,7 +4504,7 @@ async fn routes_choose_their_plans_from_the_route_form() {
     use thorn_web::modules::subscriptions::features as sub_features;
     use thorn_web::modules::subscriptions::projection::plan_endpoint_ids;
 
-    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::with_options(conn, false, true);
 
@@ -4581,4 +4613,147 @@ async fn routes_choose_their_plans_from_the_route_form() {
         .unwrap_err();
     assert!(err.to_string().contains("9999"), "{err}");
     assert_eq!(routes_of(pro.id), vec![ep.id]);
+}
+
+#[tokio::test]
+async fn a_sqlite_panel_copies_into_postgres() {
+    use http::StatusCode;
+    use thorn_data::copy_sqlite_to_postgres;
+    use thorn_web::modules::subscriptions::contracts::{UpsertEndpointReq, UpsertPlanReq};
+    use thorn_web::modules::subscriptions::features as sub_features;
+    use thorn_web::modules::subscriptions::projection::plan_endpoint_ids;
+
+    let Some(pg) = test_pg() else {
+        eprintln!("THORN_TEST_DATABASE_URL not set; skipping the SQLite -> PostgreSQL copy");
+        return;
+    };
+
+    // A panel on SQLite with an administrator, a machine, a node, plans and a route.
+    let sqlite = Database::open_sqlite(":memory:").unwrap();
+    run_migrations(&sqlite).unwrap();
+    let state = AppState::with_options(sqlite.clone(), false, true);
+    let app = build_router(state.clone(), None);
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/setup",
+        json!({ "username": "root", "display_name": "Owner", "password": "correct-horse" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    machine_features::create_machine(
+        &state,
+        CreateMachineReq {
+            machine_id: "hk".into(),
+            name: "HK".into(),
+            token: None,
+            remark: "香港 'quoted'".into(),
+            region: None,
+            public_host: Some("hk.example.com".into()),
+            traffic_limit_bytes: Some(1 << 40),
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let node = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "hk".into(),
+            name: "hk-trojan".into(),
+            tag: Some("hk-trojan".into()),
+            protocol: "trojan".into(),
+            listen: "0.0.0.0".into(),
+            port: 443,
+            enabled: true,
+            config: json!({ "tls": { "cert_path": "/cert.pem", "key_path": "/key.pem" } }),
+            users: vec![],
+        },
+    )
+    .await
+    .unwrap()
+    .node;
+    let plan = |slug: &str| UpsertPlanReq {
+        slug: slug.into(),
+        name: slug.into(),
+        description: String::new(),
+        price_cents: 1000,
+        currency: "CNY".into(),
+        duration_days: 30,
+        traffic_limit_bytes: None,
+        speed_limit_bps: None,
+        device_limit: None,
+        endpoint_ids: vec![],
+        visible: true,
+        enabled: true,
+        sort_order: 0,
+    };
+    let basic = sub_features::create_plan(&state, plan("basic"))
+        .await
+        .unwrap();
+    let pro = sub_features::create_plan(&state, plan("pro"))
+        .await
+        .unwrap();
+    let route = UpsertEndpointReq {
+        name: "香港".into(),
+        mode: "direct".into(),
+        node_id: Some(node.id as i64),
+        chain_node_ids: vec![],
+        relay_machine_id: None,
+        relay_port: None,
+        relay_proxy_protocol: true,
+        relay_external: false,
+        relay_trusted_ips: vec![],
+        plan_ids: Some(vec![pro.id]),
+        host_override: None,
+        port_override: None,
+        sni_override: None,
+        fingerprint: None,
+        skip_cert_verify: false,
+        rate_multiplier: 1.5,
+        sort_order: 0,
+        enabled: true,
+        client_overrides: json!({}),
+        remark: String::new(),
+    };
+    let ep = sub_features::create_endpoint(&state, route).await.unwrap();
+
+    let copied = copy_sqlite_to_postgres(&sqlite, &pg, false).expect("copy");
+    let rows = |t: &str| copied.iter().find(|c| c.table == t).unwrap().rows;
+    assert_eq!(rows("machines"), 1);
+    assert_eq!(rows("sub_plans"), 2);
+    assert_eq!(rows("users"), 1);
+
+    // The same panel, now on PostgreSQL.
+    let pg_state = AppState::with_options(pg.clone(), false, true);
+    let pg_app = build_router(pg_state.clone(), None);
+    let (status, body) = json_call(
+        &pg_app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "root", "password": "correct-horse", "target": "admin" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let machine = pg_state.machines.get("hk").unwrap().unwrap();
+    assert_eq!(machine.remark, "香港 'quoted'");
+    assert_eq!(machine.traffic_limit_bytes, Some(1 << 40));
+    assert_eq!(pg_state.nodes.list(None).unwrap()[0].id, node.id as i64);
+    let routes_of = |id: i64| plan_endpoint_ids(&pg_state.subscriptions.require_plan(id).unwrap());
+    assert!(routes_of(basic.id).is_empty());
+    assert_eq!(routes_of(pro.id), vec![ep.id]);
+    let copied_ep = pg_state.subscriptions.get_endpoint(ep.id).unwrap().unwrap();
+    assert_eq!(copied_ep.rate_multiplier, 1.5);
+    // New rows continue after the copied ids.
+    let max = sub_features::create_plan(&pg_state, plan("max"))
+        .await
+        .unwrap();
+    assert_eq!(max.id, pro.id + 1);
+
+    // A second copy will not clobber a panel that is in use, unless asked to.
+    let err = copy_sqlite_to_postgres(&sqlite, &pg, false).unwrap_err();
+    assert!(err.contains("already holds panel data"), "{err}");
+    copy_sqlite_to_postgres(&sqlite, &pg, true).expect("copy with replace");
+    assert!(pg_state.subscriptions.get_plan(max.id).unwrap().is_none());
+    assert_eq!(pg_state.subscriptions.list_plans(false).unwrap().len(), 2);
 }

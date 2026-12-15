@@ -3,7 +3,7 @@ use chrono::Utc;
 use thorn_data::entities::{
     SubEndpointEntity, SubOrderEntity, SubPlanEntity, SubTemplateEntity, UserSubscriptionEntity,
 };
-use thorn_data::{SqlRow, SqlValue, SqliteConnection};
+use thorn_data::{Database, SqlRow, SqlValue};
 
 /// An order about to be inserted by [`SubscriptionRepository::insert_order_checked`].
 pub struct NewOrder<'a> {
@@ -32,11 +32,11 @@ pub struct OrderCoupon<'a> {
 
 #[derive(Clone)]
 pub struct SubscriptionRepository {
-    conn: SqliteConnection,
+    conn: Database,
 }
 
 impl SubscriptionRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self { conn }
     }
 

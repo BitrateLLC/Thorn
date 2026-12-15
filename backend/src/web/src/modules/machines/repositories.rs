@@ -4,7 +4,7 @@ use chrono::{Local, Utc};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use thorn_data::entities::MachineEntity;
-use thorn_data::{SqlRow, SqlValue, SqliteConnection};
+use thorn_data::{Database, SqlRow, SqlValue};
 
 const MACHINE_SELECT_COLUMNS: &str = "id, machine_id, name, token, remark,
     region, public_host, traffic_limit_bytes, expires_at,
@@ -27,12 +27,12 @@ const METRICS_DEDUP_PRUNE_INTERVAL_SECS: i64 = 3600;
 
 #[derive(Clone)]
 pub struct MachineRepository {
-    conn: SqliteConnection,
+    conn: Database,
     last_dedup_prune_at: Arc<AtomicI64>,
 }
 
 impl MachineRepository {
-    pub fn new(conn: SqliteConnection) -> Self {
+    pub fn new(conn: Database) -> Self {
         Self {
             conn,
             last_dedup_prune_at: Arc::new(AtomicI64::new(0)),
@@ -403,8 +403,9 @@ impl MachineRepository {
 
                 // Atomic deduplication check inside the same transaction as byte accounting.
                 let (inserted, _) = tx.execute(
-                    "INSERT OR IGNORE INTO metrics_batches (machine_id, agent_boot_id, batch_id, applied_at)
-                     VALUES (?1, ?2, ?3, ?4)",
+                    "INSERT INTO metrics_batches (machine_id, agent_boot_id, batch_id, applied_at)
+                     VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT DO NOTHING",
                     &[
                         SqlValue::from(machine_id),
                         SqlValue::from(boot_id),
@@ -467,7 +468,7 @@ impl MachineRepository {
                     tx.execute(
                         "INSERT INTO traffic_daily (day, machine_id, up, down) VALUES (?1, ?2, ?3, ?4)
                          ON CONFLICT(day, machine_id)
-                         DO UPDATE SET up = up + excluded.up, down = down + excluded.down",
+                         DO UPDATE SET up = traffic_daily.up + excluded.up, down = traffic_daily.down + excluded.down",
                         &[
                             SqlValue::from(Local::now().format("%Y-%m-%d").to_string()),
                             SqlValue::from(machine_id),
