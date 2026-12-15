@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ModalShell from '../../components/layout/ModalShell.vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
+import RowActions from '../../components/ui/RowActions.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
@@ -219,10 +220,14 @@ function fullTime(ts: number): string {
                                 </td>
                                 <td class="num text-[11.5px]">{{ tk.message_count }}</td>
                                 <td class="sub num text-[12px]">{{ formatTimeAgo(tk.updated_at) }}</td>
-                                <td class="text-right">
-                                    <button type="button" class="act !text-primary" @click.stop="open(tk)">
-                                        {{ tk.status === 'open' && can('tickets:update') ? '处理' : '查看' }}
-                                    </button>
+                                <td class="text-right" @click.stop>
+                                    <RowActions
+                                        :items="[
+                                            {
+                                                label: tk.status === 'open' && can('tickets:update') ? '处理' : '查看',
+                                                onSelect: () => open(tk),
+                                            },
+                                        ]" />
                                 </td>
                             </tr>
                         </tbody>

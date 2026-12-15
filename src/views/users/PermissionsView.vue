@@ -5,6 +5,7 @@ import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import GroupEditorModal from '../../components/users/GroupEditorModal.vue'
 import PermissionCreateModal from '../../components/users/PermissionCreateModal.vue'
 import Select from '../../components/ui/Select.vue'
+import RowActions from '../../components/ui/RowActions.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
@@ -861,13 +862,16 @@ onMounted(async () => {
                                         未授予任何组
                                     </span>
                                 </div>
-                                <button
-                                    v-if="!p.is_system && canDelete"
-                                    type="button"
-                                    class="act shrink-0 !text-[12.5px] text-error hover:!bg-error/10 hover:!text-error"
-                                    @click="handleDeletePermission(p)">
-                                    删除
-                                </button>
+                                <RowActions
+                                    class="shrink-0"
+                                    :items="[
+                                        {
+                                            label: '删除',
+                                            danger: true,
+                                            hidden: p.is_system || !canDelete,
+                                            onSelect: () => handleDeletePermission(p),
+                                        },
+                                    ]" />
                             </div>
                         </li>
                     </ul>

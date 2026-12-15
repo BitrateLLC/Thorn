@@ -6,6 +6,7 @@ import type { CouponView, SaveCouponReq, SubPlanView } from '../../shared/api/mo
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import ModalShell from '../layout/ModalShell.vue'
 import Switch from '../ui/Switch.vue'
+import RowActions from '../ui/RowActions.vue'
 
 /**
  * 优惠管理：优惠码列表与编辑弹窗。
@@ -258,25 +259,21 @@ defineExpose({ openCreate, reload })
                             </span>
                         </td>
                         <td class="text-right">
-                            <div class="inline-flex flex-wrap justify-end gap-1">
-                                <button v-if="can('coupons:update')" type="button" class="act" @click="openEdit(c)">
-                                    编辑
-                                </button>
-                                <button
-                                    v-if="can('coupons:update')"
-                                    type="button"
-                                    class="act"
-                                    @click="toggleEnabled(c)">
-                                    {{ c.enabled ? '停用' : '启用' }}
-                                </button>
-                                <button
-                                    v-if="can('coupons:delete')"
-                                    type="button"
-                                    class="act text-error hover:!bg-error/10"
-                                    @click="remove(c)">
-                                    删除
-                                </button>
-                            </div>
+                            <RowActions
+                                :items="[
+                                    { label: '编辑', hidden: !can('coupons:update'), onSelect: () => openEdit(c) },
+                                    {
+                                        label: c.enabled ? '停用' : '启用',
+                                        hidden: !can('coupons:update'),
+                                        onSelect: () => toggleEnabled(c),
+                                    },
+                                    {
+                                        label: '删除',
+                                        danger: true,
+                                        hidden: !can('coupons:delete'),
+                                        onSelect: () => remove(c),
+                                    },
+                                ]" />
                         </td>
                     </tr>
                 </tbody>

@@ -1,4 +1,4 @@
-use super::common::{ValidatedRelay, get_endpoint_view, validate_endpoint_req};
+use super::common::{ValidatedRelay, get_endpoint_view, validate_endpoint_req, validate_plan_ids};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{SubEndpointView, UpsertEndpointReq};
 use crate::modules::subscriptions::forward;
@@ -9,6 +9,7 @@ pub async fn create_endpoint(
     state: &AppState,
     req: UpsertEndpointReq,
 ) -> AppResult<SubEndpointView> {
+    let plan_ids = validate_plan_ids(state, req.plan_ids.as_deref())?;
     let validated = validate_endpoint_req(state, req)?;
     // Settle the entry port before anything is written, so a taken port fails cleanly.
     let relay_port = match &validated.relay {
@@ -80,6 +81,9 @@ pub async fn create_endpoint(
             return Err(e);
         }
         None => {}
+    }
+    if let Some(plan_ids) = &plan_ids {
+        state.subscriptions.set_endpoint_plans(ep.id, plan_ids)?;
     }
     let _ = sync_online_node_users(state, None, "endpoint created").await;
     get_endpoint_view(state, ep).await

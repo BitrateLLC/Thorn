@@ -69,12 +69,13 @@ const revision = computed(() => {
     }
     if (m.online && m.applied_revision !== m.desired_revision) {
         return {
-            text: `配置 #${m.applied_revision} → #${m.desired_revision}`,
+            text: '配置待应用',
             tone: 'text-warning',
-            title: '新配置等待 Agent 应用',
+            title: `新配置 #${m.desired_revision} 等待 Agent 应用（当前 #${m.applied_revision}）`,
         }
     }
-    return { text: `配置 #${m.applied_revision}`, tone: '', title: 'Agent 当前应用的配置版本' }
+    /** 正常同步时不显示版本号 */
+    return null
 })
 
 const touchOnly = typeof window !== 'undefined' && window.matchMedia('(hover: none)').matches
@@ -149,11 +150,11 @@ function handleClick() {
 
         <footer
             class="num flex items-center gap-2 border-t border-base-300/70 py-2 pr-2.5 pl-5 text-[12.5px] text-base-content/60">
-            <span class="truncate" :class="revision.tone" :title="revision.title">{{ revision.text }}</span>
-            <template v-if="expiry">
-                <span class="text-base-content/30">·</span>
-                <span class="shrink-0" :class="expiry.tone">{{ expiry.text }}</span>
-            </template>
+            <span v-if="revision" class="truncate" :class="revision.tone" :title="revision.title">
+                {{ revision.text }}
+            </span>
+            <span v-if="revision && expiry" class="text-base-content/30">·</span>
+            <span v-if="expiry" class="shrink-0" :class="expiry.tone">{{ expiry.text }}</span>
             <button
                 type="button"
                 class="ml-auto shrink-0 rounded-md px-2.5 py-1 text-[13px] font-medium text-primary transition-colors hover:bg-primary/10"

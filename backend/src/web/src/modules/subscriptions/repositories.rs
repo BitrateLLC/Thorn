@@ -257,6 +257,44 @@ impl SubscriptionRepository {
         Ok(())
     }
 
+    /// Makes `endpoint_id` belong to exactly `plan_ids`: appended to plans that lack it and
+    /// removed from the others, in one transaction. Returns whether any plan changed.
+    pub fn set_endpoint_plans(&self, endpoint_id: i64, plan_ids: &[i64]) -> AppResult<bool> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .transaction(|tx| {
+                let mut changed = false;
+                let plan_rows = tx.query("SELECT id, endpoint_ids_json FROM sub_plans", &[])?;
+                for row in plan_rows {
+                    let pid = row.get_i64(0)?;
+                    let raw = row.get_string(1)?;
+                    let mut ids: Vec<i64> = serde_json::from_str(&raw).unwrap_or_default();
+                    let has = ids.contains(&endpoint_id);
+                    let want = plan_ids.contains(&pid);
+                    if has == want {
+                        continue;
+                    }
+                    if want {
+                        ids.push(endpoint_id);
+                    } else {
+                        ids.retain(|&x| x != endpoint_id);
+                    }
+                    let updated_json = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+                    tx.execute(
+                        "UPDATE sub_plans SET endpoint_ids_json = ?1, updated_at = ?2 WHERE id = ?3",
+                        &[
+                            SqlValue::from(updated_json),
+                            SqlValue::from(now),
+                            SqlValue::from(pid),
+                        ],
+                    )?;
+                    changed = true;
+                }
+                Ok(changed)
+            })
+            .map_err(AppError::internal)
+    }
+
     /// Cleans a deleted physical node ID out of `sub_endpoints.chain_node_ids_json` and disables
     /// any endpoint that no longer has enough hops (`< 1` for direct, `< 2` for chain).
     pub fn cleanup_deleted_node(&self, node_id: i64) -> AppResult<usize> {

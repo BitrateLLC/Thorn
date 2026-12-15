@@ -7,6 +7,7 @@ import UserEditorModal from '../../components/users/UserEditorModal.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import Select from '../../components/ui/Select.vue'
+import RowActions from '../../components/ui/RowActions.vue'
 import type { CreateUserReq, PermissionGroupView, UpdateUserReq, UserView } from '../../shared/api/models'
 import { iamApi } from '../../shared/api/modules/iam'
 import { findModule } from '../../shared/constants/modules'
@@ -216,7 +217,7 @@ onMounted(() => {
                                 <th class="th">状态</th>
                                 <th class="th">最近登录</th>
                                 <th class="th">备注</th>
-                                <th class="th w-24 text-right">操作</th>
+                                <th class="th w-16 text-right">操作</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -280,23 +281,16 @@ onMounted(() => {
                                     {{ u.remark || '—' }}
                                 </td>
                                 <td class="td text-right whitespace-nowrap">
-                                    <template v-if="canUpdateUser || canDeleteUser">
-                                        <button
-                                            v-if="canUpdateUser"
-                                            type="button"
-                                            class="act px-2.5 py-1.5 text-[13px]"
-                                            @click="openEditUser(u)">
-                                            编辑
-                                        </button>
-                                        <button
-                                            v-if="canDeleteUser"
-                                            type="button"
-                                            class="act px-2.5 py-1.5 text-[13px] text-error hover:!bg-error/10 hover:!text-error"
-                                            @click="handleDeleteUser(u)">
-                                            删除
-                                        </button>
-                                    </template>
-                                    <span v-else class="text-[13px] text-base-content/60">只读</span>
+                                    <RowActions
+                                        :items="[
+                                            { label: '编辑', hidden: !canUpdateUser, onSelect: () => openEditUser(u) },
+                                            {
+                                                label: '删除',
+                                                danger: true,
+                                                hidden: !canDeleteUser,
+                                                onSelect: () => handleDeleteUser(u),
+                                            },
+                                        ]" />
                                 </td>
                             </tr>
                         </tbody>

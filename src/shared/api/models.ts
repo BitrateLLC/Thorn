@@ -469,6 +469,8 @@ export interface UpsertEndpointReq {
     relay_proxy_protocol?: boolean
     relay_external?: boolean
     relay_trusted_ips?: string[]
+    /** 线路所属的套餐；不传则不改动套餐，传了就以此为准（需要 plans:update） */
+    plan_ids?: number[]
     host_override?: string | null
     port_override?: number | null
     sni_override?: string | null

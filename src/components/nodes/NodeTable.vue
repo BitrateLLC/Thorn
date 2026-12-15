@@ -1,12 +1,12 @@
 ﻿<script setup lang="ts">
-import type { NodeView } from '../../shared/api/models'
+import type { MachineView, NodeView } from '../../shared/api/models'
 import { formatBytes } from '../../shared/utils/format'
 import { getProtocolMeta } from '../../shared/constants/protocols'
 import { useDataTable } from '../../composables/useDataTable'
 import Switch from '../ui/Switch.vue'
 import SortableTh from '../common/SortableTh.vue'
+import RowActions, { type RowAction } from '../ui/RowActions.vue'
 import TablePagination from '../common/TablePagination.vue'
-import { RouterLink } from 'vue-router'
 import { useAuth } from '../../composables/useAuth'
 
 /** 按钮级权限 */
@@ -17,10 +17,25 @@ const managedTitle = (n: NodeView) =>
     n.managed_by ? `由中转线路「${n.managed_by.endpoint_name}」自动维护，请到线路管理中修改` : ''
 const ROUTES_PATH = '/admin/subscriptions/endpoints'
 
+/** withToggle：桌面表格没有启用开关列，启用 / 停用放进菜单；手机卡片自带开关 */
+function nodeActions(n: NodeView, withToggle = false): RowAction[] {
+    if (n.managed_by) return [{ label: '到线路管理修改', to: ROUTES_PATH, title: managedTitle(n) }]
+    return [
+        { label: '编辑', hidden: !can('nodes:update'), onSelect: () => emit('edit', n) },
+        {
+            label: n.enabled ? '停用' : '启用',
+            hidden: !withToggle || !can('nodes:update'),
+            disabled: props.togglingNodeId === n.id,
+            onSelect: () => emit('toggle', n),
+        },
+        { label: '删除', danger: true, hidden: !can('nodes:delete'), onSelect: () => emit('delete', n) },
+    ]
+}
+
 const props = defineProps<{
     nodes: NodeView[]
-    showMachineColumn: boolean
     togglingNodeId: number | null
+    machines: MachineView[]
 }>()
 
 const emit = defineEmits<{
@@ -50,6 +65,14 @@ function onlineTitle(n: NodeView) {
 }
 
 const ONLINE_HINT = '最近一次上报中有活跃连接的用户数，同一用户多台设备算一人；悬停数字查看明细'
+
+/** 客户端实际连接的地址：机器公网地址（未设置时用探针上报的 IPv4 / IPv6）+ 节点端口，与订阅生成一致 */
+function publicAddress(n: NodeView): string | null {
+    const m = props.machines.find((x) => x.machine_id === n.machine_id)
+    const host = m?.public_host?.trim() || m?.ipv4?.trim() || m?.ipv6?.trim()
+    if (!host) return null
+    return host.includes(':') && !host.startsWith('[') ? `[${host}]:${n.port}` : `${host}:${n.port}`
+}
 
 const { table, rows, total, pageIndex, pageCount, pageSize, toggleSort, sortDir } = useDataTable<NodeView>({
     data: () => props.nodes,
@@ -156,11 +179,8 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
 
                 <div class="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span class="chip text-[12px]" :title="n.protocol">{{ getProtocolMeta(n.protocol).label }}</span>
-                    <span class="num text-[12.5px] text-base-content/70">{{ n.listen }}:{{ n.port }}</span>
+                    <span class="num text-[12.5px] text-base-content/70">{{ publicAddress(n) ?? `—:${n.port}` }}</span>
                     <span class="num text-[12.5px] text-base-content/70">{{ n.users.length }} 用户</span>
-                    <span v-if="showMachineColumn" class="num text-[12.5px] text-base-content/70">
-                        {{ n.machine_id }}
-                    </span>
                 </div>
 
                 <div class="mt-2 flex items-end justify-between gap-2">
@@ -180,29 +200,7 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                             {{ n.runtime_error }}
                         </div>
                     </div>
-                    <div class="flex shrink-0 items-center gap-1">
-                        <RouterLink
-                            v-if="n.managed_by"
-                            :to="ROUTES_PATH"
-                            class="act border border-base-300/70 px-3 py-1.5 text-[12.5px]"
-                            :title="managedTitle(n)">
-                            线路管理
-                        </RouterLink>
-                        <template v-else>
-                            <button
-                                v-if="can('nodes:update')"
-                                class="act border border-base-300/70 px-3 py-1.5 text-[12.5px]"
-                                @click="emit('edit', n)">
-                                编辑
-                            </button>
-                            <button
-                                v-if="can('nodes:delete')"
-                                class="act border border-base-300/70 px-3 py-1.5 text-[12.5px] text-error hover:!bg-error/10 hover:!text-error"
-                                @click="emit('delete', n)">
-                                删除
-                            </button>
-                        </template>
-                    </div>
+                    <RowActions class="shrink-0" :items="nodeActions(n)" />
                 </div>
             </div>
         </div>
@@ -212,21 +210,16 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
             <table class="w-full border-collapse text-[13px] [&_th]:text-[12px]">
                 <thead>
                     <tr>
+                        <SortableTh label="协议" :dir="sortDir('protocol')" @toggle="toggleSort('protocol')" />
                         <SortableTh label="节点" :dir="sortDir('name')" @toggle="toggleSort('name')" />
-                        <SortableTh label="协议 / 监听" :dir="sortDir('protocol')" @toggle="toggleSort('protocol')" />
-                        <SortableTh label="状态" :dir="sortDir('status')" @toggle="toggleSort('status')" />
+                        <th class="th">地址</th>
                         <SortableTh
-                            label="在线人数"
+                            label="在线用户"
                             :hint="ONLINE_HINT"
                             :dir="sortDir('online')"
                             @toggle="toggleSort('online')" />
-                        <SortableTh
-                            class="hidden lg:table-cell"
-                            label="流量"
-                            :dir="sortDir('traffic')"
-                            @toggle="toggleSort('traffic')" />
-                        <th class="th text-center">启用</th>
-                        <th class="th text-right">操作</th>
+                        <SortableTh label="流量使用" :dir="sortDir('traffic')" @toggle="toggleSort('traffic')" />
+                        <th class="th w-16 text-right">操作</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -234,69 +227,72 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                         v-for="n in rows"
                         :key="n.id"
                         class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-content/[0.05]">
-                        <td class="td">
-                            <button
-                                type="button"
-                                class="text-left text-[13.5px] leading-tight font-medium decoration-base-content/30 underline-offset-2 hover:underline disabled:cursor-default disabled:no-underline"
-                                :class="!n.enabled && 'text-base-content/60'"
-                                :title="n.managed_by ? managedTitle(n) : '编辑节点'"
-                                :disabled="!can('nodes:update') || !editable(n)"
-                                @click="emit('edit', n)">
-                                {{ n.name }}
-                            </button>
-                            <div class="num mt-1 whitespace-nowrap text-[12.5px] text-base-content/70">
-                                #{{ n.id }} · {{ n.tag }}
-                                <span v-if="showMachineColumn">· {{ n.machine_id }}</span>
-                            </div>
-                            <div
-                                v-if="n.managed_by"
-                                class="mt-1 inline-flex rounded bg-warning/10 px-1.5 py-0.5 text-[11.5px] text-warning"
-                                :title="managedTitle(n)">
-                                中转入口 · {{ n.managed_by.endpoint_name }}
-                            </div>
-                            <div
-                                v-if="n.managed_by && n.config?.target"
-                                class="num mt-1 text-[12px] text-base-content/60">
-                                → {{ n.config.target }}
-                            </div>
-                        </td>
-
                         <td class="td whitespace-nowrap">
                             <div class="flex items-center gap-1.5">
                                 <span class="chip text-[12px]" :title="n.protocol">
                                     {{ getProtocolMeta(n.protocol).label }}
                                 </span>
-                                <span class="num text-[12.5px] text-base-content/70">{{ transportLabel(n) }}</span>
+                                <span class="num text-[12px] text-base-content/60">{{ transportLabel(n) }}</span>
                                 <span
                                     v-if="securityLabel(n)"
-                                    class="num text-[12.5px]"
+                                    class="num text-[12px]"
                                     :class="n.config?.reality ? 'text-secondary' : 'text-info'">
                                     {{ securityLabel(n) }}
                                 </span>
                             </div>
-                            <div class="num mt-1 text-[12.5px] text-base-content/70">
-                                {{ n.listen }}:{{ n.port }} · {{ n.users.length }} 用户
-                            </div>
                         </td>
 
                         <td class="td">
-                            <div class="flex items-center gap-1.5">
-                                <span class="dot" :class="statusMeta(n.runtime_status).dot" />
-                                <span class="text-[12.5px]" :class="statusMeta(n.runtime_status).text">
+                            <div class="flex min-w-0 items-center gap-2">
+                                <span
+                                    class="dot shrink-0"
+                                    :class="statusMeta(n.runtime_status).dot"
+                                    :title="n.runtime_error || statusMeta(n.runtime_status).label" />
+                                <button
+                                    type="button"
+                                    class="truncate text-left font-medium decoration-base-content/30 underline-offset-2 hover:underline disabled:cursor-default disabled:no-underline"
+                                    :class="!n.enabled && 'text-base-content/50'"
+                                    :title="n.managed_by ? managedTitle(n) : '编辑节点'"
+                                    :disabled="!can('nodes:update') || !editable(n)"
+                                    @click="emit('edit', n)">
+                                    {{ n.name }}
+                                </button>
+                                <span
+                                    v-if="n.managed_by"
+                                    class="shrink-0 rounded bg-warning/10 px-1.5 py-0.5 text-[11px] text-warning"
+                                    :title="managedTitle(n)">
+                                    中转入口
+                                </span>
+                                <span
+                                    v-if="n.runtime_status !== 'running'"
+                                    class="shrink-0 text-[12px]"
+                                    :class="statusMeta(n.runtime_status).text"
+                                    :title="n.runtime_error ?? undefined">
                                     {{ statusMeta(n.runtime_status).label }}
                                 </span>
-                            </div>
-                            <div
-                                v-if="n.runtime_error"
-                                class="mt-1 max-w-[240px] truncate text-[12.5px] text-error"
-                                :title="n.runtime_error">
-                                {{ n.runtime_error }}
                             </div>
                         </td>
 
                         <td class="td whitespace-nowrap">
                             <span
-                                class="num inline-flex items-center gap-1.5 text-[13px]"
+                                v-if="publicAddress(n)"
+                                class="num text-base-content/80"
+                                :title="`监听 ${n.listen}:${n.port}`">
+                                {{ publicAddress(n) }}
+                            </span>
+                            <span v-else class="num text-base-content/45" title="机器还没有公网地址">
+                                —:{{ n.port }}
+                            </span>
+                            <span
+                                v-if="n.managed_by && n.config?.target"
+                                class="num ml-1.5 text-[12px] text-base-content/50">
+                                → {{ n.config.target }}
+                            </span>
+                        </td>
+
+                        <td class="td whitespace-nowrap">
+                            <span
+                                class="num inline-flex items-center gap-1.5"
                                 :class="onlineUsers(n).length ? '' : 'text-base-content/40'"
                                 :title="onlineTitle(n)">
                                 <svg
@@ -314,70 +310,13 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
                             </span>
                         </td>
 
-                        <td class="td hidden whitespace-nowrap lg:table-cell">
-                            <div class="num text-[12.5px] leading-tight">
-                                <span class="text-accent">↑ {{ formatBytes(n.total_up) }}</span>
-                                <span class="ml-2.5 text-secondary">↓ {{ formatBytes(n.total_down) }}</span>
-                            </div>
-                            <div class="num mt-1 text-[12.5px] text-base-content/70">{{ n.active_conns }} 活跃</div>
-                        </td>
-
-                        <td class="td text-center">
-                            <Switch
-                                :model-value="n.enabled"
-                                size="sm"
-                                :disabled="togglingNodeId === n.id || !can('nodes:update') || !editable(n)"
-                                :label="`启用节点 ${n.name}`"
-                                @update:model-value="emit('toggle', n)" />
+                        <td class="td whitespace-nowrap">
+                            <span class="num text-accent">↑ {{ formatBytes(n.total_up) }}</span>
+                            <span class="num ml-2.5 text-secondary">↓ {{ formatBytes(n.total_down) }}</span>
                         </td>
 
                         <td class="td text-right">
-                            <div class="flex items-center justify-end gap-0.5">
-                                <RouterLink
-                                    v-if="n.managed_by"
-                                    :to="ROUTES_PATH"
-                                    class="act px-2 py-1.5 text-[12.5px]"
-                                    :title="managedTitle(n)">
-                                    线路管理
-                                </RouterLink>
-                                <button
-                                    v-if="can('nodes:update') && editable(n)"
-                                    class="act p-1.5"
-                                    title="编辑节点"
-                                    aria-label="编辑节点"
-                                    @click="emit('edit', n)">
-                                    <svg
-                                        viewBox="0 0 24 24"
-                                        class="h-[18px] w-[18px]"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        stroke-width="1.6"
-                                        stroke-linecap="round"
-                                        stroke-linejoin="round"
-                                        aria-hidden="true">
-                                        <path d="M4 20h4l10-10-4-4L4 16v4Z" />
-                                        <path d="m14 6 4 4" />
-                                    </svg>
-                                </button>
-                                <button
-                                    v-if="can('nodes:delete') && editable(n)"
-                                    class="act p-1.5 text-error hover:!bg-error/10 hover:!text-error"
-                                    title="删除节点"
-                                    aria-label="删除节点"
-                                    @click="emit('delete', n)">
-                                    <svg
-                                        viewBox="0 0 24 24"
-                                        class="h-[18px] w-[18px]"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        stroke-width="1.6"
-                                        stroke-linecap="round"
-                                        stroke-linejoin="round"
-                                        aria-hidden="true">
-                                        <path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6" />
-                                    </svg>
-                                </button>
-                            </div>
+                            <RowActions :items="nodeActions(n, true)" />
                         </td>
                     </tr>
                 </tbody>

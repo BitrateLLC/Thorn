@@ -64,6 +64,22 @@ pub(super) struct ValidatedEndpoint {
     pub remark: String,
 }
 
+/// Checks the plans a route should join exist; `None` means "leave membership alone".
+pub(super) fn validate_plan_ids(
+    state: &AppState,
+    plan_ids: Option<&[i64]>,
+) -> AppResult<Option<Vec<i64>>> {
+    let Some(ids) = plan_ids else { return Ok(None) };
+    let mut out: Vec<i64> = Vec::with_capacity(ids.len());
+    for &id in ids {
+        state.subscriptions.require_plan(id)?;
+        if !out.contains(&id) {
+            out.push(id);
+        }
+    }
+    Ok(Some(out))
+}
+
 /// How a forward route is entered.
 pub(super) enum ValidatedRelay {
     /// A relay listener the panel keeps on one of its machines.

@@ -1574,6 +1574,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_proxy_protocol: true,
             relay_external: false,
             relay_trusted_ips: vec![],
+            plan_ids: None,
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -1601,6 +1602,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_proxy_protocol: true,
             relay_external: false,
             relay_trusted_ips: vec![],
+            plan_ids: None,
             host_override: None,
             port_override: None,
             sni_override: Some("jp.example.com".into()),
@@ -2122,6 +2124,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_proxy_protocol: true,
             relay_external: false,
             relay_trusted_ips: vec![],
+            plan_ids: None,
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -2201,6 +2204,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_proxy_protocol: true,
             relay_external: false,
             relay_trusted_ips: vec![],
+            plan_ids: None,
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -2271,6 +2275,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             relay_proxy_protocol: true,
             relay_external: false,
             relay_trusted_ips: vec![],
+            plan_ids: None,
             host_override: None,
             port_override: None,
             sni_override: None,
@@ -4185,6 +4190,7 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
         relay_proxy_protocol: true,
         relay_external: false,
         relay_trusted_ips: vec![],
+        plan_ids: None,
         host_override: None,
         port_override: None,
         sni_override: None,
@@ -4458,4 +4464,121 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
             .get("transport")
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn routes_choose_their_plans_from_the_route_form() {
+    use thorn_web::modules::subscriptions::contracts::{UpsertEndpointReq, UpsertPlanReq};
+    use thorn_web::modules::subscriptions::features as sub_features;
+    use thorn_web::modules::subscriptions::projection::plan_endpoint_ids;
+
+    let conn = SqliteConnection::open(":memory:").expect("open sqlite");
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+
+    machine_features::create_machine(
+        &state,
+        CreateMachineReq {
+            machine_id: "hk".into(),
+            name: "HK".into(),
+            token: None,
+            remark: String::new(),
+            region: None,
+            public_host: Some("hk.example.com".into()),
+            traffic_limit_bytes: None,
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap();
+    let node = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "hk".into(),
+            name: "hk-trojan".into(),
+            tag: Some("hk-trojan".into()),
+            protocol: "trojan".into(),
+            listen: "0.0.0.0".into(),
+            port: 443,
+            enabled: true,
+            config: json!({ "tls": { "cert_path": "/cert.pem", "key_path": "/key.pem" } }),
+            users: vec![],
+        },
+    )
+    .await
+    .unwrap()
+    .node;
+
+    let plan = |slug: &str| UpsertPlanReq {
+        slug: slug.into(),
+        name: slug.into(),
+        description: String::new(),
+        price_cents: 1000,
+        currency: "CNY".into(),
+        duration_days: 30,
+        traffic_limit_bytes: None,
+        speed_limit_bps: None,
+        device_limit: None,
+        endpoint_ids: vec![],
+        visible: true,
+        enabled: true,
+        sort_order: 0,
+    };
+    let basic = sub_features::create_plan(&state, plan("basic"))
+        .await
+        .unwrap();
+    let pro = sub_features::create_plan(&state, plan("pro"))
+        .await
+        .unwrap();
+
+    let route = |plan_ids: Option<Vec<i64>>| UpsertEndpointReq {
+        name: "香港".into(),
+        mode: "direct".into(),
+        node_id: Some(node.id as i64),
+        chain_node_ids: vec![],
+        relay_machine_id: None,
+        relay_port: None,
+        relay_proxy_protocol: true,
+        relay_external: false,
+        relay_trusted_ips: vec![],
+        plan_ids,
+        host_override: None,
+        port_override: None,
+        sni_override: None,
+        fingerprint: None,
+        skip_cert_verify: false,
+        rate_multiplier: 1.0,
+        sort_order: 0,
+        enabled: true,
+        client_overrides: json!({}),
+        remark: String::new(),
+    };
+    let routes_of = |id: i64| plan_endpoint_ids(&state.subscriptions.require_plan(id).unwrap());
+
+    // Created straight into both plans.
+    let ep = sub_features::create_endpoint(&state, route(Some(vec![basic.id, pro.id, pro.id])))
+        .await
+        .unwrap();
+    assert_eq!(routes_of(basic.id), vec![ep.id]);
+    assert_eq!(routes_of(pro.id), vec![ep.id]);
+
+    // Saving with a smaller set drops it from the plan left out.
+    sub_features::update_endpoint(&state, ep.id, route(Some(vec![pro.id])))
+        .await
+        .unwrap();
+    assert!(routes_of(basic.id).is_empty());
+    assert_eq!(routes_of(pro.id), vec![ep.id]);
+
+    // No plan_ids leaves membership as it was.
+    sub_features::update_endpoint(&state, ep.id, route(None))
+        .await
+        .unwrap();
+    assert_eq!(routes_of(pro.id), vec![ep.id]);
+
+    // An unknown plan is refused before anything changes.
+    let err = sub_features::update_endpoint(&state, ep.id, route(Some(vec![9999])))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("9999"), "{err}");
+    assert_eq!(routes_of(pro.id), vec![ep.id]);
 }

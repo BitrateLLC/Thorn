@@ -5,6 +5,7 @@ import ModalShell from '../../components/layout/ModalShell.vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import CouponsPanel from '../../components/subscriptions/CouponsPanel.vue'
 import Switch from '../../components/ui/Switch.vue'
+import RowActions from '../../components/ui/RowActions.vue'
 import FormField from '../../components/ui/FormField.vue'
 import EditorSection from '../../components/nodes/EditorSection.vue'
 import { useAuth } from '../../composables/useAuth'
@@ -57,6 +58,16 @@ const can = (code: string) => hasPermission(code)
 const loading = ref(false)
 const endpoints = ref<SubEndpointView[]>([])
 const plans = ref<SubPlanView[]>([])
+/** 线路 id → 包含它的套餐 */
+const plansByEndpoint = computed(() => {
+    const map = new Map<number, SubPlanView[]>()
+    for (const p of plans.value) {
+        for (const id of p.endpoint_ids) map.set(id, [...(map.get(id) ?? []), p])
+    }
+    return map
+})
+/** 能在线路表单里直接选套餐：需要看得到套餐，也能改套餐 */
+const canPickPlans = computed(() => can('plans:read') && can('plans:update'))
 const userSubs = ref<UserSubscriptionView[]>([])
 const orders = ref<SubOrderView[]>([])
 const physicalNodes = ref<NodeView[]>([])
@@ -127,6 +138,10 @@ const epRelayExternal = ref(false)
 /** 外部入口发 PROXY 头时用的出口 IP，逗号或换行分隔 */
 const epRelayTrustedIps = ref('')
 const epAdvancedOpen = ref(false)
+const epPlanIds = ref<number[]>([])
+function toggleEpPlan(id: number) {
+    epPlanIds.value = epPlanIds.value.includes(id) ? epPlanIds.value.filter((x) => x !== id) : [...epPlanIds.value, id]
+}
 const EP_MODES: { value: EndpointMode; label: string }[] = [
     { value: 'direct', label: '直连' },
     { value: 'chain', label: '链式' },
@@ -170,6 +185,7 @@ function openCreateEndpoint() {
     epEnabled.value = true
     epOverridesJson.value = '{}'
     epRemark.value = ''
+    epPlanIds.value = []
     epModalOpen.value = true
 }
 
@@ -198,6 +214,7 @@ function openEditEndpoint(ep: SubEndpointView) {
     epOverridesJson.value =
         Object.keys(ep.client_overrides ?? {}).length > 0 ? JSON.stringify(ep.client_overrides, null, 2) : '{}'
     epRemark.value = ep.remark
+    epPlanIds.value = (plansByEndpoint.value.get(ep.id) ?? []).map((p) => p.id)
     epAdvancedOpen.value = ep.skip_cert_verify || Object.keys(ep.client_overrides ?? {}).length > 0
     epModalOpen.value = true
 }
@@ -308,6 +325,7 @@ async function saveEndpoint() {
         enabled: epEnabled.value,
         client_overrides: overrides,
         remark: epRemark.value.trim(),
+        ...(canPickPlans.value ? { plan_ids: epPlanIds.value } : {}),
     }
 
     savingEp.value = true
@@ -812,6 +830,7 @@ const grantPlanOptions = computed(() =>
                                 <th>客户端覆写</th>
                                 <th>倍率</th>
                                 <th>状态</th>
+                                <th v-if="can('plans:read')">套餐</th>
                                 <th class="text-right">操作</th>
                             </tr>
                         </thead>
@@ -844,7 +863,10 @@ const grantPlanOptions = computed(() =>
                                             <span
                                                 v-if="ep.relay"
                                                 class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[12px]"
-                                                :title="ep.relay.runtime_error ?? `转发到 ${ep.relay.target}`">
+                                                :title="
+                                                    ep.relay.runtime_error ??
+                                                    `${ep.relay.udp ? 'TCP+UDP' : 'TCP'}:${ep.relay.port} → ${ep.relay.target}`
+                                                ">
                                                 <span
                                                     class="dot h-1.5 w-1.5"
                                                     :class="
@@ -853,9 +875,6 @@ const grantPlanOptions = computed(() =>
                                                             : 'dot-error'
                                                     " />
                                                 <span>{{ ep.relay.machine_name }}</span>
-                                                <span class="num text-[11px] text-base-content/60">
-                                                    {{ ep.relay.udp ? 'TCP+UDP' : 'TCP' }}:{{ ep.relay.port }}
-                                                </span>
                                                 <span
                                                     v-if="ep.relay.proxy_protocol"
                                                     class="text-[11px] text-success"
@@ -885,14 +904,12 @@ const grantPlanOptions = computed(() =>
                                         <template v-for="(hop, idx) in ep.hops" :key="hop.node_id">
                                             <span v-if="idx > 0" class="text-base-content/40">→</span>
                                             <span
-                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[12px]">
+                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[12px]"
+                                                :title="`${hop.protocol.toUpperCase()}:${hop.port}`">
                                                 <span
                                                     class="dot h-1.5 w-1.5"
                                                     :class="hop.online ? 'dot-live' : 'dot-error'" />
                                                 <span>{{ hop.machine_name }}</span>
-                                                <span class="num text-[11px] uppercase text-base-content/60">
-                                                    {{ hop.protocol }}:{{ hop.port }}
-                                                </span>
                                             </span>
                                         </template>
                                     </div>
@@ -923,23 +940,33 @@ const grantPlanOptions = computed(() =>
                                         {{ ep.enabled ? '启用' : '停用' }}
                                     </span>
                                 </td>
-                                <td class="text-right">
-                                    <div class="inline-flex gap-1">
-                                        <button
-                                            v-if="can('endpoints:update')"
-                                            type="button"
-                                            class="act"
-                                            @click="openEditEndpoint(ep)">
-                                            编辑
-                                        </button>
-                                        <button
-                                            v-if="can('endpoints:delete')"
-                                            type="button"
-                                            class="act text-error hover:!bg-error/10"
-                                            @click="removeEndpoint(ep)">
-                                            删除
-                                        </button>
+                                <td v-if="can('plans:read')">
+                                    <div v-if="plansByEndpoint.get(ep.id)?.length" class="flex flex-wrap gap-1">
+                                        <span
+                                            v-for="p in plansByEndpoint.get(ep.id)"
+                                            :key="p.id"
+                                            class="rounded bg-base-200/80 px-1.5 py-0.5 text-[12px]"
+                                            :class="!p.enabled && 'text-base-content/45 line-through'">
+                                            {{ p.name }}
+                                        </span>
                                     </div>
+                                    <span v-else class="text-base-content/40">—</span>
+                                </td>
+                                <td class="text-right">
+                                    <RowActions
+                                        :items="[
+                                            {
+                                                label: '编辑',
+                                                hidden: !can('endpoints:update'),
+                                                onSelect: () => openEditEndpoint(ep),
+                                            },
+                                            {
+                                                label: '删除',
+                                                danger: true,
+                                                hidden: !can('endpoints:delete'),
+                                                onSelect: () => removeEndpoint(ep),
+                                            },
+                                        ]" />
                                 </td>
                             </tr>
                         </tbody>
@@ -1012,18 +1039,16 @@ const grantPlanOptions = computed(() =>
                                 {{ p.visible ? '前台可见' : '隐藏' }}
                             </span>
                         </div>
-                        <div class="flex gap-1">
-                            <button v-if="can('plans:update')" type="button" class="act" @click="openEditPlan(p)">
-                                编辑
-                            </button>
-                            <button
-                                v-if="can('plans:delete')"
-                                type="button"
-                                class="act text-error hover:!bg-error/10"
-                                @click="removePlan(p)">
-                                删除
-                            </button>
-                        </div>
+                        <RowActions
+                            :items="[
+                                { label: '编辑', hidden: !can('plans:update'), onSelect: () => openEditPlan(p) },
+                                {
+                                    label: '删除',
+                                    danger: true,
+                                    hidden: !can('plans:delete'),
+                                    onSelect: () => removePlan(p),
+                                },
+                            ]" />
                     </div>
                 </div>
             </section>
@@ -1093,41 +1118,30 @@ const grantPlanOptions = computed(() =>
                                     </span>
                                 </td>
                                 <td class="text-right">
-                                    <div class="inline-flex flex-wrap justify-end gap-1">
-                                        <button
-                                            type="button"
-                                            class="act !text-primary"
-                                            @click="openPreview(s, 'mihomo')">
-                                            预览配置
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="act"
-                                            @click="copyText(buildSubUrl(s.sub_token), '订阅链接')">
-                                            复制链接
-                                        </button>
-                                        <button
-                                            v-if="can('orders:update')"
-                                            type="button"
-                                            class="act"
-                                            @click="resetSubToken(s, true)">
-                                            重置密钥
-                                        </button>
-                                        <button
-                                            v-if="can('orders:update')"
-                                            type="button"
-                                            class="act"
-                                            @click="toggleSubSuspend(s)">
-                                            {{ s.status === 'suspended' ? '恢复' : '暂停' }}
-                                        </button>
-                                        <button
-                                            v-if="can('orders:delete')"
-                                            type="button"
-                                            class="act text-error hover:!bg-error/10"
-                                            @click="removeSubscription(s)">
-                                            删除
-                                        </button>
-                                    </div>
+                                    <RowActions
+                                        :items="[
+                                            { label: '预览配置', onSelect: () => openPreview(s, 'mihomo') },
+                                            {
+                                                label: '复制链接',
+                                                onSelect: () => copyText(buildSubUrl(s.sub_token), '订阅链接'),
+                                            },
+                                            {
+                                                label: '重置密钥',
+                                                hidden: !can('orders:update'),
+                                                onSelect: () => resetSubToken(s, true),
+                                            },
+                                            {
+                                                label: s.status === 'suspended' ? '恢复' : '暂停',
+                                                hidden: !can('orders:update'),
+                                                onSelect: () => toggleSubSuspend(s),
+                                            },
+                                            {
+                                                label: '删除',
+                                                danger: true,
+                                                hidden: !can('orders:delete'),
+                                                onSelect: () => removeSubscription(s),
+                                            },
+                                        ]" />
                                 </td>
                             </tr>
                         </tbody>
@@ -1182,20 +1196,20 @@ const grantPlanOptions = computed(() =>
                                 </td>
                                 <td class="sub num text-[12px]">{{ formatTimeAgo(o.created_at) }}</td>
                                 <td class="text-right">
-                                    <div
-                                        v-if="o.status === 'pending' && can('orders:update')"
-                                        class="inline-flex gap-1">
-                                        <button type="button" class="act !text-success" @click="confirmOrderPaid(o)">
-                                            确认收款并开通
-                                        </button>
-                                        <button
-                                            type="button"
-                                            class="act text-error hover:!bg-error/10"
-                                            @click="cancelOrderAdmin(o)">
-                                            取消
-                                        </button>
-                                    </div>
-                                    <span v-else class="sub">-</span>
+                                    <RowActions
+                                        :items="[
+                                            {
+                                                label: '确认收款并开通',
+                                                hidden: o.status !== 'pending' || !can('orders:update'),
+                                                onSelect: () => confirmOrderPaid(o),
+                                            },
+                                            {
+                                                label: '取消订单',
+                                                danger: true,
+                                                hidden: o.status !== 'pending' || !can('orders:update'),
+                                                onSelect: () => cancelOrderAdmin(o),
+                                            },
+                                        ]" />
                                 </td>
                             </tr>
                         </tbody>
@@ -1419,6 +1433,37 @@ const grantPlanOptions = computed(() =>
                                 </FormField>
                             </div>
                         </template>
+
+                        <FormField v-if="canPickPlans && plans.length" label="加入套餐">
+                            <div class="flex flex-wrap gap-1.5">
+                                <button
+                                    v-for="p in plans"
+                                    :key="p.id"
+                                    type="button"
+                                    class="inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[12.5px] transition-colors"
+                                    :class="
+                                        epPlanIds.includes(p.id)
+                                            ? 'border-primary/50 bg-primary/10 text-primary'
+                                            : 'border-base-300 text-base-content/70 hover:border-base-content/30'
+                                    "
+                                    @click="toggleEpPlan(p.id)">
+                                    <svg
+                                        v-if="epPlanIds.includes(p.id)"
+                                        viewBox="0 0 16 16"
+                                        class="h-3 w-3"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2.4"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        aria-hidden="true">
+                                        <path d="m4 8.4 2.6 2.6L12 5.4" />
+                                    </svg>
+                                    {{ p.name }}
+                                    <span v-if="!p.enabled" class="text-[11px] text-base-content/45">停用</span>
+                                </button>
+                            </div>
+                        </FormField>
 
                         <FormField label="备注">
                             <input v-model="epRemark" type="text" class="input input-sm w-full" placeholder="可选" />

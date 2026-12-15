@@ -82,7 +82,7 @@ const emit = defineEmits<{
 
             <NodeTable
                 :nodes="nodes"
-                :show-machine-column="selectedMachine === null"
+                :machines="machines"
                 :toggling-node-id="togglingNodeId"
                 @create="emit('createNode')"
                 @edit="emit('editNode', $event)"

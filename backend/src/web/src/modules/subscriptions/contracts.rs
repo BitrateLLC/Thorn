@@ -85,6 +85,10 @@ pub struct UpsertEndpointReq {
     /// External entries: the forwarder's source addresses, trusted to send PROXY headers.
     #[serde(default)]
     pub relay_trusted_ips: Vec<String>,
+    /// Plans that should offer this route. `None` leaves plan membership untouched; `Some`
+    /// makes it exactly this set (needs `plans:update`).
+    #[serde(default)]
+    pub plan_ids: Option<Vec<i64>>,
     #[serde(default)]
     pub host_override: Option<String>,
     #[serde(default)]

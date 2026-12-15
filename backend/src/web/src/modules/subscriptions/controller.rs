@@ -282,6 +282,9 @@ async fn admin_create_endpoint(
     Json(req): Json<UpsertEndpointReq>,
 ) -> AppResult<impl IntoResponse> {
     principal.require_admin("endpoints:create", "endpoints")?;
+    if req.plan_ids.is_some() {
+        principal.require_admin("plans:update", "plans")?;
+    }
     let ep = features::create_endpoint(&state, req).await?;
     Ok((StatusCode::CREATED, Json(ep)))
 }
@@ -293,6 +296,9 @@ async fn admin_update_endpoint(
     Json(req): Json<UpsertEndpointReq>,
 ) -> AppResult<impl IntoResponse> {
     principal.require_admin("endpoints:update", "endpoints")?;
+    if req.plan_ids.is_some() {
+        principal.require_admin("plans:update", "plans")?;
+    }
     Ok(Json(features::update_endpoint(&state, id, req).await?))
 }
 

@@ -12,6 +12,7 @@ import { systemApi } from '../../shared/api/modules/system'
 import ModalShell from '../layout/ModalShell.vue'
 import Select from '../ui/Select.vue'
 import Switch from '../ui/Switch.vue'
+import RowActions from '../ui/RowActions.vue'
 
 /**
  * 支付设置：站点地址 + 支付渠道列表。
@@ -317,17 +318,16 @@ const needsUrl = computed(() => !savedPublicUrl.value && channels.value.some((c)
                     </div>
 
                     <div class="flex shrink-0 items-center gap-3">
-                        <div v-if="canUpdate" class="flex gap-1">
-                            <button type="button" class="act" @click="openEdit(ch)">配置</button>
-                            <button type="button" class="act text-error hover:!bg-error/10" @click="remove(ch)">
-                                删除
-                            </button>
-                        </div>
                         <Switch
                             :model-value="ch.enabled"
                             :disabled="!canUpdate || busy"
                             :label="`启用 ${ch.name}`"
                             @update:model-value="(v: boolean) => toggle(ch, v)" />
+                        <RowActions
+                            :items="[
+                                { label: '配置', hidden: !canUpdate, onSelect: () => openEdit(ch) },
+                                { label: '删除', danger: true, hidden: !canUpdate, onSelect: () => remove(ch) },
+                            ]" />
                     </div>
                 </li>
             </ul>
