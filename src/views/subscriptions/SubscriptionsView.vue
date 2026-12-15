@@ -804,9 +804,9 @@ const grantPlanOptions = computed(() =>
                 </div>
 
                 <div v-else class="overflow-x-auto">
-                    <table class="table table-sm w-full text-[12px]">
+                    <table class="table table-sm w-full text-[13px]">
                         <thead>
-                            <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                            <tr class="border-b border-base-300/60 text-[12px] text-base-content/60">
                                 <th>线路名称</th>
                                 <th>模式 / 转发链路</th>
                                 <th>客户端覆写</th>
@@ -819,12 +819,12 @@ const grantPlanOptions = computed(() =>
                             <tr v-for="ep in endpoints" :key="ep.id" class="border-b border-base-300/40">
                                 <td>
                                     <div class="font-medium">{{ ep.name }}</div>
-                                    <div v-if="ep.remark" class="sub text-[11px]">{{ ep.remark }}</div>
+                                    <div v-if="ep.remark" class="sub text-[12px]">{{ ep.remark }}</div>
                                 </td>
                                 <td>
                                     <div class="flex flex-wrap items-center gap-1">
                                         <span
-                                            class="rounded px-1.5 py-0.5 text-[10px]"
+                                            class="rounded px-1.5 py-0.5 text-[11px]"
                                             :class="
                                                 ep.mode === 'chain'
                                                     ? 'bg-primary/10 text-primary'
@@ -843,7 +843,7 @@ const grantPlanOptions = computed(() =>
                                         <template v-if="ep.mode === 'forward'">
                                             <span
                                                 v-if="ep.relay"
-                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[11px]"
+                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[12px]"
                                                 :title="ep.relay.runtime_error ?? `转发到 ${ep.relay.target}`">
                                                 <span
                                                     class="dot h-1.5 w-1.5"
@@ -853,31 +853,31 @@ const grantPlanOptions = computed(() =>
                                                             : 'dot-error'
                                                     " />
                                                 <span>{{ ep.relay.machine_name }}</span>
-                                                <span class="num text-[10px] text-base-content/60">
+                                                <span class="num text-[11px] text-base-content/60">
                                                     {{ ep.relay.udp ? 'TCP+UDP' : 'TCP' }}:{{ ep.relay.port }}
                                                 </span>
                                                 <span
                                                     v-if="ep.relay.proxy_protocol"
-                                                    class="text-[10px] text-success"
+                                                    class="text-[11px] text-success"
                                                     title="落地可看到客户端真实 IP">
                                                     真实IP
                                                 </span>
                                             </span>
                                             <span
                                                 v-else-if="ep.relay_external"
-                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[11px]"
+                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[12px]"
                                                 title="外部转发（面板不管理）">
                                                 <span>外部</span>
-                                                <span class="num text-[10px] text-base-content/60">
+                                                <span class="num text-[11px] text-base-content/60">
                                                     {{ ep.host_override }}:{{ ep.port_override }}
                                                 </span>
-                                                <span v-if="ep.relay_proxy_protocol" class="text-[10px] text-success">
+                                                <span v-if="ep.relay_proxy_protocol" class="text-[11px] text-success">
                                                     真实IP
                                                 </span>
                                             </span>
                                             <span
                                                 v-else
-                                                class="rounded bg-error/10 px-1.5 py-0.5 text-[11px] text-error">
+                                                class="rounded bg-error/10 px-1.5 py-0.5 text-[12px] text-error">
                                                 入口转发丢失，请重新保存
                                             </span>
                                             <span class="text-base-content/40">⇢</span>
@@ -885,19 +885,19 @@ const grantPlanOptions = computed(() =>
                                         <template v-for="(hop, idx) in ep.hops" :key="hop.node_id">
                                             <span v-if="idx > 0" class="text-base-content/40">→</span>
                                             <span
-                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[11px]">
+                                                class="inline-flex items-center gap-1 rounded bg-base-200/70 px-1.5 py-0.5 text-[12px]">
                                                 <span
                                                     class="dot h-1.5 w-1.5"
                                                     :class="hop.online ? 'dot-live' : 'dot-error'" />
                                                 <span>{{ hop.machine_name }}</span>
-                                                <span class="num text-[10px] uppercase text-base-content/60">
+                                                <span class="num text-[11px] uppercase text-base-content/60">
                                                     {{ hop.protocol }}:{{ hop.port }}
                                                 </span>
                                             </span>
                                         </template>
                                     </div>
                                 </td>
-                                <td class="num text-[11px] text-base-content/70">
+                                <td class="num text-[12px] text-base-content/70">
                                     <div v-if="ep.host_override">Host: {{ ep.host_override }}</div>
                                     <div v-if="ep.port_override">Port: {{ ep.port_override }}</div>
                                     <div v-if="ep.sni_override">SNI: {{ ep.sni_override }}</div>
@@ -918,7 +918,7 @@ const grantPlanOptions = computed(() =>
                                 <td class="num">{{ ep.rate_multiplier }}x</td>
                                 <td>
                                     <span
-                                        class="chip text-[10px]"
+                                        class="chip text-[11px]"
                                         :class="ep.enabled ? 'text-success' : 'text-base-content/45'">
                                         {{ ep.enabled ? '启用' : '停用' }}
                                     </span>
@@ -1059,9 +1059,9 @@ const grantPlanOptions = computed(() =>
                 </div>
 
                 <div v-else class="overflow-x-auto">
-                    <table class="table table-sm w-full text-[12px]">
+                    <table class="table table-sm w-full text-[13px]">
                         <thead>
-                            <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                            <tr class="border-b border-base-300/60 text-[12px] text-base-content/60">
                                 <th>用户</th>
                                 <th>当前套餐</th>
                                 <th>流量用量</th>
@@ -1074,7 +1074,7 @@ const grantPlanOptions = computed(() =>
                             <tr v-for="s in userSubs" :key="s.id" class="border-b border-base-300/40">
                                 <td>
                                     <div class="font-medium">{{ s.display_name || s.username }}</div>
-                                    <div class="sub num text-[11px]">{{ s.username }} · #{{ s.user_id }}</div>
+                                    <div class="sub num text-[12px]">{{ s.username }} · #{{ s.user_id }}</div>
                                 </td>
                                 <td>
                                     <div>{{ s.plan_name ?? '未绑定套餐' }}</div>
@@ -1087,7 +1087,7 @@ const grantPlanOptions = computed(() =>
                                 <td class="num text-[11.5px]">{{ formatExpiry(s.expires_at) }}</td>
                                 <td>
                                     <span
-                                        class="chip text-[10px]"
+                                        class="chip text-[11px]"
                                         :class="s.effective_active ? 'text-success' : 'text-error'">
                                         {{ s.effective_active ? '生效中' : s.status }}
                                     </span>
@@ -1141,9 +1141,9 @@ const grantPlanOptions = computed(() =>
                 </div>
 
                 <div v-else class="overflow-x-auto">
-                    <table class="table table-sm w-full text-[12px]">
+                    <table class="table table-sm w-full text-[13px]">
                         <thead>
-                            <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                            <tr class="border-b border-base-300/60 text-[12px] text-base-content/60">
                                 <th>订单号</th>
                                 <th>用户 / 套餐</th>
                                 <th>金额</th>
@@ -1158,7 +1158,7 @@ const grantPlanOptions = computed(() =>
                                 <td class="num font-medium">{{ o.order_no }}</td>
                                 <td>
                                     <div>{{ o.username }}</div>
-                                    <div class="sub text-[11px]">{{ o.plan_name }}</div>
+                                    <div class="sub text-[12px]">{{ o.plan_name }}</div>
                                 </td>
                                 <td>
                                     <div class="num font-medium">{{ formatPrice(o.amount_cents, o.currency) }}</div>
@@ -1166,10 +1166,10 @@ const grantPlanOptions = computed(() =>
                                         {{ o.coupon_code }} −{{ formatPrice(o.discount_cents, o.currency) }}
                                     </div>
                                 </td>
-                                <td class="num text-[11px]">{{ o.payment_provider }}</td>
+                                <td class="num text-[12px]">{{ o.payment_provider }}</td>
                                 <td>
                                     <span
-                                        class="chip text-[10px]"
+                                        class="chip text-[11px]"
                                         :class="
                                             o.status === 'paid'
                                                 ? 'text-success'
@@ -1180,7 +1180,7 @@ const grantPlanOptions = computed(() =>
                                         {{ o.status }}
                                     </span>
                                 </td>
-                                <td class="sub num text-[11px]">{{ formatTimeAgo(o.created_at) }}</td>
+                                <td class="sub num text-[12px]">{{ formatTimeAgo(o.created_at) }}</td>
                                 <td class="text-right">
                                     <div
                                         v-if="o.status === 'pending' && can('orders:update')"

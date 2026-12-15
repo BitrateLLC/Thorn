@@ -243,9 +243,7 @@ function submit() {
                     <span class="micro">权限</span>
                     <span class="h-px flex-1 bg-base-300/60" />
                 </div>
-                <div class="rounded-lg border border-base-300/70 px-3 pb-2">
-                    <PermissionMatrix :permissions="permissions" :grants="grantState" editable @set="setGrants" />
-                </div>
+                <PermissionMatrix :permissions="permissions" :grants="grantState" editable @set="setGrants" />
             </div>
 
             <!-- PBAC 高级策略规则 -->

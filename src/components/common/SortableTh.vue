@@ -3,6 +3,8 @@
 defineProps<{
     label: string
     dir: 'asc' | 'desc' | false
+    /** 表头旁的 ? 说明，悬停显示 */
+    hint?: string
 }>()
 
 const emit = defineEmits<{
@@ -18,6 +20,19 @@ const emit = defineEmits<{
             :class="dir && 'text-base-content'"
             @click="emit('toggle')">
             {{ label }}
+            <svg
+                v-if="hint"
+                viewBox="0 0 24 24"
+                class="h-3.5 w-3.5 opacity-60"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                :aria-label="hint">
+                <title>{{ hint }}</title>
+                <circle cx="12" cy="12" r="8.5" />
+                <path d="M9.8 9.6a2.3 2.3 0 1 1 3.3 2.1c-.7.4-1.1.9-1.1 1.6v.4M12 16.6h.01" />
+            </svg>
             <svg
                 viewBox="0 0 24 24"
                 class="h-3.5 w-3.5 transition"

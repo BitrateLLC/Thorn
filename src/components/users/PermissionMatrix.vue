@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, useSlots } from 'vue'
+import { computed } from 'vue'
 import type { PermissionView, PolicyEffect } from '../../shared/api/models'
 import { CRUD_ACTIONS, actionLabel, buildPermissionMatrix } from '../../shared/constants/permissions'
 
 /**
  * 权限矩阵：行是资源，列是 查看 / 新增 / 修改 / 删除，其余（自定义）动作放在"其他"列。
  * editable 时点击格子在 未授予 → 允许 → 拒绝 之间切换，点击资源名整行允许或清空。
- * 传入 title / legend 插槽时，表头行同时充当所在面板的标题栏：左边是标题，右边是图例。
+ * 传入 title / legend 插槽时，顶部多一条面板标题栏：左边是标题，右边是图例。
  */
 const props = withDefaults(
     defineProps<{
@@ -22,10 +22,12 @@ const emit = defineEmits<{
 }>()
 
 const sections = computed(() => buildPermissionMatrix(props.permissions))
-const slots = useSlots()
-/** 只有自定义动作才会进"其他"列，没有时整列不显示（除非要放图例） */
+/** 只有自定义动作才会进"其他"列，没有时整列不显示 */
 const hasExtra = computed(() => sections.value.some((s) => s.rows.some((r) => r.extra.length > 0)))
-const hasTrailing = computed(() => hasExtra.value || Boolean(slots.legend))
+/** 资源列 + 四个动作列（+ 其他），列头和每一行共用 */
+const gridColumns = computed(
+    () => `minmax(10rem, 1.6fr) repeat(4, minmax(3.5rem, 1fr))${hasExtra.value ? ' minmax(8rem, 1.6fr)' : ''}`,
+)
 
 const ACTION_HINTS: Record<string, string> = {
     read: '查看：后台页面同时决定侧边栏是否显示该页面',
@@ -83,119 +85,94 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
 
 <template>
     <div>
+        <!-- 作为面板标题栏：左标题、右图例 -->
+        <div
+            v-if="$slots.title || $slots.legend"
+            class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-base-300/60 py-3.5">
+            <slot name="title" />
+            <slot name="legend" />
+        </div>
         <div class="overflow-x-auto">
-            <table class="w-full min-w-[34rem] table-fixed border-separate border-spacing-0 text-[13px]">
-                <!-- 资源列和"其他"列定宽比例，四个动作列平分剩余宽度，避免全部挤在左边 -->
-                <colgroup>
-                    <col class="w-[26%]" />
-                    <col v-for="a in CRUD_ACTIONS" :key="a" />
-                    <col v-if="hasTrailing" class="w-[22%]" />
-                </colgroup>
-                <thead>
-                    <tr class="matrix-head" :class="$slots.title && 'matrix-head-panel'">
-                        <th class="!text-left">
-                            <slot name="title"><span class="sr-only">页面 / 资源</span></slot>
-                        </th>
-                        <th v-for="a in CRUD_ACTIONS" :key="a" :title="ACTION_HINTS[a]">
-                            <span class="inline-flex items-center justify-center gap-1.5">
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    class="h-3.5 w-3.5 opacity-70"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="1.8"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    aria-hidden="true">
-                                    <path v-for="(d, i) in ACTION_ICONS[a]" :key="i" :d="d" />
-                                </svg>
-                                {{ actionLabel(a) }}
-                            </span>
-                        </th>
-                        <th v-if="$slots.legend" class="!text-right">
-                            <slot name="legend" />
-                        </th>
-                        <th v-else-if="hasExtra" class="!pl-3 !text-left">
-                            <span class="inline-flex items-center gap-1.5">
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    class="h-3.5 w-3.5 opacity-70"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="1.8"
-                                    stroke-linecap="round"
-                                    aria-hidden="true">
-                                    <path d="M6 12h.01M12 12h.01M18 12h.01" />
-                                </svg>
-                                其他
-                            </span>
-                        </th>
-                    </tr>
-                </thead>
-                <tbody v-for="section in sections" :key="section.category">
-                    <tr class="section-head">
-                        <td :colspan="hasTrailing ? 6 : 5" class="pt-4 pb-1.5">
-                            <div class="flex items-center gap-2">
-                                <span class="micro">{{ section.label }}</span>
-                                <span class="h-px flex-1 bg-base-300/60" />
-                                <span class="num text-[11.5px] text-base-content/40">
-                                    {{ grantedCount(section.rows) }}
-                                </span>
-                            </div>
-                        </td>
-                    </tr>
-                    <tr v-for="row in section.rows" :key="row.resource" class="matrix-row">
-                        <td class="py-1 pr-2">
-                            <button
-                                v-if="editable"
-                                type="button"
-                                class="-ml-1.5 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-base-content/[0.05]"
-                                title="整行允许 / 清空"
-                                @click="toggleRow(row)">
-                                <span class="block text-[13.5px] font-medium">{{ row.label }}</span>
-                                <code class="block font-mono text-[11px] text-base-content/40">{{ row.resource }}</code>
-                            </button>
-                            <div v-else class="py-1">
-                                <span class="block text-[13.5px] font-medium">{{ row.label }}</span>
-                                <code class="block font-mono text-[11px] text-base-content/40">{{ row.resource }}</code>
-                            </div>
-                        </td>
-                        <td v-for="a in CRUD_ACTIONS" :key="a" class="py-1 text-center">
+            <div class="min-w-[34rem]" :style="{ '--matrix-cols': gridColumns }">
+                <!-- 列头：和每一行用同一套网格列，保证上下严格对齐 -->
+                <div class="matrix-grid matrix-head">
+                    <span><span class="sr-only">页面 / 资源</span></span>
+                    <span v-for="a in CRUD_ACTIONS" :key="a" class="matrix-col" :title="ACTION_HINTS[a]">
+                        <svg
+                            viewBox="0 0 24 24"
+                            class="h-3.5 w-3.5 opacity-70"
+                            fill="none"
+                            stroke="currentColor"
+                            stroke-width="1.8"
+                            stroke-linecap="round"
+                            stroke-linejoin="round"
+                            aria-hidden="true">
+                            <path v-for="(d, i) in ACTION_ICONS[a]" :key="i" :d="d" />
+                        </svg>
+                        {{ actionLabel(a) }}
+                    </span>
+                    <span v-if="hasExtra" class="matrix-col !justify-start">其他</span>
+                </div>
+
+                <section v-for="section in sections" :key="section.category" class="mt-4">
+                    <div class="mb-1.5 flex items-center gap-2 px-1">
+                        <span class="micro">{{ section.label }}</span>
+                        <span class="num ml-auto text-[11.5px] text-base-content/40">
+                            {{ grantedCount(section.rows) }}
+                        </span>
+                    </div>
+                    <div class="matrix-card">
+                        <div v-for="row in section.rows" :key="row.resource" class="matrix-grid matrix-row">
                             <component
-                                :is="editable ? 'button' : 'span'"
-                                v-if="row.cells[a]"
+                                :is="editable ? 'button' : 'div'"
                                 :type="editable ? 'button' : undefined"
-                                class="cell"
-                                :class="[`cell-${stateOf(row.cells[a]!.code) || 'none'}`, editable && 'cell-editable']"
-                                :title="titleOf(row.cells[a]!)"
-                                :aria-label="titleOf(row.cells[a]!)"
-                                @click="cycle(row.cells[a]!)">
-                                <svg
-                                    v-if="stateOf(row.cells[a]!.code) === 'allow'"
-                                    viewBox="0 0 16 16"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2.2"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    aria-hidden="true">
-                                    <path d="m4 8.4 2.6 2.6L12 5.4" />
-                                </svg>
-                                <svg
-                                    v-else-if="stateOf(row.cells[a]!.code) === 'deny'"
-                                    viewBox="0 0 16 16"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2.2"
-                                    stroke-linecap="round"
-                                    aria-hidden="true">
-                                    <path d="M5 5l6 6M11 5l-6 6" />
-                                </svg>
+                                class="row-label"
+                                :class="editable && 'row-label-editable'"
+                                :title="editable ? '整行允许 / 清空' : undefined"
+                                @click="toggleRow(row)">
+                                <span class="truncate text-[13px] font-medium">{{ row.label }}</span>
+                                <code class="truncate font-mono text-[11px] text-base-content/40">
+                                    {{ row.resource }}
+                                </code>
                             </component>
-                            <span v-else class="na" title="该资源没有这个操作" />
-                        </td>
-                        <td v-if="hasTrailing" class="py-1 pl-3">
-                            <div class="flex flex-wrap gap-1.5">
+                            <div v-for="a in CRUD_ACTIONS" :key="a" class="matrix-col">
+                                <component
+                                    :is="editable ? 'button' : 'span'"
+                                    v-if="row.cells[a]"
+                                    :type="editable ? 'button' : undefined"
+                                    class="cell"
+                                    :class="[
+                                        `cell-${stateOf(row.cells[a]!.code) || 'none'}`,
+                                        editable && 'cell-editable',
+                                    ]"
+                                    :title="titleOf(row.cells[a]!)"
+                                    :aria-label="titleOf(row.cells[a]!)"
+                                    @click="cycle(row.cells[a]!)">
+                                    <svg
+                                        v-if="stateOf(row.cells[a]!.code) === 'allow'"
+                                        viewBox="0 0 16 16"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2.2"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        aria-hidden="true">
+                                        <path d="m4 8.4 2.6 2.6L12 5.4" />
+                                    </svg>
+                                    <svg
+                                        v-else-if="stateOf(row.cells[a]!.code) === 'deny'"
+                                        viewBox="0 0 16 16"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="2.2"
+                                        stroke-linecap="round"
+                                        aria-hidden="true">
+                                        <path d="M5 5l6 6M11 5l-6 6" />
+                                    </svg>
+                                </component>
+                                <span v-else class="na" title="该资源没有这个操作" />
+                            </div>
+                            <div v-if="hasExtra" class="flex flex-wrap items-center gap-1.5 py-1.5">
                                 <component
                                     :is="editable ? 'button' : 'span'"
                                     v-for="p in row.extra"
@@ -211,12 +188,12 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
                                     {{ actionLabel(p.action || p.code.split(':')[1] || p.code) }}
                                 </component>
                             </div>
-                        </td>
-                    </tr>
-                </tbody>
-            </table>
+                        </div>
+                    </div>
+                </section>
+            </div>
         </div>
-        <p class="mt-2.5 flex items-start gap-1.5 text-[12px] leading-relaxed text-base-content/50">
+        <p class="mt-3 flex items-start gap-1.5 text-[12px] leading-relaxed text-base-content/50">
             <svg
                 viewBox="0 0 24 24"
                 class="mt-0.5 h-3.5 w-3.5 shrink-0"
@@ -236,42 +213,71 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
 </template>
 
 <style scoped>
-.matrix-head th {
-    padding: 0.5rem 0;
+.matrix-grid {
+    display: grid;
+    grid-template-columns: var(--matrix-cols);
+    align-items: center;
+    column-gap: 0.5rem;
+    padding: 0 0.75rem;
+}
+.matrix-col {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+}
+/* 列头：浅底圆角条；左右各留 1px 透明边，和下面带边框的卡片内容对齐 */
+.matrix-head {
+    margin-top: 0.75rem;
+    height: 34px;
+    border: 1px solid transparent;
+    border-radius: 8px;
     background-color: color-mix(in oklab, var(--color-base-content) 4%, transparent);
     color: color-mix(in oklab, var(--color-base-content) 62%, transparent);
     font-size: 12px;
     font-weight: 500;
-    text-align: center;
 }
-.matrix-head th:first-child {
-    border-radius: 8px 0 0 8px;
+.matrix-card {
+    border: 1px solid color-mix(in oklab, var(--color-base-300) 70%, transparent);
+    border-radius: 10px;
+    overflow: hidden;
 }
-.matrix-head th:last-child {
-    border-radius: 0 8px 8px 0;
+.matrix-row {
+    min-height: 44px;
+    transition: background-color 120ms ease;
 }
-/* 充当面板标题栏：不要灰底，底部一条分隔线 */
-.matrix-head-panel th {
-    padding: 0.8rem 0;
-    background-color: transparent;
-    border-bottom: 1px solid color-mix(in oklab, var(--color-base-300) 60%, transparent);
-    border-radius: 0 !important;
-}
-.matrix-row td {
+.matrix-row + .matrix-row {
     border-top: 1px solid color-mix(in oklab, var(--color-base-300) 55%, transparent);
 }
-/* 分区标题自带分隔线，紧跟其后的第一行不再画上边框，避免双线 */
-.section-head + .matrix-row td {
-    border-top: 0;
+.matrix-row:hover {
+    background-color: color-mix(in oklab, var(--color-base-content) 2.5%, transparent);
+}
+/* 名称和代码同一行、基线对齐，行高固定，格子自然垂直居中 */
+.row-label {
+    display: flex;
+    min-width: 0;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin-left: -0.375rem;
+    border-radius: 6px;
+    padding: 0.25rem 0.375rem;
+    text-align: left;
+}
+.row-label-editable {
+    cursor: pointer;
+    justify-self: start;
+    max-width: 100%;
+}
+.row-label-editable:hover {
+    background-color: color-mix(in oklab, var(--color-base-content) 5%, transparent);
 }
 .cell {
     display: inline-flex;
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
     align-items: center;
     justify-content: center;
     border-radius: 7px;
-    vertical-align: middle;
     transition:
         background-color 120ms ease,
         border-color 120ms ease,
@@ -280,11 +286,10 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
 /* 该资源没有这个动作：和格子同尺寸的占位，里面一条淡短横线，保证对齐 */
 .na {
     display: inline-flex;
-    width: 26px;
-    height: 26px;
+    width: 24px;
+    height: 24px;
     align-items: center;
     justify-content: center;
-    vertical-align: middle;
 }
 .na::before {
     content: '';
@@ -319,7 +324,7 @@ function grantedCount(rows: { cells: Record<string, PermissionView | undefined>;
 }
 .extra {
     display: inline-flex;
-    height: 26px;
+    height: 24px;
     align-items: center;
     gap: 0.3rem;
     border-radius: 7px;

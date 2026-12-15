@@ -156,7 +156,7 @@ export const ROSE_PROTOCOLS: ProtocolMeta[] = [
     },
     {
         value: 'mixed',
-        label: 'Mixed (SOCKS5+HTTP)',
+        label: 'Mixed',
         category: '经典/转发',
         defaultPort: 7890,
         integratedQuic: false,
@@ -166,7 +166,7 @@ export const ROSE_PROTOCOLS: ProtocolMeta[] = [
     },
     {
         value: 'dokodemo',
-        label: 'Dokodemo-door',
+        label: 'Dokodemo',
         category: '经典/转发',
         defaultPort: 9000,
         integratedQuic: false,

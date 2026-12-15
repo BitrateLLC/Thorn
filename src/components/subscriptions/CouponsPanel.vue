@@ -222,9 +222,9 @@ defineExpose({ openCreate, reload })
         </div>
 
         <div v-else class="overflow-x-auto">
-            <table class="table table-sm w-full text-[12px]">
+            <table class="table table-sm w-full text-[13px]">
                 <thead>
-                    <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                    <tr class="border-b border-base-300/60 text-[12px] text-base-content/60">
                         <th>优惠码</th>
                         <th>优惠</th>
                         <th>适用套餐</th>
@@ -238,7 +238,7 @@ defineExpose({ openCreate, reload })
                     <tr v-for="c in coupons" :key="c.id" class="border-b border-base-300/40">
                         <td>
                             <div class="num font-medium">{{ c.code }}</div>
-                            <div v-if="c.name" class="sub text-[11px]">{{ c.name }}</div>
+                            <div v-if="c.name" class="sub text-[12px]">{{ c.name }}</div>
                         </td>
                         <td class="font-medium">{{ discountText(c) }}</td>
                         <td>
@@ -253,7 +253,7 @@ defineExpose({ openCreate, reload })
                         </td>
                         <td class="num text-[11.5px]">{{ validityText(c) }}</td>
                         <td>
-                            <span class="rounded-full px-2 py-0.5 text-[11px] font-medium" :class="stateOf(c).tone">
+                            <span class="rounded-full px-2 py-0.5 text-[12px] font-medium" :class="stateOf(c).tone">
                                 {{ stateOf(c).label }}
                             </span>
                         </td>

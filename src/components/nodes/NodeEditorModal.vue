@@ -913,10 +913,10 @@ function addFallback() {
 }
 
 /** 限速输入是字节/秒，提示里换算成 Mbps 方便核对。 */
-function bpsHint(bps: number | null, direction: string): string {
-    if (!bps || bps <= 0) return `${direction}；字节/秒，留空不限`
+function bpsHint(bps: number | null, direction: string): string | undefined {
+    if (!bps || bps <= 0) return undefined
     const mbps = (bps * 8) / 1_000_000
-    return `${direction}；≈ ${mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)} Mbps`
+    return `${direction} ≈ ${mbps >= 10 ? mbps.toFixed(0) : mbps.toFixed(1)} Mbps`
 }
 
 // ───────────────────────── 密钥生成 ─────────────────────────
@@ -1062,7 +1062,7 @@ const issues = computed<Issue[]>(() => {
         )
     }
     if (p === 'dokodemo') {
-        if (!dokodemoTarget.value.trim()) add('protocol', 'dokodemoTarget', 'Dokodemo-door 必须填写固定转发目标')
+        if (!dokodemoTarget.value.trim()) add('protocol', 'dokodemoTarget', 'Dokodemo 必须填写固定转发目标')
         else if (!isEndpoint(dokodemoTarget.value)) add('protocol', 'dokodemoTarget', '转发目标格式应为 host:port')
     }
     if (p === 'trojan') {
@@ -1456,11 +1456,6 @@ function submit() {
     <ModalShell
         :open="open"
         :title="editing ? `编辑节点 · ${editing.name}` : '新增 Rose 节点'"
-        :subtitle="
-            editing
-                ? `#${editing.id} · ${editing.machine_id} — 保存后推送新 revision 给 Rose Agent`
-                : '保存后写入 SQLite，并把新 revision 推送给在线的 Rose Agent'
-        "
         width="max-w-5xl"
         body-class="bg-base-200/50"
         @close="emit('close')">
@@ -1553,11 +1548,7 @@ function submit() {
                 novalidate
                 @submit.prevent="submit">
                 <!-- ① 协议 -->
-                <EditorSection
-                    id="protocol"
-                    title="协议"
-                    :description="protoMeta.description"
-                    :issues="sectionIssues('protocol')">
+                <EditorSection id="protocol" title="协议" :issues="sectionIssues('protocol')">
                     <template #aside>
                         <span class="chip">{{ protoMeta.integratedQuic ? 'QUIC' : 'TCP' }}</span>
                     </template>
@@ -1615,11 +1606,7 @@ function submit() {
                                 label="服务端主密钥"
                                 :required="Boolean(ss2022Bytes)"
                                 :error="fe('ssPassword')"
-                                :hint="
-                                    ss2022Bytes
-                                        ? `Base64 编码的 ${ss2022Bytes} 字节 PSK`
-                                        : '单用户模式的默认密码，可留空'
-                                ">
+                                :hint="ss2022Bytes ? `Base64 编码的 ${ss2022Bytes} 字节 PSK` : undefined">
                                 <template #aside>
                                     <button type="button" class="act !text-primary" @click="regenerateSsServerPsk">
                                         生成
@@ -1630,11 +1617,7 @@ function submit() {
                                     type="text"
                                     :class="[MONO, fe('ssPassword') && 'border-error/70']" />
                             </FormField>
-                            <ToggleRow
-                                v-model="udpEnabled"
-                                class="sm:col-span-2"
-                                label="UDP 转发"
-                                hint="同时监听 UDP，转发 UDP 流量" />
+                            <ToggleRow v-model="udpEnabled" class="sm:col-span-2" label="UDP 转发" />
                         </template>
 
                         <template v-else-if="protocol === 'snell' || protocol === 'snell-v6'">
@@ -1652,7 +1635,7 @@ function submit() {
                                     type="text"
                                     :class="[MONO, fe('snellPsk') && 'border-error/70']" />
                             </FormField>
-                            <FormField v-if="protocol === 'snell'" label="协议版本" hint="v5 兼容 v4 客户端">
+                            <FormField v-if="protocol === 'snell'" label="协议版本">
                                 <Segmented
                                     v-model="snellVersion"
                                     block
@@ -1661,11 +1644,7 @@ function submit() {
                                         { value: 4, label: 'v4' },
                                     ]" />
                             </FormField>
-                            <FormField
-                                v-if="protocol === 'snell'"
-                                class="sm:col-span-2"
-                                label="混淆模式"
-                                hint="http / tls 仅做流量外观伪装">
+                            <FormField v-if="protocol === 'snell'" class="sm:col-span-2" label="混淆模式">
                                 <Segmented
                                     v-model="snellObfs"
                                     block
@@ -1692,11 +1671,7 @@ function submit() {
                         </template>
 
                         <template v-else-if="protocol === 'dokodemo'">
-                            <FormField
-                                label="固定转发目标"
-                                required
-                                :error="fe('dokodemoTarget')"
-                                hint="所有入站连接都转发到这里">
+                            <FormField label="固定转发目标" required :error="fe('dokodemoTarget')">
                                 <input
                                     v-model="dokodemoTarget"
                                     type="text"
@@ -1707,7 +1682,7 @@ function submit() {
                         </template>
 
                         <template v-else-if="protocol === 'hysteria2'">
-                            <FormField label="Salamander 混淆密码" hint="留空则不混淆；客户端需填同一密码">
+                            <FormField label="Salamander 混淆密码">
                                 <template #aside>
                                     <button
                                         type="button"
@@ -1716,9 +1691,9 @@ function submit() {
                                         生成
                                     </button>
                                 </template>
-                                <input v-model="hy2Salamander" type="text" :class="MONO" />
+                                <input v-model="hy2Salamander" type="text" :class="MONO" placeholder="不混淆" />
                             </FormField>
-                            <FormField label="认证超时（秒）" hint="留空使用 Rose 默认值">
+                            <FormField label="认证超时（秒）">
                                 <input
                                     v-model.number="hy2AuthTimeoutSecs"
                                     type="number"
@@ -1726,7 +1701,7 @@ function submit() {
                                     :class="[INPUT, 'num']"
                                     placeholder="默认" />
                             </FormField>
-                            <FormField label="发送限速 send_bps" :hint="bpsHint(hy2SendBps, '服务端 → 客户端（下载）')">
+                            <FormField label="发送限速 send_bps" :hint="bpsHint(hy2SendBps, '下载')">
                                 <input
                                     v-model.number="hy2SendBps"
                                     type="number"
@@ -1734,7 +1709,7 @@ function submit() {
                                     :class="[INPUT, 'num']"
                                     placeholder="不限" />
                             </FormField>
-                            <FormField label="接收限速 recv_bps" :hint="bpsHint(hy2RecvBps, '客户端 → 服务端（上传）')">
+                            <FormField label="接收限速 recv_bps" :hint="bpsHint(hy2RecvBps, '上传')">
                                 <input
                                     v-model.number="hy2RecvBps"
                                     type="number"
@@ -1745,28 +1720,22 @@ function submit() {
                             <ToggleRow
                                 v-model="hy2IgnoreClientBandwidth"
                                 class="sm:col-span-2"
-                                label="忽略客户端带宽声明"
-                                hint="不按客户端上报的带宽做 Brutal 拥塞控制，改用 BBR" />
-                            <ToggleRow
-                                v-model="udpEnabled"
-                                class="sm:col-span-2"
-                                label="允许 UDP"
-                                hint="允许客户端通过 QUIC 数据报转发 UDP" />
+                                label="忽略客户端带宽声明" />
+                            <ToggleRow v-model="udpEnabled" class="sm:col-span-2" label="允许 UDP" />
                         </template>
 
                         <template v-else-if="protocol === 'hysteria' || protocol === 'masque'">
-                            <FormField v-if="protocol === 'hysteria'" label="XPlus 混淆密码" hint="留空则不混淆">
-                                <input v-model="hysteriaObfs" type="text" :class="MONO" />
+                            <FormField v-if="protocol === 'hysteria'" label="XPlus 混淆密码">
+                                <input v-model="hysteriaObfs" type="text" :class="MONO" placeholder="不混淆" />
                             </FormField>
                             <ToggleRow
                                 v-model="allowAnonymous"
                                 :class="protocol === 'hysteria' ? 'self-end' : 'sm:col-span-2'"
-                                label="无用户时允许匿名"
-                                hint="用户列表为空时不做鉴权" />
+                                label="无用户时允许匿名" />
                         </template>
 
                         <template v-else-if="protocol === 'tuic'">
-                            <FormField class="sm:col-span-2" label="拥塞控制" hint="默认由 Rose 决定">
+                            <FormField class="sm:col-span-2" label="拥塞控制">
                                 <Segmented
                                     v-model="tuicCongestion"
                                     block
@@ -1787,11 +1756,9 @@ function submit() {
                                         + 添加回落
                                     </button>
                                 </div>
-                                <p v-if="trojanFallbacks.length === 0" class="sub">
-                                    未通过 Trojan 鉴权的连接会被直接断开。添加回落后，可按 SNI / ALPN /
-                                    路径转给真实网站。
-                                </p>
-                                <div v-else class="overflow-hidden rounded-md border border-base-300/80">
+                                <div
+                                    v-if="trojanFallbacks.length"
+                                    class="overflow-hidden rounded-md border border-base-300/80">
                                     <div
                                         class="hidden items-center gap-2 bg-base-content/[0.035] px-2.5 py-1.5 text-[11px] font-medium text-base-content/55 md:flex">
                                         <div class="grid flex-1 grid-cols-12 gap-2">
@@ -1865,12 +1832,7 @@ function submit() {
                 <!-- ② 基础与监听 -->
                 <EditorSection id="basic" title="基础与监听" :issues="sectionIssues('basic')">
                     <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-4">
-                        <FormField
-                            class="sm:col-span-2"
-                            label="目标机器"
-                            required
-                            :error="fe('machine')"
-                            :hint="editing ? '节点创建后不能迁移到其他机器' : undefined">
+                        <FormField class="sm:col-span-2" label="目标机器" required :error="fe('machine')">
                             <Select
                                 :model-value="machineId || undefined"
                                 :options="machineOptions"
@@ -1888,11 +1850,7 @@ function submit() {
                                 :class="[INPUT, fe('name') && 'border-error/70']"
                                 placeholder="例如：香港 VLESS" />
                         </FormField>
-                        <FormField
-                            class="sm:col-span-2"
-                            label="监听地址"
-                            for="node-listen"
-                            hint="0.0.0.0 监听所有 IPv4；:: 同时监听 IPv6">
+                        <FormField class="sm:col-span-2" label="监听地址" for="node-listen">
                             <input id="node-listen" v-model="listen" type="text" :class="MONO" placeholder="0.0.0.0" />
                         </FormField>
                         <FormField label="端口" for="node-port" required :error="fe('port')">
@@ -1904,7 +1862,7 @@ function submit() {
                                 max="65535"
                                 :class="[INPUT, 'num', fe('port') && 'border-error/70']" />
                         </FormField>
-                        <FormField label="Inbound Tag" for="node-tag" hint="留空自动生成">
+                        <FormField label="Inbound Tag" for="node-tag">
                             <input
                                 id="node-tag"
                                 v-model="tag"
@@ -1912,11 +1870,7 @@ function submit() {
                                 :class="MONO"
                                 :placeholder="`${protocol}-${port || 443}`" />
                         </FormField>
-                        <ToggleRow
-                            v-model="enabled"
-                            class="sm:col-span-4"
-                            label="启用节点"
-                            hint="关闭后只保存配置，Agent 不会启动这个入站" />
+                        <ToggleRow v-model="enabled" class="sm:col-span-4" label="启用节点" />
                     </div>
                 </EditorSection>
 
@@ -1925,7 +1879,6 @@ function submit() {
                     v-if="!protoMeta.integratedQuic"
                     id="transport"
                     title="传输层"
-                    description="客户端与节点之间承载协议数据的方式"
                     :issues="sectionIssues('transport')">
                     <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
                         <button
@@ -1955,11 +1908,7 @@ function submit() {
                         v-if="transportType !== 'quic'"
                         class="mt-4 grid grid-cols-1 gap-3.5 border-t border-dashed border-base-300 pt-4 sm:grid-cols-2">
                         <template v-if="transportType === 'tcp'">
-                            <ToggleRow
-                                v-model="tcpProxyProtocol"
-                                class="sm:col-span-2"
-                                label="接受 PROXY protocol"
-                                hint="节点前有 HAProxy / 负载均衡时开启，以拿到客户端真实 IP；不能与 Vision 流控同时使用" />
+                            <ToggleRow v-model="tcpProxyProtocol" class="sm:col-span-2" label="接受 PROXY protocol" />
                         </template>
 
                         <template v-else-if="['ws', 'httpupgrade', 'xhttp', 'h2'].includes(transportType)">
@@ -1970,14 +1919,14 @@ function submit() {
                                     :class="MONO"
                                     :placeholder="transportType === 'h2' ? '/h2' : '/ws'" />
                             </FormField>
-                            <FormField v-if="transportType === 'h2'" label="Hosts" hint="逗号分隔，可留空">
+                            <FormField v-if="transportType === 'h2'" label="Hosts">
                                 <input
                                     v-model="h2Hosts"
                                     type="text"
                                     :class="MONO"
                                     placeholder="a.example.com, b.example.com" />
                             </FormField>
-                            <FormField v-else label="Host" hint="可留空">
+                            <FormField v-else label="Host">
                                 <input v-model="wsHost" type="text" :class="MONO" placeholder="cdn.example.com" />
                             </FormField>
                             <FormField v-if="transportType === 'xhttp'" class="sm:col-span-2" label="XHTTP 模式">
@@ -1991,10 +1940,7 @@ function submit() {
                                         { value: 'stream-one', label: 'stream-one' },
                                     ]" />
                             </FormField>
-                            <FormField
-                                v-if="transportType === 'xhttp'"
-                                label="最大会话数 max_sessions"
-                                hint="留空使用 Rose 默认值">
+                            <FormField v-if="transportType === 'xhttp'" label="最大会话数 max_sessions">
                                 <input
                                     v-model.number="xhttpMaxSessions"
                                     type="number"
@@ -2008,7 +1954,7 @@ function submit() {
                             <FormField label="Service Name">
                                 <input v-model="grpcService" type="text" :class="MONO" placeholder="GunService" />
                             </FormField>
-                            <FormField label="Authority" hint="可留空">
+                            <FormField label="Authority">
                                 <input v-model="grpcAuthority" type="text" :class="MONO" />
                             </FormField>
                         </template>
@@ -2024,7 +1970,7 @@ function submit() {
                                         { value: 'aes-128-gcm', label: 'aes-128-gcm' },
                                     ]" />
                             </FormField>
-                            <FormField label="Seed" hint="可留空">
+                            <FormField label="Seed">
                                 <input v-model="mkcpSeed" type="text" :class="MONO" />
                             </FormField>
                             <FormField label="头部伪装">
@@ -2066,11 +2012,7 @@ function submit() {
                                         { value: 1, label: 'v1' },
                                     ]" />
                             </FormField>
-                            <FormField
-                                label="握手目标"
-                                required
-                                :error="fe('shadowTlsHandshake')"
-                                hint="真实存在的 TLS 1.3 站点">
+                            <FormField label="握手目标" required :error="fe('shadowTlsHandshake')">
                                 <input
                                     v-model="shadowTlsHandshake"
                                     type="text"
@@ -2091,11 +2033,7 @@ function submit() {
                                     type="text"
                                     :class="[MONO, fe('shadowTlsPassword') && 'border-error/70']" />
                             </FormField>
-                            <ToggleRow
-                                v-model="shadowTlsStrict"
-                                class="self-end"
-                                label="Strict 模式"
-                                hint="v3 严格校验" />
+                            <ToggleRow v-model="shadowTlsStrict" class="self-end" label="Strict 模式" />
                             <div v-if="shadowTlsVersion === 3" class="sm:col-span-2">
                                 <div class="mb-1.5 flex items-center justify-between gap-2">
                                     <span class="text-[11.5px] font-medium text-base-content/75">
@@ -2148,17 +2086,18 @@ function submit() {
                         <!-- 客户端真实 IP：PROXY protocol 或 HTTP 转发头 -->
                         <template
                             v-if="(transportType === 'tcp' && tcpProxyProtocol) || HTTP_TRANSPORTS.has(transportType)">
-                            <FormField
-                                v-if="HTTP_TRANSPORTS.has(transportType)"
-                                label="真实 IP 请求头"
-                                hint="逗号分隔，如 X-Forwarded-For, CF-Connecting-IP；留空则不读取">
-                                <input v-model="trustedXff" type="text" :class="MONO" placeholder="X-Forwarded-For" />
+                            <FormField v-if="HTTP_TRANSPORTS.has(transportType)" label="真实 IP 请求头">
+                                <input
+                                    v-model="trustedXff"
+                                    type="text"
+                                    :class="MONO"
+                                    placeholder="X-Forwarded-For, CF-Connecting-IP" />
                             </FormField>
                             <FormField
                                 :class="!HTTP_TRANSPORTS.has(transportType) && 'sm:col-span-2'"
                                 label="可信代理 trusted_proxies"
                                 :error="fe('trustedProxies')"
-                                hint="逗号分隔的 IP / CIDR；留空表示信任任何来源，客户端可伪造 IP">
+                                hint="留空则信任任何来源，客户端可伪造 IP">
                                 <input
                                     v-model="trustedProxies"
                                     type="text"
@@ -2167,26 +2106,10 @@ function submit() {
                             </FormField>
                         </template>
                     </div>
-
-                    <p v-if="OUTERLESS_TRANSPORTS.has(transportType)" class="sub mt-3">
-                        {{ transportDisplay }} 自带伪装层，不能再叠加 TLS / REALITY，安全层已自动设为「无加密」。
-                    </p>
-                    <p v-else-if="transportType === 'quic'" class="sub mt-3">QUIC 传输必须在安全层启用 TLS。</p>
-                    <p v-else-if="transportType === 'tcp'" class="sub mt-3">
-                        原始 TCP。VLESS 搭配 REALITY + xtls-rprx-vision 是最常见的组合。
-                    </p>
                 </EditorSection>
 
                 <!-- ④ 安全层 -->
-                <EditorSection
-                    id="security"
-                    title="安全层"
-                    :description="
-                        protoMeta.integratedQuic
-                            ? `${protoMeta.label} 使用内置 QUIC，必须配置 TLS 证书`
-                            : '对外暴露的加密与伪装方式'
-                    "
-                    :issues="sectionIssues('security')">
+                <EditorSection id="security" title="安全层" :issues="sectionIssues('security')">
                     <Segmented v-model="securityMode" :options="securityOptions" block label="安全层" />
 
                     <p
@@ -2195,10 +2118,6 @@ function submit() {
                         {{ protoMeta.label }} 的客户端默认走 TLS。只有前面已有反向代理（如 Nginx / Caddy）负责 TLS
                         时才应选「无加密」，否则客户端无法连接。
                     </p>
-                    <p v-else-if="securityMode === 'none'" class="sub mt-3">
-                        明文传输。只建议在内网，或已经有外层加密（如 ShadowTLS、Shadowsocks）时使用。
-                    </p>
-
                     <div v-else-if="securityMode === 'tls'" class="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
                         <FormField class="sm:col-span-2" label="证书来源">
                             <Segmented
@@ -2210,11 +2129,7 @@ function submit() {
                                 ]" />
                         </FormField>
                         <template v-if="tlsInputMode === 'path'">
-                            <FormField
-                                label="证书 cert_path"
-                                required
-                                :error="fe('tlsCert')"
-                                hint="Agent 所在机器上的路径">
+                            <FormField label="证书 cert_path" required :error="fe('tlsCert')">
                                 <input
                                     v-model="tlsCertPath"
                                     type="text"
@@ -2247,21 +2162,16 @@ function submit() {
                                     placeholder="-----BEGIN PRIVATE KEY-----" />
                             </FormField>
                         </template>
-                        <FormField label="ALPN" hint="逗号分隔，可留空">
+                        <FormField label="ALPN">
                             <input v-model="tlsAlpn" type="text" :class="MONO" placeholder="h2, http/1.1" />
                         </FormField>
-                        <FormField label="SNI 列表" hint="逗号分隔，可留空">
+                        <FormField label="SNI 列表">
                             <input v-model="tlsServerNames" type="text" :class="MONO" placeholder="example.com" />
                         </FormField>
                     </div>
 
-                    <div v-else class="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                        <FormField
-                            class="sm:col-span-2"
-                            label="私钥 private_key"
-                            required
-                            :error="fe('realityKey')"
-                            hint="base64url 编码的 32 字节 X25519 私钥，只保存在服务端">
+                    <div v-else-if="securityMode === 'reality'" class="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                        <FormField class="sm:col-span-2" label="私钥 private_key" required :error="fe('realityKey')">
                             <template #aside>
                                 <button type="button" class="act !text-primary" @click="generateRealityKeys">
                                     生成密钥对
@@ -2274,7 +2184,7 @@ function submit() {
                                 spellcheck="false"
                                 :class="[MONO, fe('realityKey') && 'border-error/70']" />
                         </FormField>
-                        <FormField class="sm:col-span-2" label="公钥 public_key" hint="客户端订阅中的 pbk，可留空">
+                        <FormField class="sm:col-span-2" label="公钥 public_key">
                             <template #aside>
                                 <button
                                     type="button"
@@ -2286,22 +2196,14 @@ function submit() {
                             </template>
                             <input v-model="realityPublicKey" type="text" spellcheck="false" :class="MONO" />
                         </FormField>
-                        <FormField
-                            label="回落目标 dest"
-                            required
-                            :error="fe('realityDest')"
-                            hint="需支持 TLS 1.3 + H2 的真实站点">
+                        <FormField label="回落目标 dest" required :error="fe('realityDest')">
                             <input
                                 v-model="realityDest"
                                 type="text"
                                 :class="[MONO, fe('realityDest') && 'border-error/70']"
                                 placeholder="www.microsoft.com:443" />
                         </FormField>
-                        <FormField
-                            label="server_names"
-                            required
-                            :error="fe('realityServerNames')"
-                            hint="逗号分隔，客户端 SNI 必须在其中">
+                        <FormField label="server_names" required :error="fe('realityServerNames')">
                             <input
                                 v-model="realityServerNames"
                                 type="text"
@@ -2312,7 +2214,7 @@ function submit() {
                             class="sm:col-span-2"
                             label="short_ids"
                             :error="fe('realityShortIds')"
-                            hint="逗号分隔；偶数位十六进制，最长 16 位，可含空串">
+                            hint="偶数位十六进制，最长 16 位">
                             <template #aside>
                                 <button type="button" class="act !text-primary" @click="regenerateShortIds">
                                     生成
@@ -2346,10 +2248,10 @@ function submit() {
                             </button>
                         </div>
                         <template v-if="realityMoreOpen">
-                            <FormField label="ALPN" hint="逗号分隔，可留空">
+                            <FormField label="ALPN">
                                 <input v-model="realityAlpn" type="text" :class="MONO" placeholder="h2, http/1.1" />
                             </FormField>
-                            <FormField label="最大时间差（秒）" hint="客户端时钟偏差上限，留空不检查">
+                            <FormField label="最大时间差（秒）">
                                 <input
                                     v-model.number="realityMaxTimeDiff"
                                     type="number"
@@ -2357,24 +2259,21 @@ function submit() {
                                     :class="[INPUT, 'num']"
                                     placeholder="不检查" />
                             </FormField>
-                            <FormField label="最低客户端版本" :error="fe('realityMinVer')" hint="Xray 版本号，如 1.8.0">
+                            <FormField label="最低客户端版本" :error="fe('realityMinVer')">
                                 <input
                                     v-model="realityMinClientVer"
                                     type="text"
                                     :class="[MONO, fe('realityMinVer') && 'border-error/70']"
-                                    placeholder="不限" />
+                                    placeholder="不限，如 1.8.0" />
                             </FormField>
-                            <FormField
-                                label="最高客户端版本"
-                                :error="fe('realityMaxVer')"
-                                hint="Xray 版本号，如 25.1.1">
+                            <FormField label="最高客户端版本" :error="fe('realityMaxVer')">
                                 <input
                                     v-model="realityMaxClientVer"
                                     type="text"
                                     :class="[MONO, fe('realityMaxVer') && 'border-error/70']"
-                                    placeholder="不限" />
+                                    placeholder="不限，如 25.1.1" />
                             </FormField>
-                            <FormField label="dest 连接超时（秒）" hint="默认 10 秒">
+                            <FormField label="dest 连接超时（秒）">
                                 <input
                                     v-model.number="realityDestTimeout"
                                     type="number"
@@ -2382,11 +2281,7 @@ function submit() {
                                     :class="[INPUT, 'num']"
                                     placeholder="10" />
                             </FormField>
-                            <ToggleRow
-                                v-model="realityImitateDest"
-                                class="self-end"
-                                label="模仿 dest 握手"
-                                hint="探测 dest 以模仿其密码套件与记录长度（默认开启）" />
+                            <ToggleRow v-model="realityImitateDest" class="self-end" label="模仿 dest 握手" />
                         </template>
                     </div>
                 </EditorSection>
@@ -2396,11 +2291,6 @@ function submit() {
                     v-if="protoMeta.userKind !== 'none'"
                     id="users"
                     title="用户"
-                    :description="
-                        protoMeta.userKind === 'userpass'
-                            ? '用户列表为空时表示免认证'
-                            : '每个用户一组独立凭据；保存后可在用户页单独调整'
-                    "
                     :issues="sectionIssues('users')">
                     <template #aside>
                         <button
@@ -2427,12 +2317,8 @@ function submit() {
                         v-if="users.length === 0"
                         class="flex flex-col items-center rounded-md border border-dashed border-base-300 px-4 py-6 text-center">
                         <p class="text-[12px] text-base-content/70">还没有用户</p>
-                        <p class="sub mt-1">
-                            {{
-                                protoMeta.userKind === 'userpass'
-                                    ? '当前为免认证模式，任何人都能连接这个入站'
-                                    : '没有用户时客户端无法通过鉴权，建议至少添加一个'
-                            }}
+                        <p v-if="protoMeta.userKind === 'userpass'" class="mt-1 text-[11.5px] text-warning">
+                            免认证，任何人都能连接
                         </p>
                     </div>
 
@@ -2541,7 +2427,6 @@ function submit() {
                 <EditorSection
                     id="advanced"
                     title="高级"
-                    description="连接上限、握手超时，以及表单未覆盖的原始字段"
                     :issues="sectionIssues('advanced')"
                     :collapsed="!advancedOpen">
                     <template #aside>
@@ -2567,16 +2452,7 @@ function submit() {
                     </template>
 
                     <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-                        <p v-if="!maxConnectionsSupported || !handshakeTimeoutSupported" class="sub sm:col-span-2">
-                            {{
-                                !maxConnectionsSupported && !handshakeTimeoutSupported
-                                    ? `${protoMeta.label} 不支持连接数上限和握手超时，这两项已隐藏。`
-                                    : !maxConnectionsSupported
-                                      ? `${protoMeta.integratedQuic ? protoMeta.label : 'mKCP 传输'} 不支持连接数上限，该项已隐藏。`
-                                      : `${protoMeta.label} 使用内置 QUIC，不使用握手超时，该项已隐藏。`
-                            }}
-                        </p>
-                        <FormField v-if="maxConnectionsSupported" label="最大并发连接数" hint="留空表示不限制">
+                        <FormField v-if="maxConnectionsSupported" label="最大并发连接数">
                             <input
                                 v-model.number="maxConnections"
                                 type="number"
@@ -2584,7 +2460,7 @@ function submit() {
                                 :class="[INPUT, 'num']"
                                 placeholder="不限" />
                         </FormField>
-                        <FormField v-if="handshakeTimeoutSupported" label="握手超时（秒）" hint="默认 10 秒">
+                        <FormField v-if="handshakeTimeoutSupported" label="握手超时（秒）">
                             <input
                                 v-model.number="handshakeTimeoutSecs"
                                 type="number"
@@ -2592,15 +2468,7 @@ function submit() {
                                 :class="[INPUT, 'num']"
                                 placeholder="默认" />
                         </FormField>
-                        <FormField
-                            class="sm:col-span-2"
-                            label="附加配置 JSON"
-                            :error="fe('extraJson')"
-                            :hint="
-                                editing && extraConfigJson
-                                    ? '这里是该节点里表单未识别的字段，保存时会原样合并回去'
-                                    : '合并到节点配置顶层，用于表单未提供的字段'
-                            ">
+                        <FormField class="sm:col-span-2" label="附加配置 JSON" :error="fe('extraJson')">
                             <textarea
                                 v-model="extraConfigJson"
                                 rows="5"

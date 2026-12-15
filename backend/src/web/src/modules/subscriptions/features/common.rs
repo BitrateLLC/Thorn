@@ -132,7 +132,7 @@ pub(super) fn validate_endpoint_req(
         let landing = state.nodes.require(hop_ids[0] as u64)?;
         if landing.protocol == "dokodemo" {
             return Err(AppError::bad_request(
-                "落地节点不能是 Dokodemo-door 转发节点，请选择实际提供代理的节点",
+                "落地节点不能是 Dokodemo 转发节点，请选择实际提供代理的节点",
             ));
         }
         if forward::managing_route(state, landing.id)?.is_some() {

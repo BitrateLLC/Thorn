@@ -185,9 +185,9 @@ function fullTime(ts: number): string {
                     {{ loading ? '加载中…' : filter === 'open' ? '没有等待处理的工单。' : '暂无工单。' }}
                 </div>
                 <div v-else class="overflow-x-auto">
-                    <table class="table table-sm w-full text-[12px]">
+                    <table class="table table-sm w-full text-[13px]">
                         <thead>
-                            <tr class="border-b border-base-300/60 text-[11px] text-base-content/60">
+                            <tr class="border-b border-base-300/60 text-[12px] text-base-content/60">
                                 <th>标题</th>
                                 <th>用户</th>
                                 <th>状态</th>
@@ -208,17 +208,17 @@ function fullTime(ts: number): string {
                                 </td>
                                 <td>
                                     <div>{{ tk.display_name || tk.username }}</div>
-                                    <div class="sub num text-[11px]">{{ tk.username }}</div>
+                                    <div class="sub num text-[12px]">{{ tk.username }}</div>
                                 </td>
                                 <td>
                                     <span
-                                        class="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                        class="rounded-full px-2 py-0.5 text-[12px] font-medium"
                                         :class="STATUS[tk.status].tone">
                                         {{ STATUS[tk.status].label }}
                                     </span>
                                 </td>
                                 <td class="num text-[11.5px]">{{ tk.message_count }}</td>
-                                <td class="sub num text-[11px]">{{ formatTimeAgo(tk.updated_at) }}</td>
+                                <td class="sub num text-[12px]">{{ formatTimeAgo(tk.updated_at) }}</td>
                                 <td class="text-right">
                                     <button type="button" class="act !text-primary" @click.stop="open(tk)">
                                         {{ tk.status === 'open' && can('tickets:update') ? '处理' : '查看' }}
