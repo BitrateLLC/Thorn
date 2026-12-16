@@ -182,6 +182,20 @@ impl Database {
         })
     }
 
+    /// Opens an existing SQLite database in read-only mode (no WAL switch or writes).
+    pub fn open_sqlite_readonly(path: impl AsRef<std::path::Path>) -> Result<Self, String> {
+        Ok(Self {
+            inner: Backend::Sqlite(SqliteConn::open_readonly(path)?),
+        })
+    }
+
+    pub(crate) fn is_readonly(&self) -> bool {
+        match &self.inner {
+            Backend::Sqlite(c) => c.is_readonly(),
+            Backend::Postgres(_) => false,
+        }
+    }
+
     pub fn open_postgres(url: &str) -> Result<Self, String> {
         Ok(Self {
             inner: Backend::Postgres(PgConn::open(url)?),
@@ -278,6 +292,14 @@ impl SqlTx<'_> {
         match &self.inner {
             TxBackend::Sqlite(t) => t.execute(sql, params),
             TxBackend::Postgres(t) => t.execute(sql, params),
+        }
+    }
+
+    /// Bulk DML execution that skips PostgreSQL `RETURNING id` rewriting and statement caching.
+    pub(crate) fn execute_bulk(&self, sql: &str, params: &[SqlValue]) -> Result<usize, String> {
+        match &self.inner {
+            TxBackend::Sqlite(t) => t.execute(sql, params).map(|(n, _)| n),
+            TxBackend::Postgres(t) => t.execute_bulk(sql, params),
         }
     }
 

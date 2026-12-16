@@ -56,7 +56,13 @@ pub fn run(args: &ImportArgs, database_url: Option<String>) -> Result<String, St
         ));
     }
 
-    let src = Database::open_sqlite(&args.sqlite_path)?;
+    // Prefer read-write so older SQLite files can be upgraded in place, but fall back to
+    // read-only when the file (or its mount) is read-only and already on the latest schema.
+    let src = match Database::open_sqlite(&args.sqlite_path) {
+        Ok(db) => db,
+        Err(rw_err) => Database::open_sqlite_readonly(&args.sqlite_path)
+            .map_err(|_| rw_err)?,
+    };
     let dst = Database::open_postgres(&url)?;
     let tables = copy_sqlite_to_postgres(&src, &dst, args.replace)?;
 

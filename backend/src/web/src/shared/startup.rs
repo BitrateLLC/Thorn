@@ -62,17 +62,99 @@ pub fn database_from_env(var: impl Fn(&str) -> Option<String>) -> Result<DbConfi
 }
 
 /// The connection string with its password masked, for logs.
+///
+/// Handles URI syntax (`postgres://user:pass@host/db`, including passwords with `@` and
+/// `?password=...` query parameters) as well as libpq key-value syntax
+/// (`host=db user=thorn password=secret dbname=thorn`).
 pub fn redact_database_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return url.to_string();
-    };
-    let Some((userinfo, host)) = rest.split_once('@') else {
-        return url.to_string();
-    };
-    match userinfo.split_once(':') {
-        Some((user, _)) => format!("{scheme}://{user}:***@{host}"),
-        None => url.to_string(),
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, tail) = rest.split_at(authority_end);
+        let redacted_authority = match authority.rsplit_once('@') {
+            Some((userinfo, host)) => match userinfo.split_once(':') {
+                Some((user, _)) => format!("{user}:***@{host}"),
+                None => authority.to_string(),
+            },
+            None => authority.to_string(),
+        };
+        let redacted_tail = redact_query_password(tail);
+        return format!("{scheme}://{redacted_authority}{redacted_tail}");
     }
+    redact_kv_password(url)
+}
+
+fn redact_query_password(tail: &str) -> String {
+    let Some(q) = tail.find('?') else {
+        return tail.to_string();
+    };
+    let (path, rest) = tail.split_at(q + 1);
+    let (query, frag) = match rest.find('#') {
+        Some(idx) => rest.split_at(idx),
+        None => (rest, ""),
+    };
+    let params: Vec<String> = query
+        .split('&')
+        .map(|part| match part.split_once('=') {
+            Some((k, _)) if k.eq_ignore_ascii_case("password") => format!("{k}=***"),
+            _ => part.to_string(),
+        })
+        .collect();
+    format!("{path}{}{frag}", params.join("&"))
+}
+
+fn redact_kv_password(conn: &str) -> String {
+    let bytes = conn.as_bytes();
+    let mut out = String::with_capacity(conn.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+        let key_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
+            i += 1;
+        }
+        let key = &conn[key_start..i];
+        out.push_str(key);
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        out.push('=');
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            out.push(bytes[i] as char);
+            i += 1;
+        }
+        let val_start = i;
+        if i < bytes.len() && bytes[i] == b'\'' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+        } else {
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        }
+        if key.eq_ignore_ascii_case("password") {
+            out.push_str("***");
+        } else {
+            out.push_str(&conn[val_start..i]);
+        }
+    }
+    out
 }
 
 pub fn env_bool(key: &str, default: bool) -> bool {
@@ -131,6 +213,26 @@ mod tests {
         assert_eq!(
             redact_database_url("postgres://thorn:s3cr3t@db:5432/thorn?sslmode=disable"),
             "postgres://thorn:***@db:5432/thorn?sslmode=disable"
+        );
+        assert_eq!(
+            redact_database_url("postgres://thorn:p@ss:w@rd@db:5432/thorn"),
+            "postgres://thorn:***@db:5432/thorn"
+        );
+        assert_eq!(
+            redact_database_url("postgres://db:5432/thorn?application_name=a:b@c"),
+            "postgres://db:5432/thorn?application_name=a:b@c"
+        );
+        assert_eq!(
+            redact_database_url("postgres://thorn@db:5432/thorn?sslmode=require&password=s3cr3t"),
+            "postgres://thorn@db:5432/thorn?sslmode=require&password=***"
+        );
+        assert_eq!(
+            redact_database_url("host=db user=thorn password=s3cr3t dbname=thorn"),
+            "host=db user=thorn password=*** dbname=thorn"
+        );
+        assert_eq!(
+            redact_database_url("host=db user=thorn password='my \\'secret\\' pass' dbname=thorn"),
+            "host=db user=thorn password=*** dbname=thorn"
         );
         assert_eq!(
             redact_database_url("postgres://db/thorn"),

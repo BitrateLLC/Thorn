@@ -14,6 +14,7 @@ const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
 
+const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
 const SQLITE_OPEN_READWRITE: c_int = 0x0000_0002;
 const SQLITE_OPEN_CREATE: c_int = 0x0000_0004;
 const SQLITE_OPEN_FULLMUTEX: c_int = 0x0001_0000;
@@ -96,10 +97,10 @@ fn sqlite_transient() -> DestructorFn {
 fn load_api() -> Result<&'static SqliteApi, String> {
     let res = SQLITE_API.get_or_init(|| {
         let mut candidates: Vec<String> = Vec::new();
-        if let Ok(custom) = std::env::var("THORN_SQLITE_LIB") {
-            if !custom.trim().is_empty() {
-                candidates.push(custom);
-            }
+        if let Ok(custom) = std::env::var("THORN_SQLITE_LIB")
+            && !custom.trim().is_empty()
+        {
+            candidates.push(custom);
         }
         #[cfg(target_os = "windows")]
         {
@@ -214,27 +215,44 @@ impl Drop for StmtGuard {
 #[derive(Clone)]
 pub(crate) struct SqliteConn {
     inner: Arc<Mutex<ConnGuard>>,
+    readonly: bool,
 }
 
 impl SqliteConn {
     pub(crate) fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::open_with_mode(path, false)
+    }
+
+    pub(crate) fn open_readonly(path: impl AsRef<Path>) -> Result<Self, String> {
+        Self::open_with_mode(path, true)
+    }
+
+    pub(crate) fn is_readonly(&self) -> bool {
+        self.readonly
+    }
+
+    fn open_with_mode(path: impl AsRef<Path>, readonly: bool) -> Result<Self, String> {
         let api = load_api()?;
         let path_ref = path.as_ref();
-        if path_ref != Path::new(":memory:") {
-            if let Some(parent) = path_ref.parent() {
-                if !parent.as_os_str().is_empty() {
-                    std::fs::create_dir_all(parent).map_err(|e| {
-                        format!("failed to create db dir '{}': {e}", parent.display())
-                    })?;
-                }
-            }
+        if !readonly
+            && path_ref != Path::new(":memory:")
+            && let Some(parent) = path_ref.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                format!("failed to create db dir '{}': {e}", parent.display())
+            })?;
         }
         let path_str = path_ref.to_string_lossy().into_owned();
         let c_path = CString::new(path_str.clone())
             .map_err(|_| format!("invalid SQLite path containing NUL: '{path_str}'"))?;
 
         let mut raw: *mut Sqlite3Raw = ptr::null_mut();
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
+        let flags = if readonly {
+            SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX
+        } else {
+            SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
+        };
         let rc = unsafe { (api.open_v2)(c_path.as_ptr(), &mut raw, flags, ptr::null()) };
         if rc != SQLITE_OK {
             let msg = if !raw.is_null() {
@@ -259,10 +277,15 @@ impl SqliteConn {
 
         let conn = Self {
             inner: Arc::new(Mutex::new(ConnGuard { api, raw })),
+            readonly,
         };
-        conn.exec_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;",
-        )?;
+        if readonly {
+            conn.exec_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;")?;
+        } else {
+            conn.exec_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;",
+            )?;
+        }
         Ok(conn)
     }
 
@@ -324,7 +347,11 @@ impl SqliteConn {
             .lock()
             .map_err(|_| "sqlite mutex poisoned".to_string())?;
         let tx = SqliteTx { guard };
-        tx.exec_batch("BEGIN IMMEDIATE;")?;
+        tx.exec_batch(if self.readonly {
+            "BEGIN;"
+        } else {
+            "BEGIN IMMEDIATE;"
+        })?;
         match f(&tx) {
             Ok(val) => {
                 if let Err(commit_err) = tx.exec_batch("COMMIT;") {
@@ -575,5 +602,45 @@ mod tests {
             .expect("query items");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].get_string(0).unwrap(), "committed");
+    }
+
+    #[test]
+    fn readonly_connection_reads_inside_transaction_and_refuses_writes() {
+        let dir = std::env::temp_dir().join(format!(
+            "thorn-sqlite-ro-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("test.db");
+
+        {
+            let rw = SqliteConn::open(&path).unwrap();
+            rw.exec_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
+                .unwrap();
+            rw.execute("INSERT INTO items (name) VALUES (?1)", &[SqlValue::from("ok")])
+                .unwrap();
+        }
+
+        let ro = SqliteConn::open_readonly(&path).unwrap();
+        assert!(ro.is_readonly());
+        let name = ro
+            .transaction(|tx| {
+                let row = tx
+                    .query_one("SELECT name FROM items WHERE id = 1", &[])?
+                    .unwrap();
+                row.get_string(0)
+            })
+            .unwrap();
+        assert_eq!(name, "ok");
+        assert!(
+            ro.execute(
+                "INSERT INTO items (name) VALUES (?1)",
+                &[SqlValue::from("nope")]
+            )
+            .is_err()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

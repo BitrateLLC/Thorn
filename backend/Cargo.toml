@@ -41,6 +41,8 @@ rand = "0.9"                                                                    
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "webpki-roots"] } # SMTP 发信
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "json"] } # Telegram Bot API 调用
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] } # TLS（ring 作为加密后端）
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] } # PostgreSQL 异步 TLS
+rustls-pki-types = "1"                                                               # TLS ServerName / 证书类型
 webpki-roots = "1"                                                                   # Mozilla 根证书（Docker 镜像里也能用）
 
 # ---- 结构化日志与观测 ----

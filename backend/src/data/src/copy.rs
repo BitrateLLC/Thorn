@@ -7,7 +7,8 @@
 //! between rows survives, and the id sequences continue after the largest copied id.
 
 use crate::db::{Database, DbKind, SqlValue};
-use crate::migrations::run_migrations;
+use crate::migrations::{is_up_to_date, run_migrations};
+use std::collections::HashSet;
 
 /// Every panel table, parents before children so foreign keys hold during the copy.
 /// A migration that adds a table must add it here (a test checks this).
@@ -42,9 +43,10 @@ const SEEDED: &[&str] = &[
     "permission_group_permissions",
 ];
 
-/// Rows per INSERT. The widest table (machines) stays well under PostgreSQL's limit of
-/// 65535 parameters per statement.
+/// Upper bound on rows per INSERT; scaled down for wide tables to stay below PostgreSQL's
+/// 65535-parameter wire limit.
 const CHUNK: usize = 500;
+const MAX_BIND_PARAMS: usize = 60_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopiedTable {
@@ -65,19 +67,25 @@ pub fn copy_sqlite_to_postgres(
     if src.kind() != DbKind::Sqlite || dst.kind() != DbKind::Postgres {
         return Err("the copy goes from a SQLite database into a PostgreSQL one".into());
     }
-    run_migrations(src).map_err(|e| format!("SQLite source: {e}"))?;
-    run_migrations(dst).map_err(|e| format!("PostgreSQL target: {e}"))?;
 
-    let mut unknown: Vec<String> = src
+    // Preflight both databases read-only before running any migrations so a rejected copy
+    // (wrong file, unknown tables, or non-empty target) leaves both databases untouched.
+    let src_tables: Vec<String> = src
         .query(
-            "SELECT name FROM sqlite_master WHERE type = 'table'
-               AND name NOT LIKE 'sqlite_%' AND name <> '_schema_migrations'",
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
             &[],
         )?
         .iter()
         .map(|r| r.get_string(0))
         .collect::<Result<_, _>>()?;
-    unknown.retain(|t| !TABLES.contains(&t.as_str()));
+    if src_tables.is_empty() {
+        return Err("the SQLite file does not look like a Thorn database (no tables found)".into());
+    }
+    let unknown: Vec<&str> = src_tables
+        .iter()
+        .map(String::as_str)
+        .filter(|t| *t != "_schema_migrations" && !TABLES.contains(t))
+        .collect();
     if !unknown.is_empty() {
         return Err(format!(
             "the SQLite database has tables this version does not know: {}",
@@ -86,9 +94,18 @@ pub fn copy_sqlite_to_postgres(
     }
 
     if !replace {
+        let existing_dst: HashSet<String> = dst
+            .query(
+                "SELECT c.relname FROM pg_catalog.pg_class c
+                 WHERE c.relkind IN ('r', 'p') AND pg_catalog.pg_table_is_visible(c.oid)",
+                &[],
+            )?
+            .iter()
+            .map(|r| r.get_string(0))
+            .collect::<Result<_, _>>()?;
         let mut in_use = Vec::new();
         for table in TABLES.iter().filter(|t| !SEEDED.contains(t)) {
-            if count(dst, table)? > 0 {
+            if existing_dst.contains(*table) && count(dst, table)? > 0 {
                 in_use.push(*table);
             }
         }
@@ -101,13 +118,39 @@ pub fn copy_sqlite_to_postgres(
         }
     }
 
+    if !is_up_to_date(src).map_err(|e| format!("SQLite source: {e}"))? {
+        if src.is_readonly() {
+            return Err(
+                "the SQLite file is read-only and needs schema migrations; copy it to a writable path first"
+                    .into(),
+            );
+        }
+        run_migrations(src).map_err(|e| format!("SQLite source: {e}"))?;
+    }
+    run_migrations(dst).map_err(|e| format!("PostgreSQL target: {e}"))?;
+
     dst.transaction(|tx| {
+        if !replace {
+            let mut in_use = Vec::new();
+            for table in TABLES.iter().filter(|t| !SEEDED.contains(t)) {
+                if count_tx(tx, table)? > 0 {
+                    in_use.push(*table);
+                }
+            }
+            if !in_use.is_empty() {
+                return Err(format!(
+                    "the PostgreSQL database already holds panel data (in {}); \
+                     copy into an empty database, or pass --replace to overwrite it",
+                    in_use.join(", ")
+                ));
+            }
+        }
         tx.exec_batch(&format!(
             "TRUNCATE {} RESTART IDENTITY CASCADE",
             TABLES.join(", ")
         ))?;
         let mut copied = Vec::with_capacity(TABLES.len());
-        // BEGIN IMMEDIATE on the source: nothing can write to it halfway through.
+        // Exclusive read snapshot on the source (BEGIN IMMEDIATE when writable, BEGIN when read-only).
         src.transaction(|stx| {
             for &table in TABLES {
                 let columns: Vec<String> = stx
@@ -120,8 +163,14 @@ pub fn copy_sqlite_to_postgres(
                     .collect::<Result<_, _>>()?;
                 let mut target: Vec<String> = tx
                     .query(
-                        "SELECT column_name FROM information_schema.columns
-                         WHERE table_schema = current_schema() AND table_name = ?1",
+                        "SELECT a.attname
+                         FROM pg_catalog.pg_class c
+                         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+                         WHERE c.relname = ?1
+                           AND c.relkind IN ('r', 'p')
+                           AND pg_catalog.pg_table_is_visible(c.oid)
+                           AND a.attnum > 0
+                           AND NOT a.attisdropped",
                         &[SqlValue::from(table)],
                     )?
                     .iter()
@@ -143,18 +192,28 @@ pub fn copy_sqlite_to_postgres(
                     .map(|c| format!("\"{c}\""))
                     .collect::<Vec<_>>()
                     .join(", ");
-                let mut last_rowid = i64::MIN;
+                let chunk = (MAX_BIND_PARAMS / columns.len().max(1)).clamp(1, CHUNK);
+                let mut last_rowid: Option<i64> = None;
                 let mut rows_copied = 0u64;
                 loop {
-                    let rows = stx.query(
-                        &format!(
-                            "SELECT rowid, {column_list} FROM {table}
-                             WHERE rowid > ?1 ORDER BY rowid LIMIT {CHUNK}"
-                        ),
-                        &[SqlValue::from(last_rowid)],
-                    )?;
+                    let rows = match last_rowid {
+                        None => stx.query(
+                            &format!(
+                                "SELECT rowid, {column_list} FROM {table}
+                                 ORDER BY rowid LIMIT {chunk}"
+                            ),
+                            &[],
+                        )?,
+                        Some(prev) => stx.query(
+                            &format!(
+                                "SELECT rowid, {column_list} FROM {table}
+                                 WHERE rowid > ?1 ORDER BY rowid LIMIT {chunk}"
+                            ),
+                            &[SqlValue::from(prev)],
+                        )?,
+                    };
                     let Some(last) = rows.last() else { break };
-                    last_rowid = last.get_i64(0)?;
+                    last_rowid = Some(last.get_i64(0)?);
                     let n = rows.len();
 
                     let mut params = Vec::with_capacity(n * columns.len());
@@ -167,14 +226,26 @@ pub fn copy_sqlite_to_postgres(
                             .collect();
                         tuples.push(format!("({})", marks.join(", ")));
                     }
-                    tx.execute(
+                    tx.execute_bulk(
                         &format!(
                             "INSERT INTO {table} ({column_list}) VALUES {}",
                             tuples.join(", ")
                         ),
                         &params,
                     )
-                    .map_err(|e| format!("copying {table}: {e}"))?;
+                    .map_err(|e| {
+                        if e.contains("(22021)") {
+                            format!(
+                                "copying {table}: {e} (PostgreSQL TEXT columns do not allow NUL bytes present in SQLite)"
+                            )
+                        } else if e.contains("(23503)") {
+                            format!(
+                                "copying {table}: {e} (the SQLite database has orphaned rows; check with `PRAGMA foreign_key_check`)"
+                            )
+                        } else {
+                            format!("copying {table}: {e}")
+                        }
+                    })?;
                     rows_copied += n as u64;
                 }
 
@@ -185,11 +256,18 @@ pub fn copy_sqlite_to_postgres(
                         "table {table}: SQLite has {expected} rows, copied {rows_copied}, PostgreSQL has {landed}"
                     ));
                 }
-                if columns.iter().any(|c| c == "id") {
+                let has_id_seq = tx
+                    .query_one(
+                        "SELECT pg_get_serial_sequence(?1, 'id')",
+                        &[SqlValue::from(table)],
+                    )?
+                    .and_then(|r| r.get_opt_string(0).ok().flatten())
+                    .is_some();
+                if has_id_seq {
                     tx.query(
                         &format!(
                             "SELECT setval(pg_get_serial_sequence('{table}', 'id'),
-                                           COALESCE((SELECT MAX(id) FROM {table}), 0) + 1, false)"
+                                           GREATEST(COALESCE((SELECT MAX(id) FROM {table}), 0), 0) + 1, false)"
                         ),
                         &[],
                     )?;

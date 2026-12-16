@@ -4756,4 +4756,11 @@ async fn a_sqlite_panel_copies_into_postgres() {
     copy_sqlite_to_postgres(&sqlite, &pg, true).expect("copy with replace");
     assert!(pg_state.subscriptions.get_plan(max.id).unwrap().is_none());
     assert_eq!(pg_state.subscriptions.list_plans(false).unwrap().len(), 2);
+
+    // An empty or unrelated SQLite file is rejected before modifying anything.
+    let empty_sqlite = Database::open_sqlite(":memory:").unwrap();
+    let err = copy_sqlite_to_postgres(&empty_sqlite, &pg, true).unwrap_err();
+    assert!(err.contains("no tables found"), "{err}");
+    // Target was not truncated by the rejected copy.
+    assert_eq!(pg_state.subscriptions.list_plans(false).unwrap().len(), 2);
 }

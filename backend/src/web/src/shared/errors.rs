@@ -68,6 +68,13 @@ impl fmt::Display for AppError {
     }
 }
 
+fn strip_sql_context(msg: &str) -> String {
+    match msg.find(" [sql=") {
+        Some(idx) => msg[..idx].to_string(),
+        None => msg.to_string(),
+    }
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, msg) = match self {
@@ -75,11 +82,11 @@ impl IntoResponse for AppError {
             Self::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
-            Self::Conflict(m) => (StatusCode::CONFLICT, m),
+            Self::Conflict(m) => (StatusCode::CONFLICT, strip_sql_context(&m)),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Internal(m) => {
                 tracing::error!(error = %m, "internal server error");
-                (StatusCode::INTERNAL_SERVER_ERROR, m)
+                (StatusCode::INTERNAL_SERVER_ERROR, strip_sql_context(&m))
             }
         };
         (status, Json(json!({ "error": msg }))).into_response()
@@ -109,5 +116,16 @@ mod tests {
             AppError::from_db("disk I/O error".into()),
             AppError::Internal(_)
         ));
+    }
+
+    #[test]
+    fn sql_context_is_stripped_from_http_error_messages() {
+        assert_eq!(
+            strip_sql_context(
+                "PostgreSQL error: duplicate key (23505) [sql=INSERT INTO users VALUES ($1)]"
+            ),
+            "PostgreSQL error: duplicate key (23505)"
+        );
+        assert_eq!(strip_sql_context("plain error"), "plain error");
     }
 }

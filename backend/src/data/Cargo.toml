@@ -17,6 +17,10 @@ tokio.workspace = true
 tokio-postgres.workspace = true
 futures-executor.workspace = true
 bytes.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
+rustls-pki-types.workspace = true
+webpki-roots.workspace = true
 
 # 结构化日志
 tracing.workspace = true

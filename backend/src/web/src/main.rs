@@ -8,41 +8,42 @@ use thorn_web::{AppState, build_router};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let log_cfg = LogConfig::from_env();
-    let _log_guard = init_logging(&log_cfg)?;
-
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        None => {}
-        Some("import-sqlite") => {
-            let import = import_sqlite::parse_args(&args[1..]).unwrap_or_else(|e| {
-                eprintln!("error: {e}\n\n{}", import_sqlite::USAGE);
-                std::process::exit(2);
-            });
-            match import_sqlite::run(&import, std::env::var("THORN_DATABASE_URL").ok()) {
-                Ok(report) => println!("{report}"),
-                Err(e) => {
-                    eprintln!("error: {e}");
-                    std::process::exit(1);
-                }
-            }
-            return Ok(());
-        }
         Some("help" | "-h" | "--help") => {
             println!("{}", import_sqlite::USAGE);
             return Ok(());
         }
-        Some(other) => {
+        Some(other) if other != "import-sqlite" => {
             eprintln!(
                 "error: unknown command '{other}'\n\n{}",
                 import_sqlite::USAGE
             );
             std::process::exit(2);
         }
+        _ => {}
     }
 
-    // Mail and Telegram use rustls; make ring the process-wide crypto provider.
+    // Mail, Telegram and PostgreSQL TLS use rustls; make ring the process-wide crypto provider.
     let _ = thorn_web::modules::notify::telegram::crypto_provider().install_default();
+
+    let log_cfg = LogConfig::from_env();
+    let _log_guard = init_logging(&log_cfg)?;
+
+    if args.first().map(String::as_str) == Some("import-sqlite") {
+        let import = import_sqlite::parse_args(&args[1..]).unwrap_or_else(|e| {
+            eprintln!("error: {e}\n\n{}", import_sqlite::USAGE);
+            std::process::exit(2);
+        });
+        match import_sqlite::run(&import, std::env::var("THORN_DATABASE_URL").ok()) {
+            Ok(report) => println!("{report}"),
+            Err(e) => {
+                eprintln!("error: {e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
 
     let cfg = PanelConfig::from_env()?;
     let target = match &cfg.database {

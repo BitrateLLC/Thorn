@@ -14,20 +14,33 @@
 
 use crate::db::{SqlRow, SqlValue};
 use bytes::{BufMut, BytesMut};
+use rustls_pki_types::ServerName;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::error::Error;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_postgres::error::SqlState;
+use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
 use tokio_postgres::types::{FromSql, IsNull, ToSql, Type, to_sql_checked};
-use tokio_postgres::{Client, Config, NoTls, SimpleQueryMessage, Statement};
+use tokio_postgres::{Client, Config, SimpleQueryMessage, Statement};
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream as RustlsClientStream;
 
 type BoxError = Box<dyn Error + Sync + Send>;
 
 /// How long `open` keeps retrying while the server is not reachable yet (e.g. a database
 /// container that starts together with the panel).
-const CONNECT_RETRY_SECS: u32 = 30;
+const CONNECT_RETRY_SECS: u64 = 30;
+/// Cap on cached prepared statements per connection to bound both client and server memory.
+const MAX_CACHED_STMTS: usize = 512;
+/// Very large SQL strings (e.g. multi-hundred-row bulk INSERTs) are not cached.
+const MAX_CACHED_SQL_LEN: usize = 4096;
 
 #[derive(Clone)]
 pub(crate) struct PgConn {
@@ -37,6 +50,8 @@ pub(crate) struct PgConn {
 struct PgState {
     config: Config,
     client: Client,
+    /// Cached server version without build suffix, e.g. `17.2`.
+    server_version: String,
     /// Prepared statements keyed by the original SQL text.
     stmts: RefCell<HashMap<String, Statement>>,
     /// SQL that PostgreSQL cannot prepare without parameter types (see `prepare`).
@@ -56,27 +71,42 @@ impl PgConn {
         if config.get_application_name().is_none() {
             config.application_name("thorn");
         }
+        // Keep idle sockets alive through NAT / cloud firewalls so a silently dropped
+        // connection fails fast instead of hanging on Linux's 2-hour default keepalive.
+        if config.get_keepalives() {
+            if config.get_keepalives_idle() >= Duration::from_secs(600) {
+                config.keepalives_idle(Duration::from_secs(30));
+            }
+            if config.get_keepalives_interval().is_none() {
+                config.keepalives_interval(Duration::from_secs(10));
+            }
+            if config.get_keepalives_retries().is_none() {
+                config.keepalives_retries(3);
+            }
+        }
 
-        let mut waited = 0;
+        let deadline = Instant::now() + Duration::from_secs(CONNECT_RETRY_SECS);
         let client = loop {
             match connect(&config) {
                 Ok(client) => break client,
-                Err(ConnectError::Unreachable(e)) if waited < CONNECT_RETRY_SECS => {
+                Err(ConnectError::Unreachable(e)) if Instant::now() < deadline => {
                     tracing::warn!(error = %e, "PostgreSQL not reachable yet; retrying");
-                    std::thread::sleep(Duration::from_secs(1));
-                    waited += 1;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    std::thread::sleep(remaining.min(Duration::from_secs(1)));
                 }
                 Err(ConnectError::Unreachable(e) | ConnectError::Refused(e)) => return Err(e),
             }
         };
 
-        let state = PgState {
+        let mut state = PgState {
             config,
             client,
+            server_version: String::new(),
             stmts: RefCell::new(HashMap::new()),
             typed_sqls: RefCell::new(HashSet::new()),
             id_tables: RefCell::new(HashSet::new()),
         };
+        state.server_version = state.fetch_server_version()?;
         state.load_id_tables()?;
         Ok(Self {
             inner: Arc::new(Mutex::new(state)),
@@ -89,25 +119,14 @@ impl PgConn {
             .lock()
             .map_err(|_| "postgres mutex poisoned".to_string())?;
         if guard.client.is_closed() {
-            tracing::warn!("PostgreSQL connection lost; reconnecting");
-            guard.client = connect(&guard.config).map_err(ConnectError::into_message)?;
-            guard.stmts.borrow_mut().clear();
-            guard.load_id_tables()?;
+            guard.reconnect()?;
         }
         Ok(guard)
     }
 
     /// Server version without the build suffix, e.g. `17.2`.
     pub(crate) fn server_version(&self) -> Result<String, String> {
-        let guard = self.lock()?;
-        let full = guard
-            .simple_rows("SELECT current_setting('server_version')")?
-            .into_iter()
-            .next()
-            .and_then(|mut row| row.pop())
-            .flatten()
-            .unwrap_or_default();
-        Ok(full.split_whitespace().next().unwrap_or("").to_string())
+        Ok(self.lock()?.server_version.clone())
     }
 
     pub(crate) fn exec_batch(&self, sql: &str) -> Result<(), String> {
@@ -115,11 +134,21 @@ impl PgConn {
     }
 
     pub(crate) fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(usize, i64), String> {
-        self.lock()?.execute(sql, params, false)
+        self.lock()?.execute(sql, params, false, true)
     }
 
     pub(crate) fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, String> {
-        self.lock()?.query(sql, params, false)
+        let mut guard = self.lock()?;
+        match guard.query(sql, params, false) {
+            Ok(rows) => Ok(rows),
+            Err(err) if guard.client.is_closed() => {
+                // Half-open TCP socket discovered on write: reconnect once and retry read.
+                tracing::warn!(error = %err, "PostgreSQL connection dropped during query; retrying once");
+                guard.reconnect()?;
+                guard.query(sql, params, false)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     pub(crate) fn query_one(
@@ -134,11 +163,20 @@ impl PgConn {
     where
         F: FnOnce(&PgTx<'_>) -> Result<T, String>,
     {
-        let guard = self.lock()?;
-        guard.simple("BEGIN")?;
+        let mut guard = self.lock()?;
+        if let Err(err) = guard.simple("BEGIN") {
+            if guard.client.is_closed() {
+                tracing::warn!(error = %err, "PostgreSQL connection dropped on BEGIN; reconnecting");
+                guard.reconnect()?;
+                guard.simple("BEGIN")?;
+            } else {
+                return Err(err);
+            }
+        }
         let tx = PgTx {
             state: guard,
             failed: RefCell::new(None),
+            ddl_touched: RefCell::new(false),
         };
         let result = f(&tx);
         // PostgreSQL abandons the whole transaction after any failed statement (a later
@@ -147,16 +185,23 @@ impl PgConn {
             (Ok(_), Some(err)) => Err(format!("transaction aborted by an earlier error: {err}")),
             (result, _) => result,
         };
+        let ddl_touched = *tx.ddl_touched.borrow();
         match result {
             Ok(value) => match tx.state.simple("COMMIT") {
                 Ok(()) => Ok(value),
                 Err(err) => {
                     let _ = tx.state.simple("ROLLBACK");
+                    if ddl_touched {
+                        let _ = tx.state.load_id_tables();
+                    }
                     Err(err)
                 }
             },
             Err(err) => {
                 let _ = tx.state.simple("ROLLBACK");
+                if ddl_touched {
+                    let _ = tx.state.load_id_tables();
+                }
                 Err(err)
             }
         }
@@ -167,6 +212,7 @@ impl PgConn {
 pub(crate) struct PgTx<'a> {
     state: MutexGuard<'a, PgState>,
     failed: RefCell<Option<String>>,
+    ddl_touched: RefCell<bool>,
 }
 
 impl PgTx<'_> {
@@ -178,11 +224,22 @@ impl PgTx<'_> {
     }
 
     pub(crate) fn exec_batch(&self, sql: &str) -> Result<(), String> {
+        *self.ddl_touched.borrow_mut() = true;
         self.track(self.state.exec_batch(sql))
     }
 
     pub(crate) fn execute(&self, sql: &str, params: &[SqlValue]) -> Result<(usize, i64), String> {
-        self.track(self.state.execute(sql, params, true))
+        self.track(self.state.execute(sql, params, true, true))
+    }
+
+    /// Executes a statement without appending `RETURNING id` or caching the prepared statement
+    /// (for multi-row bulk copies).
+    pub(crate) fn execute_bulk(&self, sql: &str, params: &[SqlValue]) -> Result<usize, String> {
+        self.track(
+            self.state
+                .execute(sql, params, true, false)
+                .map(|(rows, _)| rows),
+        )
     }
 
     pub(crate) fn query(&self, sql: &str, params: &[SqlValue]) -> Result<Vec<SqlRow>, String> {
@@ -199,6 +256,25 @@ impl PgTx<'_> {
 }
 
 impl PgState {
+    fn reconnect(&mut self) -> Result<(), String> {
+        tracing::warn!("PostgreSQL connection lost; reconnecting");
+        self.client = connect(&self.config).map_err(ConnectError::into_message)?;
+        self.stmts.borrow_mut().clear();
+        self.server_version = self.fetch_server_version()?;
+        self.load_id_tables()
+    }
+
+    fn fetch_server_version(&self) -> Result<String, String> {
+        let full = self
+            .simple_rows("SELECT current_setting('server_version')")?
+            .into_iter()
+            .next()
+            .and_then(|mut row| row.pop())
+            .flatten()
+            .unwrap_or_default();
+        Ok(full.split_whitespace().next().unwrap_or("").to_string())
+    }
+
     fn simple(&self, sql: &str) -> Result<(), String> {
         block_on(self.client.batch_execute(sql)).map_err(|e| pg_error(&e, sql))
     }
@@ -221,9 +297,15 @@ impl PgState {
 
     fn load_id_tables(&self) -> Result<(), String> {
         let rows = self.simple_rows(
-            "SELECT table_name FROM information_schema.columns
-             WHERE table_schema = current_schema() AND column_name = 'id'
-               AND (is_identity = 'YES' OR column_default LIKE 'nextval(%')",
+            "SELECT c.relname
+             FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+             LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+             WHERE c.relkind IN ('r', 'p')
+               AND pg_catalog.pg_table_is_visible(c.oid)
+               AND a.attname = 'id'
+               AND NOT a.attisdropped
+               AND (a.attidentity <> '' OR pg_catalog.pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%')",
         )?;
         *self.id_tables.borrow_mut() = rows
             .into_iter()
@@ -239,22 +321,42 @@ impl PgState {
         self.load_id_tables()
     }
 
-    fn prepare(&self, sql: &str, params: &[SqlValue], in_tx: bool) -> Result<Statement, String> {
-        if let Some(stmt) = self.stmts.borrow().get(sql) {
+    fn cache_stmt(&self, key: String, stmt: Statement) {
+        let mut cache = self.stmts.borrow_mut();
+        if cache.len() >= MAX_CACHED_STMTS {
+            cache.clear();
+        }
+        cache.insert(key, stmt);
+    }
+
+    fn prepare(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        in_tx: bool,
+        cache: bool,
+    ) -> Result<Statement, String> {
+        let cache = cache && sql.len() <= MAX_CACHED_SQL_LEN;
+        if cache && let Some(stmt) = self.stmts.borrow().get(sql) {
             return Ok(stmt.clone());
         }
         let types: Vec<Type> = params.iter().map(type_hint).collect();
-        let typed_key = typed_key(sql, &types);
-        if let Some(stmt) = self.stmts.borrow().get(&typed_key) {
-            return Ok(stmt.clone());
-        }
+        let typed_key = if cache {
+            let k = typed_key(sql, &types);
+            if let Some(stmt) = self.stmts.borrow().get(&k) {
+                return Ok(stmt.clone());
+            }
+            Some(k)
+        } else {
+            None
+        };
         let pg_sql = translate_placeholders(sql);
         // Inside a transaction a failed PREPARE would abort it; fence it with a savepoint
         // so the typed retry below can still run.
         if in_tx {
             self.simple("SAVEPOINT thorn_prepare")?;
         }
-        let needs_types = self.typed_sqls.borrow().contains(sql);
+        let needs_types = cache && self.typed_sqls.borrow().contains(sql);
         let first = if needs_types {
             None
         } else {
@@ -262,9 +364,9 @@ impl PgState {
         };
         let result = match first {
             Some(Ok(stmt)) => {
-                self.stmts
-                    .borrow_mut()
-                    .insert(sql.to_string(), stmt.clone());
+                if cache {
+                    self.cache_stmt(sql.to_string(), stmt.clone());
+                }
                 Ok(stmt)
             }
             // PostgreSQL could not settle a parameter's type from the SQL alone (e.g. one
@@ -278,16 +380,21 @@ impl PgState {
                 if in_tx {
                     self.simple("ROLLBACK TO SAVEPOINT thorn_prepare")?;
                 }
-                self.typed_sqls.borrow_mut().insert(sql.to_string());
+                if cache {
+                    self.typed_sqls.borrow_mut().insert(sql.to_string());
+                }
                 self.prepare_typed(sql, &pg_sql, &types, typed_key)
             }
             Some(Err(e)) => Err(pg_error(&e, sql)),
         };
         if in_tx {
             if result.is_err() {
-                self.simple("ROLLBACK TO SAVEPOINT thorn_prepare")?;
+                // Keep the original error if the connection died during prepare.
+                let _ = self.simple("ROLLBACK TO SAVEPOINT thorn_prepare");
+                let _ = self.simple("RELEASE SAVEPOINT thorn_prepare");
+            } else {
+                self.simple("RELEASE SAVEPOINT thorn_prepare")?;
             }
-            self.simple("RELEASE SAVEPOINT thorn_prepare")?;
         }
         result
     }
@@ -297,32 +404,41 @@ impl PgState {
         sql: &str,
         pg_sql: &str,
         types: &[Type],
-        typed_key: String,
+        typed_key: Option<String>,
     ) -> Result<Statement, String> {
         let stmt =
             block_on(self.client.prepare_typed(pg_sql, types)).map_err(|e| pg_error(&e, sql))?;
-        self.stmts.borrow_mut().insert(typed_key, stmt.clone());
+        if let Some(key) = typed_key {
+            self.cache_stmt(key, stmt.clone());
+        }
         Ok(stmt)
     }
 
-    fn execute(&self, sql: &str, params: &[SqlValue], in_tx: bool) -> Result<(usize, i64), String> {
-        if let Some(table) = insert_target(sql)
+    fn execute(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        in_tx: bool,
+        return_id: bool,
+    ) -> Result<(usize, i64), String> {
+        if return_id
+            && let Some(table) = insert_target(sql)
             && self.id_tables.borrow().contains(&table)
-            && !sql.to_ascii_uppercase().contains("RETURNING")
+            && !has_returning_clause(sql)
         {
             let returning = format!("{} RETURNING id", sql.trim_end().trim_end_matches(';'));
             let rows = self.query(&returning, params, in_tx)?;
-            let id = rows.first().map(|r| r.get_i64(0)).transpose()?.unwrap_or(0);
+            let id = rows.last().map(|r| r.get_i64(0)).transpose()?.unwrap_or(0);
             return Ok((rows.len(), id));
         }
-        let stmt = self.prepare(sql, params, in_tx)?;
+        let stmt = self.prepare(sql, params, in_tx, return_id)?;
         let n = block_on(self.client.execute(&stmt, &param_refs(params)))
             .map_err(|e| pg_error(&e, sql))?;
         Ok((n as usize, 0))
     }
 
     fn query(&self, sql: &str, params: &[SqlValue], in_tx: bool) -> Result<Vec<SqlRow>, String> {
-        let stmt = self.prepare(sql, params, in_tx)?;
+        let stmt = self.prepare(sql, params, in_tx, true)?;
         let rows = block_on(self.client.query(&stmt, &param_refs(params)))
             .map_err(|e| pg_error(&e, sql))?;
         rows.iter()
@@ -341,7 +457,7 @@ impl PgState {
 }
 
 enum ConnectError {
-    /// Network-level failure: the server may simply not be up yet.
+    /// Network-level or startup recovery failure: the server may simply not be ready yet.
     Unreachable(String),
     /// The server answered and said no (bad password, unknown database, ...).
     Refused(String),
@@ -355,9 +471,115 @@ impl ConnectError {
     }
 }
 
+fn build_tls_connector() -> RustlsMakeTlsConnect {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("ring supports default TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    RustlsMakeTlsConnect {
+        config: Arc::new(config),
+    }
+}
+
+#[derive(Clone)]
+struct RustlsMakeTlsConnect {
+    config: Arc<rustls::ClientConfig>,
+}
+
+struct RustlsTlsConnect {
+    connector: TlsConnector,
+    server_name: ServerName<'static>,
+}
+
+struct RustlsStream<S>(RustlsClientStream<S>);
+
+impl<S> MakeTlsConnect<S> for RustlsMakeTlsConnect
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Stream = RustlsStream<S>;
+    type TlsConnect = RustlsTlsConnect;
+    type Error = rustls_pki_types::InvalidDnsNameError;
+
+    fn make_tls_connect(&mut self, domain: &str) -> Result<Self::TlsConnect, Self::Error> {
+        let server_name = ServerName::try_from(domain.to_owned())?;
+        Ok(RustlsTlsConnect {
+            connector: TlsConnector::from(self.config.clone()),
+            server_name,
+        })
+    }
+}
+
+impl<S> TlsConnect<S> for RustlsTlsConnect
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    type Stream = RustlsStream<S>;
+    type Error = io::Error;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Stream, Self::Error>> + Send>>;
+
+    fn connect(self, stream: S) -> Self::Future {
+        Box::pin(async move {
+            let tls = self.connector.connect(self.server_name, stream).await?;
+            Ok(RustlsStream(tls))
+        })
+    }
+}
+
+impl<S> AsyncRead for RustlsStream<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl<S> AsyncWrite for RustlsStream<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+impl<S> TlsStream for RustlsStream<S>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    fn channel_binding(&self) -> ChannelBinding {
+        // Returning None negotiates SCRAM-SHA-256 without channel binding, avoiding
+        // RFC 5929 signature-algorithm mismatches across SHA-256/384/512 server certs.
+        ChannelBinding::none()
+    }
+}
+
 /// Connects and parks the connection's I/O on a dedicated thread with its own runtime.
 fn connect(config: &Config) -> Result<Client, ConnectError> {
     let config = config.clone();
+    let tls = build_tls_connector();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("thorn-postgres".into())
@@ -375,7 +597,7 @@ fn connect(config: &Config) -> Result<Client, ConnectError> {
                 }
             };
             runtime.block_on(async move {
-                match config.connect(NoTls).await {
+                match config.connect(tls).await {
                     Ok((client, connection)) => {
                         let _ = tx.send(Ok(client));
                         if let Err(e) = connection.await {
@@ -384,10 +606,12 @@ fn connect(config: &Config) -> Result<Client, ConnectError> {
                     }
                     Err(e) => {
                         let msg = format!("PostgreSQL connect failed: {}", describe(&e));
-                        let _ = tx.send(Err(if e.as_db_error().is_some() {
-                            ConnectError::Refused(msg)
-                        } else {
+                        let retryable = e.as_db_error().is_none()
+                            || e.code() == Some(&SqlState::CANNOT_CONNECT_NOW);
+                        let _ = tx.send(Err(if retryable {
                             ConnectError::Unreachable(msg)
+                        } else {
+                            ConnectError::Refused(msg)
                         }));
                     }
                 }
@@ -511,20 +735,94 @@ pub(crate) fn translate_placeholders(sql: &str) -> String {
     out
 }
 
-/// Table name of an `INSERT INTO <table>` statement, lower-cased.
+/// Strips leading whitespace and SQL comments (`-- ...`, `/* ... */`).
+fn skip_sql_trivia(sql: &str) -> &str {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+        } else if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+        } else {
+            break;
+        }
+    }
+    &sql[i..]
+}
+
+/// Table name of an `INSERT INTO [schema.]<table>` statement, lower-cased.
 fn insert_target(sql: &str) -> Option<String> {
-    let mut words = sql.split_whitespace();
+    let rest = skip_sql_trivia(sql);
+    let mut words = rest.split_whitespace();
     if !words.next()?.eq_ignore_ascii_case("INSERT") || !words.next()?.eq_ignore_ascii_case("INTO")
     {
         return None;
     }
-    let name: String = words
-        .next()?
+    let raw_target = words.next()?;
+    let target_part = raw_target
+        .split('(')
+        .next()
+        .unwrap_or(raw_target)
+        .rsplit('.')
+        .next()
+        .unwrap_or(raw_target);
+    let name: String = target_part
         .trim_matches('"')
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
     (!name.is_empty()).then(|| name.to_ascii_lowercase())
+}
+
+/// Returns whether `sql` contains a standalone `RETURNING` keyword outside literals and comments.
+fn has_returning_clause(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            quote @ (b'\'' | b'"') => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i < bytes.len() && !(bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/')) {
+                    i += 1;
+                }
+                i += 2;
+            }
+            b if b.is_ascii_alphabetic() || b == b'_' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                if sql[start..i].eq_ignore_ascii_case("RETURNING") {
+                    return true;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    false
 }
 
 fn is_text(ty: &Type) -> bool {
@@ -646,8 +944,11 @@ fn decode_numeric(raw: &[u8]) -> Result<SqlValue, BoxError> {
     let ndigits = word(0)? as usize;
     let weight = word(2)? as i16 as i32;
     let sign = word(4)?;
-    if sign == 0xC000 {
-        return Ok(SqlValue::Float(f64::NAN));
+    match sign {
+        0xC000 => return Ok(SqlValue::Float(f64::NAN)),
+        0xD000 => return Ok(SqlValue::Float(f64::INFINITY)),
+        0xF000 => return Ok(SqlValue::Float(f64::NEG_INFINITY)),
+        _ => {}
     }
     let digits = (0..ndigits)
         .map(|k| word(8 + 2 * k).map(i64::from))
@@ -746,19 +1047,40 @@ mod tests {
             insert_target("insert into \"Sub_Endpoints\"(a)"),
             Some("sub_endpoints".into())
         );
+        assert_eq!(
+            insert_target("-- lead comment\n/* block */ INSERT INTO public.users(a) VALUES (?1)"),
+            Some("users".into())
+        );
+        assert_eq!(
+            insert_target("INSERT INTO \"my_schema\".\"Orders\" (a) VALUES (?1)"),
+            Some("orders".into())
+        );
         assert_eq!(insert_target("UPDATE users SET a = 1"), None);
+    }
+
+    #[test]
+    fn returning_clause_ignores_comments_strings_and_identifiers() {
+        assert!(has_returning_clause("INSERT INTO t VALUES (?1) RETURNING id"));
+        assert!(has_returning_clause("INSERT INTO t VALUES (?1) returning *"));
+        assert!(!has_returning_clause(
+            "INSERT INTO t (returning_url) VALUES ('returning') -- returning id"
+        ));
+        assert!(!has_returning_clause(
+            "INSERT INTO t (a) VALUES (?1) /* RETURNING id */"
+        ));
     }
 
     #[test]
     fn numeric_round_trips_integers_and_reads_fractions() {
         for v in [
+            i64::MIN,
+            -9_007_199_254_740_993,
+            -1,
             0i64,
             1,
-            -1,
             9_999,
             10_000,
             123_456_789,
-            -9_007_199_254_740_993,
             i64::MAX,
         ] {
             let mut buf = BytesMut::new();
@@ -768,5 +1090,21 @@ mod tests {
         // 12.5 = digits [12, 5000], weight 0, dscale 1
         let raw = [0, 2, 0, 0, 0, 0, 0, 1, 0, 12, 0x13, 0x88];
         assert_eq!(decode_numeric(&raw).unwrap(), SqlValue::Float(12.5));
+        // Special PostgreSQL NUMERIC values: NaN, +Infinity, -Infinity
+        let nan_raw = [0, 0, 0, 0, 0xC0, 0x00, 0, 0];
+        assert!(matches!(
+            decode_numeric(&nan_raw).unwrap(),
+            SqlValue::Float(v) if v.is_nan()
+        ));
+        let pos_inf = [0, 0, 0, 0, 0xD0, 0x00, 0, 0];
+        assert_eq!(
+            decode_numeric(&pos_inf).unwrap(),
+            SqlValue::Float(f64::INFINITY)
+        );
+        let neg_inf = [0, 0, 0, 0, 0xF0, 0x00, 0, 0];
+        assert_eq!(
+            decode_numeric(&neg_inf).unwrap(),
+            SqlValue::Float(f64::NEG_INFINITY)
+        );
     }
 }

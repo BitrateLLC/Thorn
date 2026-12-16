@@ -157,6 +157,40 @@ fn checksum_hex(sql: &str) -> String {
     out
 }
 
+/// Returns `true` when every migration for `conn.kind()` is already recorded with a
+/// matching checksum (read-only: creates no tables and writes nothing).
+pub fn is_up_to_date(conn: &Database) -> Result<bool, String> {
+    let check_sql = match conn.kind() {
+        DbKind::Sqlite => {
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_schema_migrations'"
+        }
+        DbKind::Postgres => {
+            "SELECT 1 FROM pg_catalog.pg_class
+             WHERE relname = '_schema_migrations' AND pg_catalog.pg_table_is_visible(oid)"
+        }
+    };
+    if conn.query_one(check_sql, &[])?.is_none() {
+        return Ok(false);
+    }
+    let applied = list_applied_migrations(conn)?;
+    let applied_map: HashMap<i64, AppliedMigration> =
+        applied.into_iter().map(|m| (m.version, m)).collect();
+    for migration in migrations_for(conn.kind()) {
+        let expected_checksum = checksum_hex(migration.sql);
+        match applied_map.get(&migration.version) {
+            Some(existing) if existing.checksum != expected_checksum => {
+                return Err(format!(
+                    "migration {} ({}) checksum mismatch: db={} code={}",
+                    migration.version, migration.name, existing.checksum, expected_checksum
+                ));
+            }
+            Some(_) => {}
+            None => return Ok(false),
+        }
+    }
+    Ok(true)
+}
+
 pub fn run_migrations(conn: &Database) -> Result<Vec<AppliedMigration>, String> {
     let int = match conn.kind() {
         DbKind::Sqlite => "INTEGER",
@@ -684,5 +718,24 @@ mod tests {
         let policies: serde_json::Value = serde_json::from_str(&policies).unwrap();
         assert_eq!(policies[0]["actions"], serde_json::json!(["orders:update"]));
         assert_eq!(policies[0]["resources"], serde_json::json!(["orders"]));
+    }
+
+    #[test]
+    fn postgres_and_sqlite_migrations_stay_in_step() {
+        let baseline = POSTGRES_MIGRATIONS
+            .first()
+            .expect("postgres migrations start with baseline")
+            .version;
+        assert_eq!(baseline, 21);
+        let sqlite_from_baseline: Vec<i64> = MIGRATIONS
+            .iter()
+            .map(|m| m.version)
+            .filter(|&v| v >= baseline)
+            .collect();
+        let pg_versions: Vec<i64> = POSTGRES_MIGRATIONS.iter().map(|m| m.version).collect();
+        assert_eq!(
+            sqlite_from_baseline, pg_versions,
+            "every migration from {baseline} onward must exist for both SQLite and PostgreSQL"
+        );
     }
 }
