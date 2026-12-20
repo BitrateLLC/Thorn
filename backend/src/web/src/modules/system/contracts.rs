@@ -94,3 +94,41 @@ pub struct DashboardView {
     pub commission_ratio: f64,
     pub daily_revenue: Vec<DailyRevenuePoint>,
 }
+
+/// Site-wide settings, stored as one JSON row in `system_settings`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SiteSettings {
+    /// Shown in the browser title, next to the logo and as the default mail sender.
+    pub site_name: String,
+    /// Base URL subscription links are built with; empty means the address the page is on.
+    pub sub_base: String,
+    /// How long a new login stays valid.
+    pub session_days: u32,
+    /// Refuse logins for a while after too many wrong passwords.
+    pub login_lock: bool,
+    /// Whether anyone may register. `None` until saved once: `THORN_ALLOW_REGISTER` decides.
+    pub register_open: Option<bool>,
+}
+
+impl Default for SiteSettings {
+    fn default() -> Self {
+        Self {
+            site_name: "Thorn".to_string(),
+            sub_base: String::new(),
+            session_days: 7,
+            login_lock: true,
+            register_open: None,
+        }
+    }
+}
+
+/// [`SiteSettings`] as the settings page reads and writes them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteSettingsView {
+    pub site_name: String,
+    pub sub_base: String,
+    pub session_days: u32,
+    pub login_lock: bool,
+    pub register_open: bool,
+}

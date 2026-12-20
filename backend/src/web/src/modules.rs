@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod delivery;
 pub mod iam;
 pub mod machines;
 pub mod nodes;

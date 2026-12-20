@@ -1,7 +1,6 @@
 use super::common::{to_sub_view, validate_opt_traffic_limit};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{UpdateSubscriptionReq, UserSubscriptionView};
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
 
@@ -48,7 +47,7 @@ pub async fn update_subscription(
         req.expires_at.filter(|&v| v > 0),
         req.reset_usage,
     )?;
-    let _ = sync_online_node_users(state, None, "subscription updated").await;
+    state.sync.changed("subscription updated");
     let now = Utc::now().timestamp();
     Ok(to_sub_view(
         sub,

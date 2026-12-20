@@ -7,31 +7,26 @@ import PaymentSettings from '../../components/settings/PaymentSettings.vue'
 // Monaco 体积较大，切到「模板管理」时再按需加载
 const TemplateManager = defineAsyncComponent(() => import('../../components/subscriptions/TemplateManager.vue'))
 import { useAuth } from '../../composables/useAuth'
+import { setSiteName } from '../../composables/useSite'
 import { useToast } from '../../composables/useToast'
 import { systemApi } from '../../shared/api/modules/system'
-import type { MailSecurity, NotificationSettingsReq, NotificationSettingsView } from '../../shared/api/models'
+import type {
+    MailSecurity,
+    NotificationSettingsReq,
+    NotificationSettingsView,
+    SiteSettings,
+} from '../../shared/api/models'
 
 const { pushToast } = useToast()
 const { hasPermission, user } = useAuth()
 const canUpdate = hasPermission('system:update')
 
-type SectionId = 'site' | 'security' | 'subscription' | 'payment' | 'nodes' | 'mail' | 'notify' | 'templates'
+type SectionId = 'site' | 'security' | 'payment' | 'mail' | 'notify' | 'templates'
 
 const sections: { id: SectionId; label: string; icon: string[] }[] = [
     { id: 'site', label: '站点设置', icon: ['M4 6h16v12H4z', 'M4 9h16'] },
     { id: 'security', label: '安全设置', icon: ['M12 3.5 19 6v5c0 4-2.9 7.3-7 8.5-4.1-1.2-7-4.5-7-8.5V6Z'] },
-    { id: 'subscription', label: '订阅设置', icon: ['M4 7h16M4 12h10M4 17h6', 'M16 15l3 3 3-3'] },
     { id: 'payment', label: '支付设置', icon: ['M3.5 6.5h17v11h-17z', 'M3.5 10h17', 'M7 14.5h3'] },
-    {
-        id: 'nodes',
-        label: '节点设置',
-        icon: [
-            'M12 4.5a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4Z',
-            'M5.5 15.1a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4Z',
-            'M18.5 15.1a2.2 2.2 0 1 1 0 4.4 2.2 2.2 0 0 1 0-4.4Z',
-            'M12 8.9v2.2M10.4 11.9 6.9 14.6M13.6 11.9l3.5 2.7',
-        ],
-    },
     { id: 'mail', label: '邮件设置', icon: ['M3.5 6.5h17v11h-17z', 'm3.5 7 8.5 6 8.5-6'] },
     { id: 'notify', label: '通知设置', icon: ['M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z', 'M10 19a2 2 0 0 0 4 0'] },
     { id: 'templates', label: '模板管理', icon: ['M5 4.5h14v15H5z', 'M8 8h8M8 12h8M8 16h5'] },
@@ -39,40 +34,21 @@ const sections: { id: SectionId; label: string; icon: string[] }[] = [
 
 const active = ref<SectionId>('site')
 
-/** 站点、安全、订阅、节点设置：暂存 localStorage；邮件与通知设置保存在服务端 */
-const STORAGE_KEY = 'thorn-settings'
-const defaults = {
-    site_name: 'Thorn',
-    site_desc: 'Rose Agent 控制面板',
-    site_url: 'https://panel.example.com',
-    force_https: true,
-    logo_url: '',
-    sub_domain: 'https://sub.example.com',
-    session_days: 7,
-    login_lock: true,
-    register_open: true,
-    trial_days: 3,
-    report_interval: 15,
-    auto_sync: true,
-}
-type Settings = typeof defaults
+/** 站点与安全设置；读取成功前为空，避免把默认值当成已保存的设置存回去 */
+const site = ref<SiteSettings | null>(null)
 
-const form = ref<Settings>({ ...defaults })
+async function loadSite() {
+    try {
+        site.value = await systemApi.getSite()
+    } catch (err) {
+        pushToast('error', `读取站点设置失败：${errorText(err)}`)
+    }
+}
 
 onMounted(() => {
-    try {
-        const raw = localStorage.getItem(STORAGE_KEY)
-        // 旧版把邮件与 Telegram 设置也存在这里，只取仍属于本地的字段
-        if (raw) {
-            const saved = JSON.parse(raw) as Partial<Settings>
-            form.value = { ...defaults }
-            for (const key of Object.keys(defaults) as (keyof Settings)[]) {
-                if (key in saved) (form.value as Record<string, unknown>)[key] = saved[key]
-            }
-        }
-    } catch {
-        /* ignore */
-    }
+    // 旧版把站点设置只存在浏览器里，从未生效过
+    localStorage.removeItem('thorn-settings')
+    void loadSite()
     void loadNotify()
 })
 
@@ -187,7 +163,11 @@ const saving = ref(false)
 async function save() {
     saving.value = true
     try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(form.value))
+        if (site.value) {
+            site.value = await systemApi.updateSite(site.value)
+            setSiteName(site.value.site_name)
+            if (user.value) user.value.sub_base = site.value.sub_base
+        }
         applyNotify(await systemApi.updateNotifications(notify.value))
         await paymentSettings.value?.save()
         pushToast('success', '系统设置已保存')
@@ -265,50 +245,31 @@ const sessionOptions = [
                     <section v-if="active === 'site'" class="flex flex-col gap-5">
                         <div class="panel p-5">
                             <h2 class="text-[16px] font-semibold">站点设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">配置站点基本信息，包括名称、描述、地址与品牌标识。</p>
+                            <p class="sub mt-1 !text-[12.5px]">站点名称与订阅链接使用的地址。</p>
                         </div>
 
-                        <div class="panel divide-y divide-base-300/60">
+                        <div v-if="site" class="panel divide-y divide-base-300/60">
                             <div class="px-5 py-4">
                                 <label class="field-label !text-[13px] !normal-case">站点名称</label>
-                                <input v-model="form.site_name" type="text" class="input input-sm w-full" />
-                                <p class="sub mt-1.5 !text-[12.5px]">用于显示在浏览器标题、邮件与通知中的站点名称。</p>
-                            </div>
-                            <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">站点描述</label>
-                                <input v-model="form.site_desc" type="text" class="input input-sm w-full" />
-                                <p class="sub mt-1.5 !text-[12.5px]">一句话说明这个面板的用途。</p>
-                            </div>
-                            <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">站点网址</label>
-                                <input v-model="form.site_url" type="url" class="input input-sm num w-full" />
-                                <p class="sub mt-1.5 !text-[12.5px]">
-                                    面板的对外访问地址，用于订阅链接与通知中的跳转。
-                                </p>
-                            </div>
-                            <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">强制 HTTPS</div>
-                                    <p class="sub mt-1 !text-[12.5px]">
-                                        开启后非 HTTPS 访问会被重定向，建议生产环境始终开启。
-                                    </p>
-                                </div>
-                                <Switch v-model="form.force_https" label="强制 HTTPS" />
-                            </div>
-                            <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">LOGO 地址</label>
                                 <input
-                                    v-model="form.logo_url"
+                                    v-model="site.site_name"
                                     type="text"
-                                    class="input input-sm num w-full"
-                                    placeholder="https://cdn.example.com/logo.png" />
-                                <p class="sub mt-1.5 !text-[12.5px]">留空则使用内置的 Thorn 标识。</p>
+                                    maxlength="40"
+                                    class="input input-sm w-full"
+                                    placeholder="Thorn" />
+                                <p class="sub mt-1.5 !text-[12.5px]">
+                                    显示在浏览器标题、页面标识和登录页；没填发件人名称时，邮件也用它署名。
+                                </p>
                             </div>
                             <div class="px-5 py-4">
                                 <label class="field-label !text-[13px] !normal-case">订阅域名</label>
-                                <input v-model="form.sub_domain" type="url" class="input input-sm num w-full" />
+                                <input
+                                    v-model="site.sub_base"
+                                    type="url"
+                                    class="input input-sm num w-full"
+                                    placeholder="https://sub.example.com" />
                                 <p class="sub mt-1.5 !text-[12.5px]">
-                                    客户端拉取订阅时使用的域名，通常独立于面板域名。
+                                    复制订阅链接时使用的地址，需要先把这个域名反向代理到面板。留空则用当前访问的地址。
                                 </p>
                             </div>
                         </div>
@@ -318,69 +279,31 @@ const sessionOptions = [
                     <section v-else-if="active === 'security'" class="flex flex-col gap-5">
                         <div class="panel p-5">
                             <h2 class="text-[16px] font-semibold">安全设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">登录会话与访问控制策略。</p>
+                            <p class="sub mt-1 !text-[12.5px]">登录会话、失败锁定与注册。</p>
                         </div>
-                        <div class="panel divide-y divide-base-300/60">
+                        <div v-if="site" class="panel divide-y divide-base-300/60">
                             <div class="px-5 py-4">
                                 <label class="field-label !text-[13px] !normal-case">登录会话有效期</label>
-                                <Select v-model="form.session_days" :options="sessionOptions" class="w-40" />
-                                <p class="sub mt-1.5 !text-[12.5px]">超过有效期需要重新登录，建议 7 天。</p>
+                                <Select v-model="site.session_days" :options="sessionOptions" class="w-40" />
+                                <p class="sub mt-1.5 !text-[12.5px]">
+                                    超过有效期需要重新登录，建议 7 天。只影响保存之后的登录。
+                                </p>
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
                                 <div class="min-w-0">
                                     <div class="text-[13.5px] font-medium">登录失败锁定</div>
-                                    <p class="sub mt-1 !text-[12.5px]">同一来源 10 次失败后锁定 60 秒。</p>
+                                    <p class="sub mt-1 !text-[12.5px]">
+                                        同一来源对同一账户失败 10 次后锁定 60 秒，建议保持开启。
+                                    </p>
                                 </div>
-                                <Switch v-model="form.login_lock" label="登录失败锁定" />
+                                <Switch v-model="site.login_lock" label="登录失败锁定" />
                             </div>
-                        </div>
-                    </section>
-
-                    <!-- 订阅设置 -->
-                    <section v-else-if="active === 'subscription'" class="flex flex-col gap-5">
-                        <div class="panel p-5">
-                            <h2 class="text-[16px] font-semibold">订阅设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">注册策略与试用期。</p>
-                        </div>
-                        <div class="panel divide-y divide-base-300/60">
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
                                 <div class="min-w-0">
                                     <div class="text-[13.5px] font-medium">开放自助注册</div>
                                     <p class="sub mt-1 !text-[12.5px]">关闭后只能由管理员创建用户。</p>
                                 </div>
-                                <Switch v-model="form.register_open" label="开放自助注册" />
-                            </div>
-                            <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">默认试用天数</label>
-                                <input v-model.number="form.trial_days" type="number" class="input input-sm num w-32" />
-                                <p class="sub mt-1.5 !text-[12.5px]">新注册用户赠送的试用时长。</p>
-                            </div>
-                        </div>
-                    </section>
-
-                    <!-- 节点设置 -->
-                    <section v-else-if="active === 'nodes'" class="flex flex-col gap-5">
-                        <div class="panel p-5">
-                            <h2 class="text-[16px] font-semibold">节点设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">Agent 上报与自动同步策略。</p>
-                        </div>
-                        <div class="panel divide-y divide-base-300/60">
-                            <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">指标上报间隔（秒）</label>
-                                <input
-                                    v-model.number="form.report_interval"
-                                    type="number"
-                                    class="input input-sm num w-32" />
-                                <p class="sub mt-1.5 !text-[12.5px]">
-                                    Agent 上报 CPU / 内存 / 流量的频率，建议 15 秒。
-                                </p>
-                            </div>
-                            <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">配置自动同步</div>
-                                    <p class="sub mt-1 !text-[12.5px]">节点变更后自动推送到在线 Agent。</p>
-                                </div>
-                                <Switch v-model="form.auto_sync" label="配置自动同步" />
+                                <Switch v-model="site.register_open" label="开放自助注册" />
                             </div>
                         </div>
                     </section>
@@ -439,7 +362,7 @@ const sessionOptions = [
                                         type="password"
                                         autocomplete="new-password"
                                         class="input input-sm w-full"
-                                        :placeholder="passwordSet ? '已保存，留空则不修改' : ''" />
+                                        :placeholder="passwordSet ? '已保存，留空则不修改（改了服务器需重填）' : ''" />
                                 </div>
                             </div>
                             <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-2">
@@ -457,7 +380,7 @@ const sessionOptions = [
                                         v-model="notify.mail.from_name"
                                         type="text"
                                         class="input input-sm w-full"
-                                        placeholder="Thorn" />
+                                        placeholder="留空则用站点名称" />
                                 </div>
                             </div>
                             <div class="px-5 py-4">
@@ -554,7 +477,7 @@ const sessionOptions = [
                                         type="password"
                                         autocomplete="new-password"
                                         class="input input-sm num w-full"
-                                        :placeholder="tokenSet ? '已保存，留空则不修改' : '123456:ABC-DEF...'" />
+                                        :placeholder="tokenSet ? '已保存，留空则不修改（改了 API 地址需重填）' : '123456:ABC-DEF...'" />
                                     <p class="sub mt-1.5 !text-[12.5px]">
                                         在 Telegram 里找 @BotFather 创建机器人获得。
                                     </p>

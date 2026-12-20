@@ -215,6 +215,7 @@ Agent 上线后，在面板中新增、修改、启停或删除节点均会自�
 | `THORN_LOG_FORMAT`      | `compact`                                        | 结构化日志格式：`compact` 或 `json`                   |
 | `THORN_LOG_DIR`         | _(未设置)_                                       | 可选日志目录（开启后异步按天滚动落盘）                |
 | `THORN_LOG_FILE_PREFIX` | `thorn.log`                                      | 滚动日志文件名前缀（仅在设置 `THORN_LOG_DIR` 时生效） |
+| `THORN_ALLOW_REGISTER`  | `false`                                          | 是否开放注册；在「系统设置」保存过一次后以页面开关为准 |
 | `RUST_LOG`              | `thorn_web=info,thorn_data=info,tower_http=warn` | 日志过滤级别                                          |
 
 ---

@@ -27,8 +27,7 @@ pub async fn grant_subscription(
         duration_override,
         traffic_override,
         req.reset_usage,
-    )
-    .await?;
+    )?;
     let now = Utc::now().timestamp();
     Ok(to_sub_view(
         sub,

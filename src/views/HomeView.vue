@@ -5,6 +5,7 @@ import LocaleMenu from '../components/common/LocaleMenu.vue'
 import SiteFooter from '../components/common/SiteFooter.vue'
 import RegionFlag from '../components/machines/RegionFlag.vue'
 import { useAuth } from '../composables/useAuth'
+import { siteName } from '../composables/useSite'
 import { useTheme } from '../composables/useTheme'
 import { locale, useI18n } from '../i18n'
 import gsap from 'gsap'
@@ -231,7 +232,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
                             <path d="M12 1.6 22.4 12 12 22.4 1.6 12Z" fill="url(#thorn-home-mark)" />
                             <path d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="#0c0f14" fill-opacity="0.62" />
                         </svg>
-                        <span class="text-[20px] font-bold tracking-tight">Thorn</span>
+                        <span class="text-[20px] font-bold tracking-tight">{{ siteName }}</span>
                     </RouterLink>
 
                     <nav class="absolute left-1/2 hidden -translate-x-1/2 items-center gap-1.5 md:flex">

@@ -2,7 +2,7 @@ use super::common::{
     check_listen_conflict, normalize_listen, project_node_view, validate_node_fields,
 };
 use crate::AppState;
-use crate::modules::machines::features::dispatch_sync_nodes;
+use crate::modules::delivery;
 use crate::modules::nodes::contracts::{CreateNodeReq, NodeMutationResponse};
 use crate::shared::errors::{AppError, AppResult};
 
@@ -55,7 +55,8 @@ pub async fn create_node(state: &AppState, req: CreateNodeReq) -> AppResult<Node
     )?;
 
     let dispatch =
-        dispatch_sync_nodes(state, &machine_id, &format!("node '{}' created", row.tag)).await?;
+        delivery::machine_state_changed(state, &machine_id, &format!("node '{}' created", row.tag))
+            .await?;
     let is_online = state.hub.is_online(&machine_id).await;
     tracing::info!(
         event = "node.created",

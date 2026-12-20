@@ -1,14 +1,16 @@
-use super::common::SYSTEM_ADMIN_GROUP_SLUG;
+use super::common::{SYSTEM_ADMIN_GROUP_SLUG, enforce_group_within_actor};
 use crate::AppState;
+use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::{AppError, AppResult};
 
-pub fn delete_group(state: &AppState, group_id: i64) -> AppResult<()> {
+pub fn delete_group(state: &AppState, actor: &AuthPrincipal, group_id: i64) -> AppResult<()> {
     let existing = state.iam.require_group(group_id)?;
     if existing.is_system || existing.slug == SYSTEM_ADMIN_GROUP_SLUG {
         return Err(AppError::bad_request(
             "超级管理员组是系统内置权限组，不可删除",
         ));
     }
+    enforce_group_within_actor(state, actor, &existing)?;
     let counts = state.iam.count_users_by_group()?;
     if counts.get(&group_id).copied().unwrap_or(0) > 0 {
         return Err(AppError::conflict(

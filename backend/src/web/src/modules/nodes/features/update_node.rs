@@ -2,7 +2,7 @@ use super::common::{
     check_listen_conflict, normalize_listen, project_node_view, validate_node_fields,
 };
 use crate::AppState;
-use crate::modules::machines::features::dispatch_sync_nodes;
+use crate::modules::delivery;
 use crate::modules::nodes::contracts::{NodeMutationResponse, UpdateNodeReq};
 use crate::modules::subscriptions::forward;
 use crate::shared::errors::{AppError, AppResult};
@@ -58,13 +58,12 @@ pub async fn update_node(
         &users_json,
     )?;
 
-    let dispatch = dispatch_sync_nodes(
+    let dispatch = delivery::machine_state_changed(
         state,
         &existing.machine_id,
         &format!("node '{}' updated", row.tag),
     )
     .await?;
-    let _ = forward::reconcile(state, "landing node updated").await;
     let is_online = state.hub.is_online(&existing.machine_id).await;
     Ok(NodeMutationResponse {
         node: project_node_view(row, is_online),

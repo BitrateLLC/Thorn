@@ -9,7 +9,7 @@ pub fn delete_user(state: &AppState, actor: &AuthPrincipal, user_id: i64) -> App
     }
     let existing = state.iam.require_user(user_id)?;
     let group = state.iam.require_group(existing.group_id)?;
-    enforce_user_privilege_boundary(actor, Some(&group), &group)?;
+    enforce_user_privilege_boundary(state, actor, Some(&group), &group)?;
 
     if existing.enabled
         && group.enabled

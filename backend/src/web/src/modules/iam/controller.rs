@@ -217,16 +217,11 @@ async fn update_user(
     .await
     .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
     if prev_enabled != Some(updated.enabled) {
-        let _ = crate::modules::subscriptions::projection::sync_online_node_users(
-            &state,
-            None,
-            if updated.enabled {
-                "user re-enabled"
-            } else {
-                "user disabled"
-            },
-        )
-        .await;
+        state.sync.changed(if updated.enabled {
+            "user re-enabled"
+        } else {
+            "user disabled"
+        });
     }
     Ok(Json(updated))
 }
@@ -238,12 +233,7 @@ async fn delete_user(
 ) -> AppResult<Json<Value>> {
     principal.require_admin("users:delete", "users")?;
     features::delete_user(&state, &principal, id)?;
-    let _ = crate::modules::subscriptions::projection::sync_online_node_users(
-        &state,
-        None,
-        "user deleted",
-    )
-    .await;
+    state.sync.changed("user deleted");
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
@@ -268,7 +258,7 @@ async fn create_group(
     principal.require_admin("groups:create", "groups")?;
     Ok((
         StatusCode::CREATED,
-        Json(features::create_group(&state, req)?),
+        Json(features::create_group(&state, &principal, req)?),
     ))
 }
 
@@ -279,7 +269,7 @@ async fn update_group(
     Json(req): Json<UpdateGroupReq>,
 ) -> AppResult<Json<PermissionGroupView>> {
     principal.require_admin("groups:update", "groups")?;
-    Ok(Json(features::update_group(&state, id, req)?))
+    Ok(Json(features::update_group(&state, &principal, id, req)?))
 }
 
 async fn delete_group(
@@ -288,7 +278,7 @@ async fn delete_group(
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     principal.require_admin("groups:delete", "groups")?;
-    features::delete_group(&state, id)?;
+    features::delete_group(&state, &principal, id)?;
     Ok(Json(json!({ "deleted": true, "id": id })))
 }
 

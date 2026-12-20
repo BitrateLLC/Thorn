@@ -5,6 +5,7 @@
  */
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
+import { siteName } from '../../composables/useSite'
 import { useTheme } from '../../composables/useTheme'
 import { useI18n } from '../../i18n'
 import LocaleMenu from '../common/LocaleMenu.vue'
@@ -52,7 +53,7 @@ const brand = computed(() => `auth.brand.${props.variant}`)
                         <path d="M12 1.6 22.4 12 12 22.4 1.6 12Z" fill="url(#auth-mark)" />
                         <path d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="#0c0f14" fill-opacity="0.62" />
                     </svg>
-                    <span class="text-[17px] font-semibold tracking-tight">Thorn</span>
+                    <span class="text-[17px] font-semibold tracking-tight">{{ siteName }}</span>
                 </RouterLink>
 
                 <div class="my-auto max-w-[420px] py-12">
@@ -102,7 +103,7 @@ const brand = computed(() => `auth.brand.${props.variant}`)
                         <path d="M12 1.6 22.4 12 12 22.4 1.6 12Z" fill="#df7c1e" />
                         <path d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="#0c0f14" fill-opacity="0.62" />
                     </svg>
-                    <span class="text-[15px] font-semibold tracking-tight">Thorn</span>
+                    <span class="text-[15px] font-semibold tracking-tight">{{ siteName }}</span>
                 </RouterLink>
                 <div class="flex items-center gap-1">
                     <button

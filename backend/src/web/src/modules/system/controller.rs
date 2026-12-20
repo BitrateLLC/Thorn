@@ -1,7 +1,7 @@
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::modules::system::contracts::{
-    DashboardQuery, DashboardView, LogListQuery, OverviewResponse, SyncLogView,
+    DashboardQuery, DashboardView, LogListQuery, OverviewResponse, SiteSettingsView, SyncLogView,
 };
 use crate::modules::system::features;
 use crate::shared::errors::AppResult;
@@ -17,6 +17,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/overview", get(overview))
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/logs", get(logs))
+        .route(
+            "/api/v1/system/site",
+            get(site_settings).put(update_site_settings),
+        )
 }
 
 async fn health(State(state): State<AppState>) -> AppResult<Json<Value>> {
@@ -74,6 +78,23 @@ async fn dashboard(
         crate::shared::errors::AppError::internal(format!("dashboard worker failed: {e}"))
     })??;
     Ok(Json(view))
+}
+
+async fn site_settings(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<Json<SiteSettingsView>> {
+    principal.require_admin("system:read", "system")?;
+    Ok(Json(features::get_site_settings(&state)?))
+}
+
+async fn update_site_settings(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(body): Json<SiteSettingsView>,
+) -> AppResult<Json<SiteSettingsView>> {
+    principal.require_admin("system:update", "system")?;
+    Ok(Json(features::update_site_settings(&state, body)?))
 }
 
 async fn logs(

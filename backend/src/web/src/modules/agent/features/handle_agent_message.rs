@@ -1,7 +1,8 @@
 use crate::AppState;
-use crate::modules::machines::features::dispatch_sync_nodes;
-use crate::modules::subscriptions::projection::{BillingWeightMap, sync_online_node_users};
-use crate::shared::rose_protocol::{AgentMessage, PanelMessage, SyncErrorReport};
+use crate::modules::subscriptions::forward;
+use crate::modules::subscriptions::projection::BillingWeightMap;
+use crate::shared::errors::AppResult;
+use crate::shared::rose_protocol::{AgentMessage, NodeMetricsDelta, SyncErrorReport};
 use std::collections::HashMap;
 
 pub async fn handle_agent_message(
@@ -42,6 +43,7 @@ pub async fn handle_agent_message(
                     "agent hello machine_id differs from auth header"
                 );
             }
+            let before = state.machines.require(machine_id).ok();
             if let Err(err) = state.machines.record_hello(
                 machine_id,
                 &version,
@@ -77,9 +79,15 @@ pub async fn handle_agent_message(
                     transports.len()
                 ),
             );
-            if let Err(err) = dispatch_sync_nodes(state, machine_id, "auto sync on hello").await {
-                tracing::error!(machine_id = %machine_id, error = %err, "failed to dispatch initial sync_nodes");
+            // A changed IP only shows up here: the agent reconnects from its new address.
+            let after = state.machines.require(machine_id).ok();
+            // Other machines know it by its address, too: relays and the landings behind them.
+            if let (Some(before), Some(after)) = (before, after)
+                && forward::entry_addresses(&before) != forward::entry_addresses(&after)
+            {
+                state.sync.changed("machine address changed");
             }
+            state.sync.resend(machine_id, "auto sync on hello");
         }
         AgentMessage::ReportMetrics {
             batch_id,
@@ -106,6 +114,14 @@ pub async fn handle_agent_message(
                 .or_else(|| session_boot_id.as_deref())
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| format!("session-{session_id}"));
+            let usage = match subscription_usage(state, &nodes) {
+                Ok(usage) => usage,
+                Err(err) => {
+                    // Not acknowledged, so the agent sends the batch again.
+                    tracing::error!(machine_id = %machine_id, error = %err, "failed to weigh subscription usage");
+                    return;
+                }
+            };
             match state.machines.record_metrics_batch(
                 machine_id,
                 &dedup_boot,
@@ -113,72 +129,21 @@ pub async fn handle_agent_message(
                 current_revision,
                 &system,
                 &nodes,
+                &usage,
                 &sync_errors_json,
             ) {
-                Ok(applied) => {
+                Ok(outcome) => {
                     log_sync_error_changes(state, machine_id, &previous_errors, &sync_errors);
-                    let _ = state
-                        .hub
-                        .send_to_session(machine_id, session_id, PanelMessage::Ack { batch_id })
-                        .await;
-                    if applied {
-                        // Credit subscription user usage (`sub:<user_id>`) from newly applied non-duplicate batches,
-                        // using per-hop distributed `rate_multiplier` weights (`rate_multiplier / hops.len()`) so
-                        // multi-hop Relay chains sum cleanly to `rate_multiplier` while every hop stays strictly positive.
-                        let weights = BillingWeightMap::build(state).ok();
-                        let mut by_user: HashMap<i64, (u64, u64)> = HashMap::new();
-                        for n in &nodes {
-                            for u in &n.users {
-                                if let Some(raw_uid) = u.user.strip_prefix("sub:") {
-                                    if let Ok(uid) = raw_uid.parse::<i64>() {
-                                        let mult = weights
-                                            .as_ref()
-                                            .map(|w| w.multiplier(uid, n.node_id as i64))
-                                            .unwrap_or(1.0);
-                                        if mult <= 0.0 {
-                                            continue;
-                                        }
-                                        let scaled_up = ((u.up as f64) * mult).round() as u64;
-                                        let scaled_down = ((u.down as f64) * mult).round() as u64;
-                                        if scaled_up == 0 && scaled_down == 0 {
-                                            continue;
-                                        }
-                                        let acc = by_user.entry(uid).or_insert((0, 0));
-                                        acc.0 = acc.0.saturating_add(scaled_up);
-                                        acc.1 = acc.1.saturating_add(scaled_down);
-                                    }
-                                }
-                            }
-                        }
-                        if !by_user.is_empty() {
-                            let deltas: Vec<(i64, u64, u64)> =
-                                by_user.into_iter().map(|(id, (u, d))| (id, u, d)).collect();
-                            match state.subscriptions.record_user_usage(&deltas) {
-                                Ok(newly_inactive) if !newly_inactive.is_empty() => {
-                                    let _ = sync_online_node_users(
-                                        state,
-                                        None,
-                                        "subscription quota/expiry eviction",
-                                    )
-                                    .await;
-                                }
-                                Ok(_) => {}
-                                Err(err) => {
-                                    tracing::error!(
-                                        machine_id = %machine_id,
-                                        error = %err,
-                                        "failed to credit subscription user usage"
-                                    );
-                                }
-                            }
-                        }
+                    state.hub.ack(machine_id, session_id, batch_id).await;
+                    if !outcome.evict.is_empty() {
+                        state.sync.changed("subscription quota/expiry eviction");
                     }
                     tracing::debug!(
                         machine_id = %machine_id,
                         session_id,
                         batch_id = batch_id,
                         boot_id = %dedup_boot,
-                        duplicate = !applied,
+                        duplicate = !outcome.applied,
                         revision = current_revision,
                         nodes = node_count,
                         "metrics persisted and ACK sent"
@@ -190,6 +155,44 @@ pub async fn handle_agent_message(
             }
         }
     }
+}
+
+/// Traffic to credit to each subscription user (`sub:<user_id>`) in a report, as
+/// `(user_id, up, down)`, using per-hop distributed `rate_multiplier` weights
+/// (`rate_multiplier / hops.len()`) so multi-hop Relay chains sum cleanly to
+/// `rate_multiplier` while every hop stays strictly positive.
+fn subscription_usage(
+    state: &AppState,
+    nodes: &[NodeMetricsDelta],
+) -> AppResult<Vec<(i64, u64, u64)>> {
+    let mut reported = nodes
+        .iter()
+        .flat_map(|n| n.users.iter().map(move |u| (n.node_id, u)))
+        .filter_map(|(node_id, u)| {
+            let uid = u.user.strip_prefix("sub:")?.parse::<i64>().ok()?;
+            Some((node_id, uid, u))
+        })
+        .peekable();
+    if reported.peek().is_none() {
+        return Ok(Vec::new());
+    }
+    let weights = BillingWeightMap::build(state)?;
+    let mut by_user: HashMap<i64, (u64, u64)> = HashMap::new();
+    for (node_id, uid, u) in reported {
+        let mult = weights.multiplier(uid, node_id as i64);
+        if mult <= 0.0 {
+            continue;
+        }
+        let up = ((u.up as f64) * mult).round() as u64;
+        let down = ((u.down as f64) * mult).round() as u64;
+        if up == 0 && down == 0 {
+            continue;
+        }
+        let acc = by_user.entry(uid).or_default();
+        acc.0 = acc.0.saturating_add(up);
+        acc.1 = acc.1.saturating_add(down);
+    }
+    Ok(by_user.into_iter().map(|(id, (u, d))| (id, u, d)).collect())
 }
 
 /// Records in the sync log each agent failure that was not reported before, and the

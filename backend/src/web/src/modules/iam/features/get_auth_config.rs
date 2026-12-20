@@ -6,12 +6,14 @@ use crate::shared::errors::AppResult;
 
 pub fn get_auth_config(state: &AppState) -> AppResult<AuthConfigView> {
     let needs_setup = needs_setup(state)?;
+    let allow_register = state.registration_open()?;
     Ok(AuthConfigView {
-        allow_register: state.allow_register,
+        site_name: state.site.load()?.site_name,
+        allow_register,
         needs_setup,
         setup_token_required: needs_setup && setup_token().is_some(),
         setup_min_password_len: SETUP_MIN_PASSWORD_LEN,
         email_enabled: mail_enabled(state),
-        register_email_required: state.allow_register && register_email_required(state),
+        register_email_required: allow_register && register_email_required(state),
     })
 }

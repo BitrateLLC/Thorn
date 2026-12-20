@@ -1,15 +1,21 @@
-use super::common::{SYSTEM_ADMIN_GROUP_SLUG, group_to_view, validate_grants, validate_policies};
+use super::common::{
+    SYSTEM_ADMIN_GROUP_SLUG, enforce_group_within_actor, enforce_rules_within_actor, group_to_view,
+    validate_grants, validate_policies,
+};
 use crate::AppState;
 use crate::modules::iam::contracts::{PermissionGroupView, UpdateGroupReq};
+use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::pbac::{self, EvalContext, SubjectContext};
 
 pub fn update_group(
     state: &AppState,
+    actor: &AuthPrincipal,
     group_id: i64,
     req: UpdateGroupReq,
 ) -> AppResult<PermissionGroupView> {
     let existing = state.iam.require_group(group_id)?;
+    enforce_group_within_actor(state, actor, &existing)?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::bad_request("group name must not be empty"));
@@ -17,6 +23,7 @@ pub fn update_group(
 
     let grants = validate_grants(state, req.grants)?;
     validate_policies(&req.policies)?;
+    enforce_rules_within_actor(state, actor, &grants, &req.policies)?;
     // A group is an admin group exactly when it may enter the admin console.
     let is_admin = pbac::grants_admin_entry(&grants, &req.policies);
 

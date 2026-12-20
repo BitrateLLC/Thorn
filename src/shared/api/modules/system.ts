@@ -6,6 +6,7 @@ import type {
     NotificationSettingsView,
     OverviewResponse,
     PaymentSettingsView,
+    SiteSettings,
     UpdatePaymentSettingsReq,
     SyncLogView,
     TelegramSettings,
@@ -29,6 +30,12 @@ export const systemApi = {
     getPayments: () => httpRequest<PaymentSettingsView>('/api/v1/system/payments'),
     updatePayments: (body: UpdatePaymentSettingsReq) =>
         httpRequest<PaymentSettingsView>('/api/v1/system/payments', {
+            method: 'PUT',
+            body: JSON.stringify(body),
+        }),
+    getSite: () => httpRequest<SiteSettings>('/api/v1/system/site'),
+    updateSite: (body: SiteSettings) =>
+        httpRequest<SiteSettings>('/api/v1/system/site', {
             method: 'PUT',
             body: JSON.stringify(body),
         }),

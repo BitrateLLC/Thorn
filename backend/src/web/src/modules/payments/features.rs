@@ -90,7 +90,8 @@ fn valid_code(code: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
-/// 校验并整理提交的设置。留空的密钥沿用同一渠道（代码和类型都相同）已保存的值。
+/// 校验并整理提交的设置。留空的密钥沿用同一渠道（代码和类型都相同）已保存的值，
+/// 但只在渠道的地址都没变时：能改设置的人看不到密钥，不能靠把地址改成自己的服务器拿到它。
 pub fn normalize(
     req: UpdatePaymentSettingsReq,
     stored: &PaymentSettings,
@@ -139,6 +140,10 @@ pub fn normalize(
             .channels
             .iter()
             .find(|o| o.code == code && o.kind == kind);
+        let field_value = |key: &str| ch.config.get(key).map(|v| v.trim()).unwrap_or_default();
+        let moved = meta.fields.iter().any(|f| {
+            f.kind == FieldKind::Url && old.is_some_and(|o| field_value(f.key) != o.get(f.key))
+        });
         let mut config = BTreeMap::new();
         for field in &meta.fields {
             let mut value = ch
@@ -147,10 +152,14 @@ pub fn normalize(
                 .map(|v| v.trim().to_string())
                 .unwrap_or_default();
             if field.kind == FieldKind::Secret && value.is_empty() {
-                value = old
-                    .and_then(|o| o.config.get(field.key))
-                    .cloned()
-                    .unwrap_or_default();
+                let kept = old.and_then(|o| o.config.get(field.key)).cloned();
+                if kept.is_some() && moved {
+                    return Err(AppError::bad_request(format!(
+                        "{name}：改了地址后，请重新填写{}",
+                        field.label
+                    )));
+                }
+                value = kept.unwrap_or_default();
             }
             if field.kind == FieldKind::Url && !value.is_empty() && !is_http_url(&value) {
                 return Err(AppError::bad_request(format!(
@@ -448,6 +457,24 @@ mod tests {
         };
         assert!(bad(json!({ "channels": [{ "code": "stripe", "kind": "stripe", "name": "x", "enabled": true }] }))
             .contains("站点地址"));
+        // 改了 API 地址，已保存的密钥就不再沿用：否则改成自己的服务器就能收到它
+        let moved = |secret_key: &str| {
+            normalize(
+                req(json!({
+                    "public_url": "https://panel.example.com",
+                    "channels": [{ "code": "stripe", "kind": "stripe", "name": "信用卡", "enabled": true,
+                                   "config": { "api_base": "https://attacker.example",
+                                               "secret_key": secret_key, "webhook_secret": "whsec_3" } }]
+                })),
+                &second,
+                &gateways,
+            )
+        };
+        assert!(moved("").unwrap_err().to_string().contains("改了地址"));
+        assert_eq!(
+            moved("sk_new").unwrap().channels[0].get("secret_key"),
+            "sk_new"
+        );
         assert!(bad(json!({ "public_url": "https://a.b", "channels": [
             { "code": "ep", "kind": "epay", "name": "支付宝", "enabled": true, "config": { "pid": "1", "key": "k" } }
         ] }))

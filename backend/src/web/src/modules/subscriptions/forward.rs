@@ -6,7 +6,6 @@
 //! the entry machine's addresses, so device limits and online IPs still see real clients.
 
 use crate::AppState;
-use crate::modules::machines::features::dispatch_sync_nodes;
 use crate::modules::nodes::features::{check_listen_conflict, validate_node_fields};
 use crate::modules::subscriptions::projection::should_use_vless_vision;
 use crate::modules::subscriptions::renderer::resolve_machine_host;
@@ -320,12 +319,10 @@ pub struct RelayRequest<'a> {
     pub proxy_protocol: bool,
 }
 
-/// Creates, moves or updates the relay listener of a forward route and pushes the new state to
-/// every machine it touches (old and new entry, old and new landing).
-pub async fn apply(
+/// Creates, moves or updates the relay listener of a forward route.
+pub fn apply(
     state: &AppState,
     ep: SubEndpointEntity,
-    before: Option<&SubEndpointEntity>,
     req: RelayRequest<'_>,
 ) -> AppResult<SubEndpointEntity> {
     let landing_id = ep
@@ -346,13 +343,6 @@ pub async fn apply(
     let tag = format!("relay-{}", ep.id);
     validate_node_fields(&name, "dokodemo", "0.0.0.0", req.port, &config, &[])?;
     let config_json = config.to_string();
-
-    let mut touched: BTreeSet<String> = BTreeSet::new();
-    touched.insert(entry_machine.machine_id.clone());
-    touched.insert(landing.machine_id.clone());
-    if let Some(prev) = before {
-        touched.extend(landing_machine_of(state, prev.node_id));
-    }
 
     let current = ep
         .relay_node_id
@@ -380,7 +370,6 @@ pub async fn apply(
                 state
                     .nodes
                     .delete_and_bump_revision(old.id as u64, &old.machine_id)?;
-                touched.insert(old.machine_id);
             }
             let (row, _) = state.nodes.insert_and_bump_revision(
                 &entry_machine.machine_id,
@@ -396,28 +385,19 @@ pub async fn apply(
             row
         }
     };
-    let ep = state.subscriptions.set_endpoint_relay(
-        ep.id,
-        Some(relay.id),
-        req.proxy_protocol,
-        false,
-        "[]",
-    )?;
-    push(state, touched, "forward route updated").await;
-    Ok(ep)
+    state
+        .subscriptions
+        .set_endpoint_relay(ep.id, Some(relay.id), req.proxy_protocol, false, "[]")
 }
 
 /// Switches a forward route to an external entry: any relay listener it had goes away, and the
 /// landing learns which sources may announce clients.
-pub async fn apply_external(
+pub fn apply_external(
     state: &AppState,
     ep: SubEndpointEntity,
-    before: Option<&SubEndpointEntity>,
     proxy_protocol: bool,
     trusted_ips: &[String],
 ) -> AppResult<SubEndpointEntity> {
-    let mut touched: BTreeSet<String> = landing_machine_of(state, ep.node_id).into_iter().collect();
-    touched.extend(before.and_then(|b| landing_machine_of(state, b.node_id)));
     if let Some(relay) = ep
         .relay_node_id
         .map(|id| state.nodes.get(id as u64))
@@ -427,20 +407,16 @@ pub async fn apply_external(
         state
             .nodes
             .delete_and_bump_revision(relay.id as u64, &relay.machine_id)?;
-        touched.insert(relay.machine_id);
     }
     let trusted = serde_json::to_string(trusted_ips).unwrap_or_else(|_| "[]".into());
-    let ep = state
+    state
         .subscriptions
-        .set_endpoint_relay(ep.id, None, proxy_protocol, true, &trusted)?;
-    push(state, touched, "forward route updated").await;
-    Ok(ep)
+        .set_endpoint_relay(ep.id, None, proxy_protocol, true, &trusted)
 }
 
 /// Removes the relay listener of a route that is deleted or no longer a forward route, and stops
 /// its landing from expecting relay headers.
-pub async fn remove(state: &AppState, ep: &SubEndpointEntity, still_exists: bool) -> AppResult<()> {
-    let mut touched: BTreeSet<String> = landing_machine_of(state, ep.node_id).into_iter().collect();
+pub fn remove(state: &AppState, ep: &SubEndpointEntity, still_exists: bool) -> AppResult<()> {
     if let Some(relay) = ep
         .relay_node_id
         .map(|id| state.nodes.get(id as u64))
@@ -450,33 +426,22 @@ pub async fn remove(state: &AppState, ep: &SubEndpointEntity, still_exists: bool
         state
             .nodes
             .delete_and_bump_revision(relay.id as u64, &relay.machine_id)?;
-        touched.insert(relay.machine_id);
     }
     if still_exists {
         state
             .subscriptions
             .set_endpoint_relay(ep.id, None, true, false, "[]")?;
     }
-    push(state, touched, "forward route removed").await;
     Ok(())
 }
 
-fn landing_machine_of(state: &AppState, node_id: Option<i64>) -> Option<String> {
-    let id = node_id?;
-    state
-        .nodes
-        .get(id as u64)
-        .ok()
-        .flatten()
-        .map(|n| n.machine_id)
-}
-
 /// Brings every relay listener in line with its landing after nodes or machines changed: a new
-/// landing address or port, a landing turned off or deleted, a route turned off.
-pub async fn reconcile(state: &AppState, reason: &str) -> AppResult<()> {
+/// landing address or port, a landing turned off or deleted, a route turned off. Returns whether
+/// any was behind.
+pub fn reconcile(state: &AppState) -> AppResult<bool> {
     let endpoints = state.subscriptions.list_endpoints()?;
     if !endpoints.iter().any(|e| e.mode == MODE) {
-        return Ok(());
+        return Ok(false);
     }
     let nodes: HashMap<i64, NodeEntity> = state
         .nodes
@@ -490,7 +455,7 @@ pub async fn reconcile(state: &AppState, reason: &str) -> AppResult<()> {
         .into_iter()
         .map(|m| (m.machine_id.clone(), m))
         .collect();
-    let mut touched = BTreeSet::new();
+    let mut changed = false;
     for ep in endpoints.iter().filter(|e| e.mode == MODE) {
         let Some(relay) = ep.relay_node_id.and_then(|id| nodes.get(&id)) else {
             continue;
@@ -520,22 +485,9 @@ pub async fn reconcile(state: &AppState, reason: &str) -> AppResult<()> {
             &config.to_string(),
             "[]",
         )?;
-        touched.insert(relay.machine_id.clone());
-        touched.extend(landing.map(|l| l.machine_id.clone()));
+        changed = true;
     }
-    push(state, touched, reason).await;
-    Ok(())
-}
-
-async fn push(state: &AppState, machines: BTreeSet<String>, reason: &str) {
-    for machine_id in machines {
-        if state.machines.bump_revision(&machine_id).is_err() {
-            continue;
-        }
-        if let Err(e) = dispatch_sync_nodes(state, &machine_id, reason).await {
-            tracing::warn!(machine_id = %machine_id, error = %e, "forward route sync failed");
-        }
-    }
+    Ok(changed)
 }
 
 #[cfg(test)]

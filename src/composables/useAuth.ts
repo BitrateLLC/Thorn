@@ -3,6 +3,7 @@ import type { AuthConfigView, AuthUserView, SetupReq } from '../shared/api/model
 import { authApi } from '../shared/api/modules/auth'
 import { getStoredToken, setStoredToken, setUnauthorizedHandler } from '../shared/http/client'
 import { resetPanelTrafficCache } from './usePanelStore'
+import { setSiteName } from './useSite'
 
 const user = ref<AuthUserView | null>(null)
 const token = ref<string | null>(getStoredToken())
@@ -19,6 +20,7 @@ export async function ensureSetupState(): Promise<boolean> {
     try {
         authConfig = await authApi.getConfig()
         setupPending.value = authConfig.needs_setup
+        setSiteName(authConfig.site_name)
     } catch {
         return false
     }
@@ -27,6 +29,11 @@ export async function ensureSetupState(): Promise<boolean> {
 
 export function getCachedAuthConfig(): AuthConfigView | null {
     return authConfig
+}
+
+/** 订阅链接的完整地址：设置了订阅域名就用它，否则用当前访问的地址 */
+export function subscriptionUrl(path: string): string {
+    return `${user.value?.sub_base || window.location.origin}${path}`
 }
 
 export function clearAuthState() {

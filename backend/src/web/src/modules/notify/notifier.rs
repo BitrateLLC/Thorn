@@ -9,6 +9,7 @@ use super::mailer;
 use super::repositories::{EXPIRY_REMINDER, NotifyRepository};
 use super::telegram::{TelegramClient, escape};
 use crate::AppState;
+use crate::modules::system::repositories::SiteSettingsRepository;
 use crate::modules::tickets::repositories::TicketEntity;
 use chrono::{Local, TimeZone, Utc};
 use std::collections::HashSet;
@@ -24,15 +25,17 @@ const REMINDER_BATCH: usize = 50;
 #[derive(Clone)]
 pub struct Notifier {
     repo: NotifyRepository,
+    site: SiteSettingsRepository,
     telegram: TelegramClient,
     /// Machines an offline alert was sent for, so the recovery alert pairs with it.
     offline_alerted: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Notifier {
-    pub fn new(repo: NotifyRepository) -> Self {
+    pub fn new(repo: NotifyRepository, site: SiteSettingsRepository) -> Self {
         Self {
             repo,
+            site,
             telegram: TelegramClient::new(),
             offline_alerted: Arc::default(),
         }
@@ -44,6 +47,14 @@ impl Notifier {
 
     pub fn telegram(&self) -> &TelegramClient {
         &self.telegram
+    }
+
+    /// Name used in mail subjects and signatures: the mail sender name, else the site name.
+    pub fn sender_name(&self, settings: &NotificationSettings) -> String {
+        match settings.mail.from_name.trim() {
+            "" => self.site.load().unwrap_or_default().site_name,
+            name => name.to_string(),
+        }
     }
 
     fn settings(&self) -> Option<NotificationSettings> {
@@ -251,7 +262,7 @@ impl Notifier {
         {
             return;
         }
-        let site = sender_name(&settings);
+        let site = self.sender_name(&settings);
         let greeting = match ticket.display_name.trim() {
             "" => "你好",
             name => name,
@@ -305,7 +316,7 @@ impl Notifier {
                     return 0;
                 }
             };
-        let site = sender_name(&settings);
+        let site = self.sender_name(&settings);
         let mut sent = 0;
         for sub in due {
             let left_days = ((sub.expires_at - now) as f64 / 86_400.0).ceil().max(1.0) as i64;
@@ -350,14 +361,6 @@ impl Notifier {
             );
         }
         sent
-    }
-}
-
-/// Name used in mail subjects and signatures.
-pub fn sender_name(settings: &NotificationSettings) -> String {
-    match settings.mail.from_name.trim() {
-        "" => "Thorn".to_string(),
-        name => name.to_string(),
     }
 }
 

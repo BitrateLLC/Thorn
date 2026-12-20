@@ -400,6 +400,44 @@ pub fn grants_admin_entry(grants: &[PermissionGrant], statements: &[PolicyStatem
             .any(|s| s.effect == Effect::Allow && matches(s))
 }
 
+/// Whether a group with these rules could ever use `action`, whatever the request's region,
+/// resource id, scope or address: the most the group might reach. Only denies that always
+/// hold take something away.
+pub fn may_ever_allow(
+    grants: &[PermissionGrant],
+    statements: &[PolicyStatement],
+    action: &str,
+    resource: &str,
+) -> bool {
+    let covers = |s: &PolicyStatement| {
+        let unconditional = PolicyStatement {
+            conditions: None,
+            ..s.clone()
+        };
+        statement_matches(
+            &unconditional,
+            &EvalContext {
+                action,
+                resource,
+                ..Default::default()
+            },
+        )
+    };
+    let denied = grants
+        .iter()
+        .any(|g| g.effect == Effect::Deny && pattern_matches(&g.code, action))
+        || statements
+            .iter()
+            .any(|s| s.effect == Effect::Deny && s.conditions.is_none() && covers(s));
+    !denied
+        && (grants
+            .iter()
+            .any(|g| g.effect == Effect::Allow && pattern_matches(&g.code, action))
+            || statements
+                .iter()
+                .any(|s| s.effect == Effect::Allow && covers(s)))
+}
+
 /// Computes which registered permission codes are effectively allowed for the subject.
 /// Portal permissions are evaluated under `scope = "portal"`; all management permissions
 /// are evaluated under `scope = "admin"`, preserving `client_ip` context and recognizing

@@ -1,7 +1,6 @@
 use super::common::to_order_view;
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{ConfirmOrderReq, SubOrderView};
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::AppResult;
 use crate::shared::security::{
     generate_base64_bytes, generate_random_password, generate_sub_token, generate_uuid_v4,
@@ -27,7 +26,7 @@ pub async fn confirm_order_paid(
         &generate_base64_bytes(32),
         true,
     )?;
-    let _ = sync_online_node_users(state, None, "order confirmed paid").await;
+    state.sync.changed("order confirmed paid");
     state.notify.order_paid(
         &order.order_no,
         &user.username,

@@ -22,7 +22,8 @@ export interface MachineView {
     id: number
     machine_id: string
     name: string
-    token: string
+    /** 只发给能编辑这台机器的管理员 */
+    token?: string
     remark: string
     /** 地区码（HK / JP / SG ...），用于卡片右上角旗帜 */
     region: string | null
@@ -334,6 +335,7 @@ export interface UpdateUserReq {
 }
 
 export interface AuthConfigView {
+    site_name: string
     allow_register: boolean
     /** 还没有任何账户，必须先完成首次初始化。 */
     needs_setup: boolean
@@ -375,6 +377,8 @@ export interface AuthUserView {
     effective_permissions: string[]
     policies: PolicyStatement[]
     last_login_at: number | null
+    /** 订阅链接使用的地址；空表示用当前访问的地址 */
+    sub_base: string
 }
 
 export interface AuthSessionView {
@@ -789,6 +793,16 @@ export interface NotifyEvents {
     ticket_reply: boolean
     expiry_reminder: boolean
     expiry_reminder_days: number
+}
+
+/** 站点与安全设置 */
+export interface SiteSettings {
+    site_name: string
+    /** 订阅链接使用的地址；空表示用当前访问的地址 */
+    sub_base: string
+    session_days: number
+    login_lock: boolean
+    register_open: boolean
 }
 
 export interface NotificationSettingsView {

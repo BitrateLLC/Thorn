@@ -29,10 +29,39 @@ export function syncLogMeta(eventType: string): SyncLogMeta {
     return EVENT_META[eventType] ?? { label: eventType, category: 'other', tone: 'neutral' }
 }
 
+const REASONS: Record<string, string> = {
+    'auto sync on hello': '连接后自动下发',
+    'manual sync': '手动下发',
+    'routing updated': '路由已更新',
+    'machine updated': '修改机器',
+    'machine deleted': '删除机器',
+    'machine address changed': '机器地址变化',
+    'endpoint created': '新建线路',
+    'endpoint updated': '修改线路',
+    'endpoint deleted': '删除线路',
+    'plan updated': '修改套餐',
+    'plan deleted': '删除套餐',
+    'subscription activated': '开通订阅',
+    'subscription updated': '修改订阅',
+    'subscription deleted': '删除订阅',
+    'subscription credentials rotated': '重置订阅凭据',
+    'subscription quota/expiry eviction': '订阅到期或流量用尽',
+    'expired subscription eviction': '订阅到期',
+    'periodic expiry reaper': '订阅到期',
+    'order confirmed paid': '订单已支付',
+    'free order auto-activated': '领取免费套餐',
+    'user disabled': '停用用户',
+    'user re-enabled': '启用用户',
+    'user deleted': '删除用户',
+}
+
+/** 同时发生的几处变更会合并成一次下发，原因用 "; " 隔开 */
 function syncReason(reason: string): string {
-    if (reason === 'auto sync on hello') return '连接后自动下发'
-    if (reason === 'manual sync') return '手动下发'
-    if (reason === 'routing updated') return '路由已更新'
+    return [...new Set(reason.split('; ').map(oneReason))].join('、')
+}
+
+function oneReason(reason: string): string {
+    if (REASONS[reason]) return REASONS[reason]
     const deleted = /^node #(\d+) deleted$/.exec(reason)
     if (deleted) return `删除节点 #${deleted[1]}`
     const node = /^node '(.*)' (created|updated|enabled|disabled|users updated \((\d+) user\(s\)\))$/.exec(reason)
@@ -56,7 +85,9 @@ export function syncLogDetail(log: Pick<SyncLogView, 'event_type' | 'detail'>): 
             return m ? `来自 ${m[1]}` : d
         case 'disconnected':
             m = /^agent WebSocket disconnected \((.+)\)$/.exec(d)
-            return m ? `来自 ${m[1]}` : d
+            if (m) return `来自 ${m[1]}`
+            m = /^agent silent for (\d+) s, session closed \((.+)\)$/.exec(d)
+            return m ? `${m[1]} 秒没有响应，来自 ${m[2]}` : d
         case 'hello':
             m = /^rose (\S+) \((.+)\), (\d+) protocols, (\d+) transports$/.exec(d)
             return m ? `Rose ${m[1]} · ${m[2]} · ${m[3]} 种协议 · ${m[4]} 种传输` : d
@@ -69,8 +100,11 @@ export function syncLogDetail(log: Pick<SyncLogView, 'event_type' | 'detail'>): 
                 m[3].startsWith('pushed') ? '已推送' : 'Agent 离线，上线后下发',
             ].join(' · ')
         case 'update_users':
+            m = /^users of (\d+) node\(s\) updated \((.*)\)$/.exec(d)
+            if (m) return `${syncReason(m[2])} · 更新 ${m[1]} 个节点的用户`
+            // 旧版面板写入的记录
             m = /^subscription user projection synced \((.*)\)$/.exec(d)
-            return m ? `订阅用户已同步（${m[1]}）` : d
+            return m ? `${syncReason(m[1])} · 订阅用户已同步` : d
         case 'force_report':
             if (d === 'requested immediate metrics report') return '已请求立即上报状态'
             return d === 'agent offline' ? 'Agent 离线，未能发出请求' : d

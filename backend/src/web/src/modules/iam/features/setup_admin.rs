@@ -1,6 +1,5 @@
 use super::common::{
-    SESSION_TTL_SECS, SYSTEM_ADMIN_GROUP_SLUG, build_auth_user_view, load_subject,
-    validate_username,
+    SYSTEM_ADMIN_GROUP_SLUG, build_auth_user_view, load_subject, session_expiry, validate_username,
 };
 use crate::AppState;
 use crate::modules::iam::contracts::{AuthSessionView, SetupReq};
@@ -86,7 +85,7 @@ pub fn setup_admin(
 
     let now = Utc::now().timestamp();
     let raw_token = generate_session_token();
-    let expires_at = now + SESSION_TTL_SECS;
+    let expires_at = session_expiry(state, now)?;
     state.iam.create_session(
         user.id,
         &sha256_hex(&raw_token),

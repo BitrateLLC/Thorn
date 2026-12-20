@@ -2,7 +2,6 @@ use super::common::{ValidatedRelay, get_endpoint_view, validate_endpoint_req, va
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{SubEndpointView, UpsertEndpointReq};
 use crate::modules::subscriptions::forward;
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::AppResult;
 
 pub async fn update_endpoint(
@@ -68,7 +67,7 @@ pub async fn update_endpoint(
                 port,
                 proxy_protocol: *proxy_protocol,
             };
-            ep = forward::apply(state, ep, Some(&before), request).await?;
+            ep = forward::apply(state, ep, request)?;
         }
         (
             Some(ValidatedRelay::External {
@@ -77,12 +76,11 @@ pub async fn update_endpoint(
             }),
             _,
         ) => {
-            ep = forward::apply_external(state, ep, Some(&before), *proxy_protocol, trusted_ips)
-                .await?;
+            ep = forward::apply_external(state, ep, *proxy_protocol, trusted_ips)?;
         }
         _ if before.mode == forward::MODE => {
             // No longer a forward route: its entry listener goes away.
-            forward::remove(state, &before, true).await?;
+            forward::remove(state, &before, true)?;
             ep = state.subscriptions.require_endpoint(id)?;
         }
         _ => {}
@@ -90,6 +88,6 @@ pub async fn update_endpoint(
     if let Some(plan_ids) = &plan_ids {
         state.subscriptions.set_endpoint_plans(id, plan_ids)?;
     }
-    let _ = sync_online_node_users(state, None, "endpoint updated").await;
+    state.sync.changed("endpoint updated");
     get_endpoint_view(state, ep).await
 }

@@ -5,7 +5,7 @@ use crate::modules::subscriptions::contracts::{
 };
 use crate::modules::subscriptions::forward;
 use crate::modules::subscriptions::projection::{
-    endpoint_hop_ids, is_subscription_effectively_active, plan_endpoint_ids, sync_online_node_users,
+    endpoint_hop_ids, is_subscription_effectively_active, plan_endpoint_ids,
 };
 use crate::modules::subscriptions::renderer::{
     ClientTarget, LEGACY_SINGBOX_TEMPLATE, RenderMode, build_userinfo_header, client_limit_notice,
@@ -444,7 +444,7 @@ pub(super) fn to_plan_view(p: SubPlanEntity) -> SubPlanView {
     }
 }
 
-pub(super) async fn activate_plan_for_user(
+pub(super) fn activate_plan_for_user(
     state: &AppState,
     user_id: i64,
     plan: &SubPlanEntity,
@@ -512,7 +512,7 @@ pub(super) async fn activate_plan_for_user(
         should_reset,
     )?;
 
-    let _ = sync_online_node_users(state, None, "subscription activated").await;
+    state.sync.changed("subscription activated");
     Ok(sub)
 }
 

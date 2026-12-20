@@ -1,3 +1,4 @@
+use super::contracts::SiteSettings;
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
 use std::sync::Arc;
@@ -94,6 +95,52 @@ impl SyncLogRepository {
             });
         }
         Ok(out)
+    }
+}
+
+const SITE_KEY: &str = "site";
+
+/// Site settings, kept as one JSON row in `system_settings`.
+#[derive(Clone)]
+pub struct SiteSettingsRepository {
+    conn: Database,
+}
+
+impl SiteSettingsRepository {
+    pub fn new(conn: Database) -> Self {
+        Self { conn }
+    }
+
+    pub fn load(&self) -> AppResult<SiteSettings> {
+        let row = self
+            .conn
+            .query_one(
+                "SELECT value FROM system_settings WHERE key = ?1",
+                &[SqlValue::from(SITE_KEY)],
+            )
+            .map_err(AppError::internal)?;
+        let Some(row) = row else {
+            return Ok(SiteSettings::default());
+        };
+        let raw = row.get_string(0).map_err(AppError::internal)?;
+        serde_json::from_str(&raw)
+            .map_err(|e| AppError::internal(format!("stored site settings are invalid: {e}")))
+    }
+
+    pub fn save(&self, settings: &SiteSettings) -> AppResult<()> {
+        let raw = serde_json::to_string(settings).map_err(|e| AppError::internal(e.to_string()))?;
+        self.conn
+            .execute(
+                "INSERT INTO system_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                &[
+                    SqlValue::from(SITE_KEY),
+                    SqlValue::from(raw),
+                    SqlValue::from(Utc::now().timestamp()),
+                ],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
     }
 }
 

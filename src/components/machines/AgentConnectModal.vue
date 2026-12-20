@@ -18,6 +18,10 @@ const emit = defineEmits<{
 }>()
 
 const copiedKey = ref<string | null>(null)
+
+/** 没有编辑权限时面板不下发 Token，用占位符代替 */
+const tokenHidden = computed(() => !!props.machine && !props.machine.token)
+const token = computed(() => props.machine?.token || '<TOKEN>')
 const customPanelHost = ref('')
 
 const wsUrl = computed(() => {
@@ -41,7 +45,7 @@ const agentJson = computed(() => {
         {
             panel_url: wsUrl.value,
             machine_id: props.machine.machine_id,
-            token: props.machine.token,
+            token: token.value,
             report_interval_secs: 15,
             snapshot_path: './snapshot.json',
             ca_cert_path: null,
@@ -54,7 +58,7 @@ const agentJson = computed(() => {
 
 const cliDirectCommand = computed(() => {
     if (!props.machine) return ''
-    return `rose run -m agent --panel "${wsUrl.value}" --machine-id "${props.machine.machine_id}" --token "${props.machine.token}"`
+    return `rose run -m agent --panel "${wsUrl.value}" --machine-id "${props.machine.machine_id}" --token "${token.value}"`
 })
 
 const installCommand = computed(() => {
@@ -63,7 +67,7 @@ const installCommand = computed(() => {
   --mode agent \\
   --panel-url "${wsUrl.value}" \\
   --machine-id "${props.machine.machine_id}" \\
-  --token "${props.machine.token}"`
+  --token "${token.value}"`
 })
 
 async function copyText(key: string, text: string) {
@@ -96,6 +100,10 @@ async function copyText(key: string, text: string) {
                 {{ machine.online ? '在线' : '等待连接' }}
             </span>
         </template>
+
+        <p v-if="tokenHidden" class="rounded-md bg-warning/10 px-3 py-2 text-[12px] text-warning">
+            你没有编辑这台机器的权限，看不到它的 Token，下面用 &lt;TOKEN&gt; 代替。
+        </p>
 
         <div>
             <label class="field-label" for="panel-host">面板地址（可选覆盖）</label>

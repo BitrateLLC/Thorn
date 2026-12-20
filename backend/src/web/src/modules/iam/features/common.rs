@@ -10,11 +10,11 @@ use thorn_data::entities::{
     GroupPermissionGrantEntity, PermissionEntity, PermissionGroupEntity, UserEntity,
 };
 
-pub(super) const SESSION_TTL_SECS: i64 = 7 * 24 * 3600;
 pub(super) const SYSTEM_ADMIN_GROUP_SLUG: &str = "administrators";
 pub(super) const DEFAULT_MEMBER_GROUP_SLUG: &str = "members";
 
 pub(super) fn enforce_user_privilege_boundary(
+    state: &AppState,
     actor: &AuthPrincipal,
     existing_group: Option<&PermissionGroupEntity>,
     target_group: &PermissionGroupEntity,
@@ -38,8 +38,88 @@ pub(super) fn enforce_user_privilege_boundary(
             "管理管理员组账户或将用户提升为管理员需要 groups:update 权限",
         ));
     }
+    // Otherwise an admin could sign in as someone in a stronger group (new account, moved
+    // account, reset password) and so get past their own permissions.
+    for group in existing_group.into_iter().chain([target_group]) {
+        enforce_group_within_actor(state, actor, group)?;
+    }
 
     Ok(())
+}
+
+/// Refuses to let anyone but a super administrator manage the super administrators group or
+/// an admin group that can do more than they can themselves.
+pub(super) fn enforce_group_within_actor(
+    state: &AppState,
+    actor: &AuthPrincipal,
+    group: &PermissionGroupEntity,
+) -> AppResult<()> {
+    if actor.group.slug == SYSTEM_ADMIN_GROUP_SLUG {
+        return Ok(());
+    }
+    if group.slug == SYSTEM_ADMIN_GROUP_SLUG {
+        return Err(AppError::forbidden("只有超级管理员可以修改超级管理员组"));
+    }
+    let policies: Vec<PolicyStatement> =
+        serde_json::from_str(&group.policies_json).unwrap_or_default();
+    enforce_rules_within_actor(
+        state,
+        actor,
+        &load_group_grants(state, group.id)?,
+        &policies,
+    )
+}
+
+/// Refuses group rules that reach further than the actor's own permissions. Groups that
+/// cannot enter the admin console hold no admin permissions, so any admin may shape them.
+pub(super) fn enforce_rules_within_actor(
+    state: &AppState,
+    actor: &AuthPrincipal,
+    grants: &[PermissionGrant],
+    policies: &[PolicyStatement],
+) -> AppResult<()> {
+    if actor.group.slug == SYSTEM_ADMIN_GROUP_SLUG || !pbac::grants_admin_entry(grants, policies) {
+        return Ok(());
+    }
+    // The actor must hold a permission without conditions to hand it on: whatever region,
+    // resource or address limits theirs would not carry over.
+    let holds = |code: &str, resource: &str| {
+        [actor.client_ip.as_deref(), None].into_iter().all(|ip| {
+            pbac::evaluate(
+                &actor.subject,
+                &EvalContext {
+                    action: code,
+                    resource,
+                    scope: Some("admin"),
+                    client_ip: ip,
+                    ..Default::default()
+                },
+            )
+            .allowed
+        })
+    };
+    let beyond: Vec<String> = state
+        .iam
+        .list_permissions()?
+        .into_iter()
+        .filter(|p| {
+            pbac::may_ever_allow(grants, policies, &p.code, &p.resource)
+                && !holds(&p.code, &p.resource)
+        })
+        .map(|p| p.name)
+        .collect();
+    if beyond.is_empty() {
+        return Ok(());
+    }
+    Err(AppError::forbidden(format!(
+        "不能管理权限比自己大的管理员组，你没有这些权限：{}",
+        beyond.join("、")
+    )))
+}
+
+/// When a login made at `now` expires, by the site's session length.
+pub(super) fn session_expiry(state: &AppState, now: i64) -> AppResult<i64> {
+    Ok(now + i64::from(state.site.load()?.session_days) * 86_400)
 }
 
 pub(super) fn load_group_grants(
@@ -117,6 +197,7 @@ pub(super) fn build_auth_user_view(
         effective_permissions,
         policies: subject.statements.clone(),
         last_login_at: user.last_login_at,
+        sub_base: state.site.load()?.sub_base,
     })
 }
 

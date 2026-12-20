@@ -1,6 +1,6 @@
 use super::common::project_node_view;
 use crate::AppState;
-use crate::modules::machines::features::dispatch_sync_nodes;
+use crate::modules::delivery;
 use crate::modules::nodes::contracts::{NodeMutationResponse, UpdateNodeUsersReq};
 use crate::modules::subscriptions::forward;
 use crate::shared::errors::{AppError, AppResult};
@@ -26,7 +26,7 @@ pub async fn update_node_users(
         state
             .nodes
             .update_users_and_bump_revision(id, &existing.machine_id, &users_json)?;
-    let dispatch = dispatch_sync_nodes(
+    let dispatch = delivery::machine_state_changed(
         state,
         &existing.machine_id,
         &format!("node '{}' users updated ({user_count} user(s))", row.tag),

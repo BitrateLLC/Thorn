@@ -85,12 +85,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         count = expired,
                         "reaped expired subscriptions; syncing online agents"
                     );
-                    let _ = thorn_web::modules::subscriptions::projection::sync_online_node_users(
-                        &reaper_state,
-                        None,
-                        "periodic expiry reaper",
-                    )
-                    .await;
+                    reaper_state.sync.changed("periodic expiry reaper");
                 }
                 Ok(_) => {}
                 Err(err) => {

@@ -1,7 +1,6 @@
 use super::common::to_sub_view;
 use crate::AppState;
 use crate::modules::subscriptions::contracts::UserSubscriptionView;
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::AppResult;
 use chrono::Utc;
 use std::collections::HashMap;
@@ -9,7 +8,7 @@ use thorn_data::entities::SubPlanEntity;
 
 pub async fn list_subscriptions(state: &AppState) -> AppResult<Vec<UserSubscriptionView>> {
     if state.subscriptions.expire_due_subscriptions().unwrap_or(0) > 0 {
-        let _ = sync_online_node_users(state, None, "expired subscription eviction").await;
+        state.sync.changed("expired subscription eviction");
     }
     let subs = state.subscriptions.list_subscriptions()?;
     let users = state.iam.list_users()?;

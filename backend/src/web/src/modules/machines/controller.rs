@@ -1,4 +1,5 @@
 use crate::AppState;
+use crate::modules::delivery;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::modules::machines::contracts::{
     CreateMachineReq, DispatchResult, MachineView, UpdateMachineReq, UpdateRoutingReq,
@@ -40,6 +41,22 @@ fn normalized_opt_region(raw: Option<&str>) -> Option<String> {
         .filter(|r| !r.is_empty())
 }
 
+/// Leaves the token in `view` only for a principal who may edit that machine.
+fn hide_token_unless_editor(principal: &AuthPrincipal, mut view: MachineView) -> MachineView {
+    let may_edit = principal
+        .require_admin_with_ctx(
+            "machines:update",
+            "machines",
+            view.region.as_deref(),
+            Some(&view.machine_id),
+        )
+        .is_ok();
+    if !may_edit {
+        view.token = None;
+    }
+    view
+}
+
 fn existing_machine_region(state: &AppState, machine_id: &str) -> AppResult<Option<String>> {
     Ok(state.machines.get(machine_id)?.and_then(|m| m.region))
 }
@@ -62,6 +79,7 @@ async fn list(
                 )
                 .is_ok()
         })
+        .map(|m| hide_token_unless_editor(&principal, m))
         .collect();
     Ok(Json(filtered))
 }
@@ -78,7 +96,8 @@ async fn get_one(
         region.as_deref(),
         Some(&machine_id),
     )?;
-    Ok(Json(features::get_machine(&state, &machine_id).await?))
+    let view = features::get_machine(&state, &machine_id).await?;
+    Ok(Json(hide_token_unless_editor(&principal, view)))
 }
 
 async fn create(
@@ -188,7 +207,7 @@ async fn sync(
         Some(&machine_id),
     )?;
     Ok(Json(
-        features::dispatch_sync_nodes(&state, &machine_id, "manual sync").await?,
+        delivery::resend(&state, &machine_id, "manual sync").await?,
     ))
 }
 
@@ -223,10 +242,10 @@ async fn desired_state(
         region.as_deref(),
         Some(&machine_id),
     )?;
-    let (revision, routing, nodes) = features::build_desired_state(&state, &machine_id)?;
+    let desired = delivery::build_desired_state(&state, &machine_id)?;
     Ok(Json(PanelMessage::SyncNodes {
-        revision,
-        routing,
-        nodes,
+        revision: desired.revision,
+        routing: Some(desired.routing),
+        nodes: desired.nodes,
     }))
 }

@@ -43,6 +43,14 @@ fn test_pg() -> Option<Database> {
     )
 }
 
+/// The nodes a machine should run, once changed relays have caught up.
+fn desired_nodes(state: &AppState, machine_id: &str) -> Vec<Value> {
+    thorn_web::modules::subscriptions::forward::reconcile(state).unwrap();
+    thorn_web::modules::delivery::build_desired_state(state, machine_id)
+        .unwrap()
+        .nodes
+}
+
 #[test]
 fn migrations_are_idempotent_and_persist_schema() {
     let conn = test_db();
@@ -1239,7 +1247,7 @@ async fn agent_ws_handshake_sync_nodes_and_metrics_ack() {
     let rotated = machine_features::rotate_token(&state, "hk-test-01")
         .await
         .expect("rotate token");
-    assert_ne!(rotated.token, "secret-test-token");
+    assert_ne!(rotated.token.as_deref(), Some("secret-test-token"));
     let mut went_offline = false;
     for _ in 0..40 {
         let m = machine_features::get_machine(&state, "hk-test-01")
@@ -1270,7 +1278,9 @@ async fn agent_ws_handshake_sync_nodes_and_metrics_ack() {
         .insert("X-Rose-Machine-Id", "hk-test-01".parse().unwrap());
     reconn_req.headers_mut().insert(
         "Authorization",
-        format!("Bearer {}", rotated.token).parse().unwrap(),
+        format!("Bearer {}", rotated.token.as_deref().unwrap())
+            .parse()
+            .unwrap(),
     );
     let (mut ws2, _) = tokio_tungstenite::connect_async(reconn_req)
         .await
@@ -1707,7 +1717,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         .expect("buyer subscription activated");
 
     // 4. Verify Mode-A coexistence: BOTH static users and projected `sub:<buyer_id>` exist on BOTH hops
-    let (_, _, hk_specs) = machine_features::build_desired_state(&state, "hk-good").unwrap();
+    let hk_specs = desired_nodes(&state, "hk-good");
     let hk_users = hk_specs[0]["users"].as_array().unwrap();
     assert_eq!(hk_users.len(), 2);
     assert!(hk_users.iter().any(|u| u["name"] == "static-tester"));
@@ -1717,7 +1727,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             .any(|u| u["name"] == format!("sub:{buyer_id}") && u["password"] == sub.ss2022_key_16)
     );
 
-    let (_, _, jp_specs) = machine_features::build_desired_state(&state, "jp-exit").unwrap();
+    let jp_specs = desired_nodes(&state, "jp-exit");
     let jp_trojan_spec = jp_specs.iter().find(|s| s["tag"] == "jp-trojan").unwrap();
     let jp_trojan_users = jp_trojan_spec["users"].as_array().unwrap();
     assert_eq!(jp_trojan_users.len(), 2);
@@ -2030,8 +2040,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             None,
         )
         .unwrap();
-    let (_, _, hk_specs_disabled) =
-        machine_features::build_desired_state(&state, "hk-good").unwrap();
+    let hk_specs_disabled = desired_nodes(&state, "hk-good");
     let hk_users_disabled = hk_specs_disabled[0]["users"].as_array().unwrap();
     assert_eq!(
         hk_users_disabled.len(),
@@ -2346,7 +2355,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         .record_user_usage(&[(buyer_id, 100, 100)])
         .unwrap();
     assert_eq!(self_heal, vec![buyer_id]);
-    let (_, _, hk_specs_after) = machine_features::build_desired_state(&state, "hk-good").unwrap();
+    let hk_specs_after = desired_nodes(&state, "hk-good");
     let hk_ss_spec = hk_specs_after.iter().find(|s| s["tag"] == "hk-ss").unwrap();
     let hk_users_after = hk_ss_spec["users"].as_array().unwrap();
     assert_eq!(hk_users_after.len(), 1);
@@ -2668,6 +2677,7 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
                 0,
                 &SystemStats::default(),
                 &[delta.clone()],
+                &[],
                 "[]",
             )
             .unwrap();
@@ -4247,12 +4257,12 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
     );
     assert!(!relay.udp && relay.proxy_protocol);
     let relay_tag = format!("relay-{}", ep.id);
-    let (_, _, entry_specs) = machine_features::build_desired_state(&state, "cn-entry").unwrap();
+    let entry_specs = desired_nodes(&state, "cn-entry");
     let spec = spec_of(&entry_specs, &relay_tag).unwrap();
     assert_eq!(spec["type"], "dokodemo");
     assert_eq!(spec["port"], 20000);
     assert_eq!(spec["send_proxy_protocol"], true);
-    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    let land_specs = desired_nodes(&state, "us-land");
     assert_eq!(
         spec_of(&land_specs, "us-trojan").unwrap()["transport"],
         json!({ "type": "tcp", "detect_proxy_protocol": true, "trusted_proxies": ["203.0.113.10"] })
@@ -4297,7 +4307,7 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
         .unwrap();
     assert!(!vision_ep.relay.as_ref().unwrap().proxy_protocol);
     assert_eq!(vision_ep.relay.as_ref().unwrap().port, 9443);
-    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    let land_specs = desired_nodes(&state, "us-land");
     assert!(
         spec_of(&land_specs, "us-vision")
             .unwrap()
@@ -4356,7 +4366,7 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
     )
     .await
     .unwrap();
-    let (_, _, entry_specs) = machine_features::build_desired_state(&state, "cn-entry").unwrap();
+    let entry_specs = desired_nodes(&state, "cn-entry");
     assert_eq!(
         spec_of(&entry_specs, &relay_tag).unwrap()["target"],
         "us2.example.com:10443"
@@ -4368,9 +4378,9 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
     sub_features::update_endpoint(&state, ep.id, off)
         .await
         .unwrap();
-    let (_, _, entry_specs) = machine_features::build_desired_state(&state, "cn-entry").unwrap();
+    let entry_specs = desired_nodes(&state, "cn-entry");
     assert!(spec_of(&entry_specs, &relay_tag).is_none());
-    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    let land_specs = desired_nodes(&state, "us-land");
     assert!(
         spec_of(&land_specs, "us-trojan")
             .unwrap()
@@ -4430,7 +4440,7 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
     assert!(ext.relay_external && ext.relay.is_none());
     assert_eq!(ext.relay_trusted_ips, vec!["198.51.100.0/24".to_string()]);
     assert_eq!(state.nodes.list(None).unwrap().len(), nodes_before);
-    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    let land_specs = desired_nodes(&state, "us-land");
     assert_eq!(
         spec_of(&land_specs, "us-trojan").unwrap()["transport"],
         json!({ "type": "tcp", "detect_proxy_protocol": true, "trusted_proxies": ["198.51.100.0/24"] })
@@ -4489,7 +4499,7 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
 
     // 10. Deleting the external route stops the landing from expecting headers.
     sub_features::delete_endpoint(&state, ext.id).await.unwrap();
-    let (_, _, land_specs) = machine_features::build_desired_state(&state, "us-land").unwrap();
+    let land_specs = desired_nodes(&state, "us-land");
     assert!(
         spec_of(&land_specs, "us-trojan")
             .unwrap()
@@ -4763,4 +4773,728 @@ async fn a_sqlite_panel_copies_into_postgres() {
     assert!(err.contains("no tables found"), "{err}");
     // Target was not truncated by the rejected copy.
     assert_eq!(pg_state.subscriptions.list_plans(false).unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn site_settings_are_enforced_by_the_server() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let token = setup_first_admin(&app, "first-admin-pw").await;
+    let uri = "/api/v1/system/site";
+
+    // Until saved, the environment decides about registration.
+    let (status, site) = authed_call(&app, "GET", uri, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{site}");
+    assert_eq!(
+        site,
+        json!({ "site_name": "Thorn", "sub_base": "", "session_days": 7, "login_lock": true, "register_open": true })
+    );
+    let (_, member) = register_user(&app, "early-bird").await;
+    let (status, _) = authed_call(&app, "PUT", uri, &member, site.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(json_call(&app, "GET", uri, Value::Null).await.0 == StatusCode::UNAUTHORIZED);
+
+    let mut bad = site.clone();
+    bad["sub_base"] = json!("javascript:alert(1)");
+    let (status, _) = authed_call(&app, "PUT", uri, &token, bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let mut bad = site.clone();
+    bad["session_days"] = json!(0);
+    let (status, _) = authed_call(&app, "PUT", uri, &token, bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, site) = authed_call(
+        &app,
+        "PUT",
+        uri,
+        &token,
+        json!({ "site_name": " My Net ", "sub_base": "https://sub.example.com/", "session_days": 1, "login_lock": true, "register_open": false }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{site}");
+    assert_eq!(site["sub_base"], "https://sub.example.com");
+
+    // The switch now wins over THORN_ALLOW_REGISTER.
+    let (_, cfg) = json_call(&app, "GET", "/api/v1/auth/config", Value::Null).await;
+    assert_eq!(cfg["allow_register"], false);
+    assert_eq!(cfg["site_name"], "My Net");
+    let (status, _) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        json!({ "username": "too-late", "password": "password123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // New logins get the new length, and links the new address.
+    let login = |password: &'static str| {
+        json_call(
+            &app,
+            "POST",
+            "/api/v1/auth/login",
+            json!({ "username": "admin", "password": password, "target": "admin" }),
+        )
+    };
+    let (status, session) = login("first-admin-pw").await;
+    assert_eq!(status, StatusCode::OK, "{session}");
+    let left = session["expires_at"].as_i64().unwrap() - chrono::Utc::now().timestamp();
+    assert!((86_300..=86_400).contains(&left), "{left}");
+    assert_eq!(session["user"]["sub_base"], "https://sub.example.com");
+
+    // Failed logins lock only while the switch is on.
+    for _ in 0..10 {
+        assert_eq!(login("wrong").await.0, StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(
+        login("first-admin-pw").await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let mut open = site.clone();
+    open["login_lock"] = json!(false);
+    let (status, _) = authed_call(&app, "PUT", uri, &token, open).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(login("first-admin-pw").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admins_cannot_hand_out_more_than_they_have() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+
+    let allow = |codes: &[&str]| -> Value {
+        codes
+            .iter()
+            .map(|c| json!({ "code": c, "effect": "allow" }))
+            .collect()
+    };
+    let own = [
+        "admin:read",
+        "groups:read",
+        "groups:create",
+        "groups:update",
+        "groups:delete",
+        "users:create",
+        "users:update",
+        "users:delete",
+        "machines:read",
+    ];
+    let new_group = |token: String, slug: &'static str, grants: Value, policies: Value| {
+        let app = app.clone();
+        async move {
+            authed_call(
+                &app,
+                "POST",
+                "/api/v1/groups",
+                &token,
+                json!({ "slug": slug, "name": slug, "grants": grants, "policies": policies }),
+            )
+            .await
+        }
+    };
+    // The helper may do a lot, but `orders:read` is denied to it.
+    let mut grants = allow(&own);
+    grants
+        .as_array_mut()
+        .unwrap()
+        .push(json!({ "code": "orders:read", "effect": "deny" }));
+    let (status, helpers) = new_group(root.clone(), "helpers", grants, json!([])).await;
+    assert_eq!(status, StatusCode::CREATED, "{helpers}");
+    let (status, strong) = new_group(
+        root.clone(),
+        "strong",
+        allow(&["admin:read", "system:update"]),
+        json!([]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{strong}");
+    let (helpers, strong) = (helpers["id"].clone(), strong["id"].clone());
+
+    let user = |name: &str, group: &Value| json!({ "username": name, "display_name": name, "password": "password123", "group_id": group });
+    for (name, group) in [("helper", &helpers), ("strongman", &strong)] {
+        let (status, body) =
+            authed_call(&app, "POST", "/api/v1/users", &root, user(name, group)).await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let (_, session) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "helper", "password": "password123", "target": "admin" }),
+    )
+    .await;
+    let helper = session["token"].as_str().unwrap().to_string();
+
+    let save = |id: &Value, grants: Value, policies: Value| {
+        let (app, helper, uri) = (app.clone(), helper.clone(), format!("/api/v1/groups/{id}"));
+        async move {
+            authed_call(
+                &app,
+                "PUT",
+                &uri,
+                &helper,
+                json!({ "name": "renamed", "enabled": true, "grants": grants, "policies": policies }),
+            )
+            .await
+            .0
+        }
+    };
+    let mut more = own.to_vec();
+    more.push("system:update");
+    let mut undenied = own.to_vec();
+    undenied.push("orders:read");
+    let everything = json!([{ "effect": "allow", "actions": ["*"], "resources": ["*"] }]);
+    let from_one_ip = json!([{ "effect": "allow", "actions": ["system:*"], "resources": ["*"],
+        "conditions": { "ip_prefixes": ["198.51.100.7"] } }]);
+    let in_one_region = json!([{ "effect": "allow", "actions": ["nodes:update"], "resources": ["*"],
+        "conditions": { "regions": ["HK"] } }]);
+
+    // Its own group: no new permission, no lifted deny, no policy that reaches further.
+    for (grants, policies) in [
+        (allow(&more), json!([])),
+        (allow(&undenied), json!([])),
+        (allow(&own), everything.clone()),
+        (allow(&own), from_one_ip),
+        (allow(&own), in_one_region),
+    ] {
+        assert_eq!(
+            save(&helpers, grants.clone(), policies.clone()).await,
+            StatusCode::FORBIDDEN,
+            "{grants} {policies}"
+        );
+    }
+    // Nor the super administrators, a stronger group, or a new strong group.
+    assert_eq!(
+        save(&json!(1), allow(&own), everything).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        save(&strong, allow(&["admin:read"]), json!([])).await,
+        StatusCode::FORBIDDEN
+    );
+    let (status, _) = new_group(helper.clone(), "mine", allow(&more), json!([])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Nor an account in a stronger group: creating one, or taking one over.
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        &helper,
+        user("puppet", &strong),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (_, users) = authed_call(&app, "GET", "/api/v1/users", &root, Value::Null).await;
+    let strongman = users
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "strongman")
+        .unwrap()["id"]
+        .clone();
+    let (status, _) = authed_call(
+        &app,
+        "PUT",
+        &format!("/api/v1/users/{strongman}"),
+        &helper,
+        json!({ "display_name": "x", "group_id": helpers, "enabled": true, "password": "stolen-pass" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Within its own permissions everything still works.
+    assert_eq!(save(&helpers, allow(&own), json!([])).await, StatusCode::OK);
+    let (status, desk) = new_group(
+        helper.clone(),
+        "desk",
+        allow(&["admin:read", "machines:read"]),
+        json!([]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{desk}");
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        &helper,
+        user("clerk", &desk["id"]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) = new_group(
+        helper.clone(),
+        "customers",
+        allow(&["portal:read", "profile:update"]),
+        json!([]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+type AgentWs =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn serve(state: &AppState) -> SocketAddr {
+    let app = build_router(state.clone(), None);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+    addr
+}
+
+/// Connects as `machine_id` (token = its id) and says hello from `ipv4`.
+async fn agent_hello(addr: SocketAddr, machine_id: &str, ipv4: &str) -> AgentWs {
+    let mut req = format!("ws://{addr}/api/v1/agent/ws")
+        .into_client_request()
+        .unwrap();
+    let headers = req.headers_mut();
+    headers.insert(
+        "Authorization",
+        format!("Bearer {machine_id}").parse().unwrap(),
+    );
+    headers.insert("X-Rose-Machine-Id", machine_id.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let hello = json!({ "type": "hello", "machine_id": machine_id, "version": "1",
+        "host_info": { "os": "linux", "arch": "x86_64", "ipv4": ipv4 } });
+    ws.send(WsMsg::Text(hello.to_string().into()))
+        .await
+        .unwrap();
+    ws
+}
+
+/// The next `sync_nodes` that satisfies `wanted`.
+async fn sync_where(ws: &mut AgentWs, wanted: impl Fn(&Value) -> bool) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let msg = ws.next().await.expect("open").expect("frame");
+            let Ok(text) = msg.into_text() else { continue };
+            let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if v["type"] == "sync_nodes" && wanted(&v) {
+                return v;
+            }
+        }
+    })
+    .await
+    .expect("expected sync_nodes never came")
+}
+
+async fn add_machine(state: &AppState, id: &str) {
+    machine_features::create_machine(
+        state,
+        CreateMachineReq {
+            machine_id: id.into(),
+            name: id.into(),
+            token: Some(id.into()),
+            remark: String::new(),
+            region: None,
+            public_host: None,
+            traffic_limit_bytes: None,
+            expires_at: None,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_silent_agent_is_taken_offline() {
+    use std::time::Duration;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let mut state = AppState::with_options(conn, false, true);
+    state.agent_idle_timeout = Duration::from_millis(1500);
+    add_machine(&state, "quiet").await;
+    add_machine(&state, "lively").await;
+    let addr = serve(&state).await;
+
+    // Neither socket is ever closed by the agent side; only one keeps pinging.
+    let _quiet = agent_hello(addr, "quiet", "203.0.113.1").await;
+    let mut lively = agent_hello(addr, "lively", "203.0.113.2").await;
+    for _ in 0..8 {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        lively
+            .send(WsMsg::Ping(Vec::new().into()))
+            .await
+            .expect("still connected");
+    }
+    assert!(!state.hub.is_online("quiet").await);
+    assert!(state.hub.is_online("lively").await);
+    let logs = state.logs.list(Some("quiet"), 10).unwrap();
+    assert!(
+        logs.iter()
+            .any(|l| l.event_type == "disconnected" && l.detail.contains("silent")),
+        "{logs:?}"
+    );
+}
+
+#[tokio::test]
+async fn forward_routes_follow_machines_to_new_addresses() {
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn.clone(), false, true);
+    add_machine(&state, "entry").await;
+    add_machine(&state, "land").await;
+    let addr = serve(&state).await;
+
+    let mut entry = agent_hello(addr, "entry", "203.0.113.10").await;
+    let land = agent_hello(addr, "land", "203.0.113.1").await;
+    sync_where(&mut entry, |_| true).await;
+    while state.machines.require("land").unwrap().ipv4.is_none() {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let node = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "land".into(),
+            name: "exit".into(),
+            tag: Some("exit".into()),
+            protocol: "trojan".into(),
+            listen: "0.0.0.0".into(),
+            port: 443,
+            enabled: true,
+            config: json!({ "tls": { "cert_path": "/c.pem", "key_path": "/k.pem" } }),
+            users: vec![],
+        },
+    )
+    .await
+    .unwrap()
+    .node;
+    let req = serde_json::from_value(json!({
+        "name": "route", "mode": "forward", "node_id": node.id, "relay_machine_id": "entry"
+    }))
+    .unwrap();
+    thorn_web::modules::subscriptions::features::create_endpoint(&state, req)
+        .await
+        .unwrap();
+    sync_where(&mut entry, |v| v["nodes"][0]["target"] == "203.0.113.1:443").await;
+
+    // The landing comes back from another address: its relay is pointed there at once.
+    drop(land);
+    let mut land = agent_hello(addr, "land", "203.0.113.2").await;
+    sync_where(&mut entry, |v| v["nodes"][0]["target"] == "203.0.113.2:443").await;
+
+    // The entry moves: the landing must trust client addresses announced from there.
+    let trusts = |v: &Value, ip: &str| {
+        v["nodes"][0]["transport"]["trusted_proxies"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|x| x == ip))
+    };
+    sync_where(&mut land, |v| trusts(v, "203.0.113.10")).await;
+    drop(entry);
+    let _entry = agent_hello(addr, "entry", "203.0.113.20").await;
+    sync_where(&mut land, |v| trusts(v, "203.0.113.20")).await;
+
+    // A relay left behind by an older panel catches up when the landing next connects.
+    conn.execute(
+        "UPDATE nodes SET config_json = REPLACE(config_json, '203.0.113.2:', '203.0.113.99:') WHERE machine_id = 'entry'",
+        &[],
+    )
+    .unwrap();
+    assert!(
+        state.nodes.list(Some("entry")).unwrap()[0]
+            .config_json
+            .contains(".99:443")
+    );
+    drop(land);
+    let _land = agent_hello(addr, "land", "203.0.113.2").await;
+    let target = || {
+        state
+            .nodes
+            .list(Some("entry"))
+            .unwrap()
+            .remove(0)
+            .config_json
+    };
+    for _ in 0..250 {
+        if target().contains("203.0.113.2:443") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(target().contains("203.0.113.2:443"), "{}", target());
+}
+
+#[tokio::test]
+async fn a_metrics_batch_counts_traffic_and_usage_together_or_not_at_all() {
+    use thorn_web::shared::rose_protocol::{NodeMetricsDelta, SystemStats};
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn.clone(), false, true);
+    let app = build_router(state.clone(), None);
+    let token = setup_first_admin(&app, "first-admin-pw").await;
+    let (uid, _) = register_user(&app, "payer").await;
+    add_machine(&state, "m").await;
+    let (status, plan) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/plans",
+        &token,
+        json!({ "slug": "p", "name": "P", "traffic_limit_bytes": 1000 }),
+    )
+    .await;
+    assert!(status.is_success(), "{plan}");
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/users/grant",
+        &token,
+        json!({ "user_id": uid, "plan_id": plan["id"] }),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+
+    let report = |batch: u64| {
+        let node = NodeMetricsDelta {
+            node_id: 4242,
+            total_up: 300,
+            total_down: 300,
+            ..Default::default()
+        };
+        state.machines.record_metrics_batch(
+            "m",
+            "boot",
+            batch,
+            0,
+            &SystemStats::default(),
+            &[node],
+            &[(uid, 300, 300)],
+            "[]",
+        )
+    };
+    let counted = || {
+        let m = state.machines.require("m").unwrap();
+        let s = state.subscriptions.list_subscriptions().unwrap().remove(0);
+        (m.archived_up, s.used_up, s.status)
+    };
+
+    // Usage cannot be stored: nothing of the batch may stick, or the resend is dropped.
+    conn.exec_batch("ALTER TABLE user_subscriptions RENAME TO away")
+        .unwrap();
+    assert!(report(1).is_err());
+    conn.exec_batch("ALTER TABLE away RENAME TO user_subscriptions")
+        .unwrap();
+    assert_eq!(counted(), (0, 0, "active".to_string()));
+
+    let outcome = report(1).unwrap();
+    assert!(outcome.applied && outcome.evict.is_empty());
+    assert_eq!(counted(), (300, 300, "active".to_string()));
+    let replay = report(1).unwrap();
+    assert!(!replay.applied && replay.evict.is_empty());
+    assert_eq!(counted(), (300, 300, "active".to_string()));
+    assert_eq!(report(2).unwrap().evict, [uid]);
+    assert_eq!(counted(), (600, 600, "quota_exceeded".to_string()));
+}
+
+/// Every message until the panel has been quiet for a moment.
+async fn drain(ws: &mut AgentWs) -> Vec<Value> {
+    let mut out = vec![];
+    while let Ok(Some(Ok(msg))) =
+        tokio::time::timeout(std::time::Duration::from_millis(1500), ws.next()).await
+    {
+        if let WsMsg::Text(text) = msg {
+            out.push(serde_json::from_str(&text).unwrap());
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn changes_reach_agents_together_and_only_where_something_changed() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+    let (uid, member) = register_user(&app, "member").await;
+    add_machine(&state, "big").await;
+    add_machine(&state, "other").await;
+
+    // More nodes than the 64 messages that used to fit into an agent's queue.
+    let mut nodes = vec![];
+    for i in 0..71 {
+        let machine_id = if i == 70 { "other" } else { "big" };
+        let req = CreateNodeReq {
+            machine_id: machine_id.into(),
+            name: format!("n{i}"),
+            tag: Some(format!("n{i}")),
+            protocol: "trojan".into(),
+            listen: "0.0.0.0".into(),
+            port: 10_000 + i,
+            enabled: true,
+            config: json!({ "tls": { "cert_path": "/c.pem", "key_path": "/k.pem" } }),
+            users: vec![],
+        };
+        nodes.push(node_features::create_node(&state, req).await.unwrap().node);
+    }
+    let mut routes = vec![];
+    for node in &nodes[..70] {
+        let req = serde_json::from_value(
+            json!({ "name": node.name, "mode": "direct", "node_id": node.id }),
+        )
+        .unwrap();
+        let route = thorn_web::modules::subscriptions::features::create_endpoint(&state, req);
+        routes.push(route.await.unwrap().id);
+    }
+    let (status, plan) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/plans",
+        &root,
+        json!({ "slug": "p", "name": "P", "endpoint_ids": routes }),
+    )
+    .await;
+    assert!(status.is_success(), "{plan}");
+
+    let addr = serve(&state).await;
+    let mut big = agent_hello(addr, "big", "203.0.113.1").await;
+    let mut other = agent_hello(addr, "other", "203.0.113.2").await;
+    for ws in [&mut big, &mut other] {
+        let first = drain(ws).await;
+        assert_eq!(first.len(), 1, "one full state on connect: {first:?}");
+        assert_eq!(first[0]["type"], "sync_nodes");
+    }
+
+    // A new subscriber: one user list per node of the plan, nothing for the other machine.
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/users/grant",
+        &root,
+        json!({ "user_id": uid, "plan_id": plan["id"] }),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let lists = drain(&mut big).await;
+    assert_eq!(lists.len(), 70);
+    assert!(
+        lists
+            .iter()
+            .all(|m| m["type"] == "update_users" && m["users"].as_array().unwrap().len() == 1)
+    );
+    assert!(drain(&mut other).await.is_empty());
+
+    // That user rotating credentials as fast as they can costs no machine its connection.
+    let uri = "/api/v1/portal/subscription/reset-token?rotate_credentials=true";
+    let mut refused = 0;
+    for _ in 0..40 {
+        let (status, _) = authed_call(&app, "POST", uri, &member, Value::Null).await;
+        refused += usize::from(status == StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(refused, 30);
+    let lists = drain(&mut big).await;
+    assert!((70..=3 * 70).contains(&lists.len()), "{}", lists.len());
+    let password = state
+        .subscriptions
+        .get_subscription_by_user(uid)
+        .unwrap()
+        .unwrap()
+        .proxy_password;
+    assert_eq!(lists.last().unwrap()["users"][0]["password"], *password);
+    assert!(state.hub.is_online("big").await);
+
+    // Saving without a change sends nothing; asking for a sync always does.
+    state.sync.changed("nothing really");
+    assert!(drain(&mut big).await.is_empty());
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/machines/big/sync",
+        &root,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["pushed"], true);
+    let full = drain(&mut big).await;
+    assert_eq!(full.len(), 1);
+    assert_eq!(full[0]["nodes"].as_array().unwrap().len(), 70);
+
+    // Edits in quick succession arrive as one state, with the newest revision.
+    for node in &nodes[..5] {
+        node_features::toggle_node(&state, node.id, Some(false))
+            .await
+            .unwrap();
+    }
+    let full = drain(&mut big).await;
+    assert_eq!(full.len(), 1, "{full:?}");
+    assert_eq!(full[0]["nodes"].as_array().unwrap().len(), 65);
+    let machine = state.machines.require("big").unwrap();
+    assert_eq!(full[0]["revision"], machine.desired_revision);
+    assert!(drain(&mut other).await.is_empty());
+}
+
+#[tokio::test]
+async fn only_admins_who_may_edit_a_machine_see_its_token() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    add_machine(&state, "hk-1").await;
+    let app = build_router(state.clone(), None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+
+    let (status, group) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/groups",
+        &root,
+        json!({ "slug": "viewers", "name": "viewers", "grants": [
+            { "code": "admin:read", "effect": "allow" },
+            { "code": "machines:read", "effect": "allow" }
+        ], "policies": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        &root,
+        json!({ "username": "viewer", "display_name": "viewer", "password": "password123",
+                "group_id": group["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (_, session) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "viewer", "password": "password123", "target": "admin" }),
+    )
+    .await;
+    let viewer = session["token"].as_str().unwrap().to_string();
+
+    // Whoever has the token can connect as the machine: a reader does not get it.
+    for (token, expected) in [(&viewer, Value::Null), (&root, json!("hk-1"))] {
+        let (status, list) = authed_call(&app, "GET", "/api/v1/machines", token, json!(null)).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list[0]["machine_id"], "hk-1");
+        assert_eq!(list[0]["token"], expected);
+        let (status, one) =
+            authed_call(&app, "GET", "/api/v1/machines/hk-1", token, json!(null)).await;
+        assert_eq!(status, StatusCode::OK, "{one}");
+        assert_eq!(one["token"], expected);
+    }
 }

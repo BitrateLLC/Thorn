@@ -1,3 +1,4 @@
+use crate::modules::subscriptions::repositories::credit_usage;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::rose_protocol::{HostInfo, NodeMetricsDelta, SystemStats};
 use chrono::{Local, Utc};
@@ -5,6 +6,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use thorn_data::entities::MachineEntity;
 use thorn_data::{Database, SqlRow, SqlValue};
+
+/// What [`MachineRepository::record_metrics_batch`] did with a batch.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct MetricsOutcome {
+    /// False when the batch was already committed earlier (replayed after a lost ACK).
+    pub applied: bool,
+    /// Users who may no longer use their subscription and must be removed from the nodes.
+    pub evict: Vec<i64>,
+}
 
 const MACHINE_SELECT_COLUMNS: &str = "id, machine_id, name, token, remark,
     region, public_host, traffic_limit_bytes, expires_at,
@@ -304,10 +314,9 @@ impl MachineRepository {
         Ok(())
     }
 
-    /// Persists host telemetry and atomically deduplicates + applies node traffic deltas.
-    ///
-    /// Returns `Ok(true)` if the batch was newly applied, or `Ok(false)` if `(machine_id, boot_id, batch_id)`
-    /// was already committed earlier (duplicate replay after lost ACK).
+    /// Persists host telemetry and atomically deduplicates + applies node traffic deltas and
+    /// the subscription usage (`(user_id, up, down)`) that comes with them, so a batch is
+    /// either counted everywhere or not at all and then sent again.
     #[allow(clippy::too_many_arguments)]
     pub fn record_metrics_batch(
         &self,
@@ -317,8 +326,9 @@ impl MachineRepository {
         current_revision: u64,
         system: &SystemStats,
         nodes: &[NodeMetricsDelta],
+        usage: &[(i64, u64, u64)],
         sync_errors_json: &str,
-    ) -> AppResult<bool> {
+    ) -> AppResult<MetricsOutcome> {
         let now = Utc::now().timestamp();
         self.conn
             .transaction(|tx| {
@@ -398,7 +408,10 @@ impl MachineRepository {
                 }
 
                 if nodes.is_empty() {
-                    return Ok(true);
+                    return Ok(MetricsOutcome {
+                        applied: true,
+                        ..Default::default()
+                    });
                 }
 
                 // Atomic deduplication check inside the same transaction as byte accounting.
@@ -414,7 +427,7 @@ impl MachineRepository {
                     ],
                 )?;
                 if inserted == 0 {
-                    return Ok(false);
+                    return Ok(MetricsOutcome::default());
                 }
 
                 let (mut day_up, mut day_down) = (0u64, 0u64);
@@ -477,7 +490,10 @@ impl MachineRepository {
                         ],
                     )?;
                 }
-                Ok(true)
+                Ok(MetricsOutcome {
+                    applied: true,
+                    evict: credit_usage(tx, usage, now)?,
+                })
             })
             .map_err(AppError::internal)
     }

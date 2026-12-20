@@ -5,7 +5,7 @@ use crate::modules::subscriptions::contracts::{
     UpdateSubscriptionReq, UpdateTemplateReq, UpsertEndpointReq, UpsertPlanReq,
 };
 use crate::modules::subscriptions::features;
-use crate::shared::errors::AppResult;
+use crate::shared::errors::{AppError, AppResult};
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -213,6 +213,14 @@ async fn portal_reset_token(
     Query(q): Query<ResetTokenQuery>,
 ) -> AppResult<impl IntoResponse> {
     principal.require_portal("portal:read", "portal")?;
+    if q.rotate_credentials {
+        // New credentials go out to every node of the plan.
+        let key = format!("rotate-credentials:{}", principal.user.id);
+        if !state.login_limiter.check_allowed(&key) {
+            return Err(AppError::too_many_requests("重置过于频繁，请稍后再试"));
+        }
+        state.login_limiter.record_failure(&key);
+    }
     let view =
         features::reset_subscription_token(&state, principal.user.id, q.rotate_credentials).await?;
     Ok(Json(view))

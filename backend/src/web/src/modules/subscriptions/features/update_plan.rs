@@ -1,7 +1,6 @@
 use super::common::{to_plan_view, validate_plan_req};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{SubPlanView, UpsertPlanReq};
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::AppResult;
 
 pub async fn update_plan(state: &AppState, id: i64, req: UpsertPlanReq) -> AppResult<SubPlanView> {
@@ -23,6 +22,6 @@ pub async fn update_plan(state: &AppState, id: i64, req: UpsertPlanReq) -> AppRe
         v.enabled,
         v.sort_order,
     )?;
-    let _ = sync_online_node_users(state, None, "plan updated").await;
+    state.sync.changed("plan updated");
     Ok(to_plan_view(plan))
 }

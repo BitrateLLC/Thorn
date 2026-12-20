@@ -3,7 +3,6 @@
 
 use crate::AppState;
 use crate::shared::errors::AppResult;
-use crate::shared::rose_protocol::PanelMessage;
 use chrono::Utc;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -251,61 +250,6 @@ impl SubscriptionProjection {
         }
         merged
     }
-}
-
-/// Pushes zero-downtime `update_users` frames to all online Rose Agents (or a filtered set of machines).
-pub async fn sync_online_node_users(
-    state: &AppState,
-    machine_filter: Option<&HashSet<String>>,
-    reason: &str,
-) -> AppResult<usize> {
-    let projection = SubscriptionProjection::build(state)?;
-    let online = state.hub.online_machines().await;
-    if online.is_empty() {
-        return Ok(0);
-    }
-
-    let nodes = state.nodes.list(None)?;
-    let mut pushed_nodes = 0usize;
-    let mut touched_machines: HashSet<String> = HashSet::new();
-
-    for node in &nodes {
-        if !node.enabled || !online.contains(&node.machine_id) {
-            continue;
-        }
-        if let Some(filter) = machine_filter {
-            if !filter.contains(&node.machine_id) {
-                continue;
-            }
-        }
-        let config: Value = serde_json::from_str(&node.config_json)
-            .unwrap_or_else(|_| Value::Object(Default::default()));
-        let users = projection.merged_users_for_node(node, &config);
-        let ok = state
-            .hub
-            .send(
-                &node.machine_id,
-                PanelMessage::UpdateUsers {
-                    node_id: node.id as u64,
-                    users,
-                },
-            )
-            .await;
-        if ok {
-            pushed_nodes += 1;
-            touched_machines.insert(node.machine_id.clone());
-        }
-    }
-
-    for mid in touched_machines {
-        state.logs.append(
-            &mid,
-            "update_users",
-            None,
-            format!("subscription user projection synced ({reason})"),
-        );
-    }
-    Ok(pushed_nodes)
 }
 
 /// Computes the effective billing multiplier for `(user_id, node_id)`:

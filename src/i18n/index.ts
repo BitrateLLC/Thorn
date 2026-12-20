@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { siteName } from '../composables/useSite'
 import { authEn, authZh } from './auth'
 import { homeEn, homeZh } from './home'
 import { portalEn, portalZh } from './portal'
@@ -29,7 +30,7 @@ export function setLocale(next: Locale) {
 }
 
 /**
- * 文案词典。key 统一 `区域.名称` 的扁平命名，{name} 是占位符。
+ * 文案词典。key 统一 `区域.名称` 的扁平命名，{name} 是占位符，{site} 固定为站点名称。
  * 新增界面时两种语言都要补，缺失时回退中文，再缺失回退 key 本身。
  */
 type Dict = Record<string, string>
@@ -244,7 +245,7 @@ export function t(key: string, params?: Record<string, string | number>): string
             text = text.split(`{${k}}`).join(String(v))
         }
     }
-    return text
+    return text.split('{site}').join(siteName.value)
 }
 
 /** 带数量的翻译：n 为 1 且有 `key.one` 时用单数写法，数量填入 {n} */

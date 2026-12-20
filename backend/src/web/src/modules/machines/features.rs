@@ -1,7 +1,6 @@
 mod common;
 mod create_machine;
 mod delete_machine;
-mod dispatch_sync_nodes;
 mod force_report;
 mod get_machine;
 mod list_machines;
@@ -11,7 +10,6 @@ mod update_routing;
 
 pub use create_machine::create_machine;
 pub use delete_machine::delete_machine;
-pub use dispatch_sync_nodes::{build_desired_state, dispatch_sync_nodes};
 pub use force_report::force_report;
 pub use get_machine::get_machine;
 pub use list_machines::list_machines;

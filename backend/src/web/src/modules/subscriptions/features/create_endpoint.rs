@@ -2,7 +2,6 @@ use super::common::{ValidatedRelay, get_endpoint_view, validate_endpoint_req, va
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{SubEndpointView, UpsertEndpointReq};
 use crate::modules::subscriptions::forward;
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::AppResult;
 
 pub async fn create_endpoint(
@@ -61,7 +60,7 @@ pub async fn create_endpoint(
                 port,
                 proxy_protocol: *proxy_protocol,
             };
-            Some(forward::apply(state, ep.clone(), None, request).await)
+            Some(forward::apply(state, ep.clone(), request))
         }
         (
             Some(ValidatedRelay::External {
@@ -69,9 +68,12 @@ pub async fn create_endpoint(
                 trusted_ips,
             }),
             _,
-        ) => Some(
-            forward::apply_external(state, ep.clone(), None, *proxy_protocol, trusted_ips).await,
-        ),
+        ) => Some(forward::apply_external(
+            state,
+            ep.clone(),
+            *proxy_protocol,
+            trusted_ips,
+        )),
         _ => None,
     };
     match applied {
@@ -85,6 +87,6 @@ pub async fn create_endpoint(
     if let Some(plan_ids) = &plan_ids {
         state.subscriptions.set_endpoint_plans(ep.id, plan_ids)?;
     }
-    let _ = sync_online_node_users(state, None, "endpoint created").await;
+    state.sync.changed("endpoint created");
     get_endpoint_view(state, ep).await
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { siteName } from '../../composables/useSite'
 import type { ModuleMeta } from '../../shared/constants/modules'
 import { useI18n } from '../../i18n'
 
@@ -91,7 +92,7 @@ function activate(m: ModuleMeta) {
             <span
                 class="text-[21px] leading-none font-bold tracking-tight whitespace-nowrap"
                 :class="expanded ? '' : 'mt-1 text-[12px]'">
-                Thorn
+                {{ siteName }}
             </span>
         </a>
         <div class="mx-1.5 mb-1 hidden h-px shrink-0 bg-base-300/60 md:block" />

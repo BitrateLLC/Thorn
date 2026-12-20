@@ -4,7 +4,6 @@ use crate::AppState;
 use crate::modules::payments::features::{FREE_CHANNEL, resolve_channel, start_checkout};
 use crate::modules::payments::gateway::CheckoutResult;
 use crate::modules::subscriptions::contracts::{CreateOrderReq, SubOrderView};
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::modules::subscriptions::repositories::{NewOrder, OrderCoupon};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{
@@ -105,7 +104,7 @@ pub async fn create_order(
             true,
         )?;
         order = settled_order;
-        let _ = sync_online_node_users(state, None, "free order auto-activated").await;
+        state.sync.changed("free order auto-activated");
     }
 
     let users_by_id = HashMap::from([(user.id, user.username)]);

@@ -8,7 +8,7 @@ import Switch from '../../components/ui/Switch.vue'
 import RowActions from '../../components/ui/RowActions.vue'
 import FormField from '../../components/ui/FormField.vue'
 import EditorSection from '../../components/nodes/EditorSection.vue'
-import { useAuth } from '../../composables/useAuth'
+import { subscriptionUrl, useAuth } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import { findModule } from '../../shared/constants/modules'
 import { useI18n } from '../../i18n'
@@ -659,7 +659,7 @@ async function copyText(text: string, label: string) {
 }
 
 function buildSubUrl(token: string, target?: string, mode: 'full' | 'provider' = 'full'): string {
-    const base = `${window.location.origin}/sub/${token}`
+    const base = subscriptionUrl(`/sub/${token}`)
     const params = new URLSearchParams()
     if (target) params.set('target', target)
     if (mode === 'provider') params.set('mode', 'provider')

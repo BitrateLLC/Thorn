@@ -1,7 +1,7 @@
 use super::common::{check_listen_conflict, project_node_view};
 use crate::AppState;
+use crate::modules::delivery;
 use crate::modules::machines::contracts::DispatchResult;
-use crate::modules::machines::features::dispatch_sync_nodes;
 use crate::modules::nodes::contracts::NodeMutationResponse;
 use crate::modules::subscriptions::forward;
 use crate::shared::errors::AppResult;
@@ -56,13 +56,12 @@ pub async fn toggle_node(
             .nodes
             .toggle_and_bump_revision(id, &existing.machine_id, next_enabled)?;
     let label = if row.enabled { "enabled" } else { "disabled" };
-    let dispatch = dispatch_sync_nodes(
+    let dispatch = delivery::machine_state_changed(
         state,
         &existing.machine_id,
         &format!("node '{}' {label}", row.tag),
     )
     .await?;
-    let _ = forward::reconcile(state, "landing node toggled").await;
     let is_online = state.hub.is_online(&existing.machine_id).await;
     Ok(NodeMutationResponse {
         node: project_node_view(row, is_online),

@@ -20,7 +20,7 @@ pub fn create_user(
         req.display_name.trim().to_string()
     };
     let group = state.iam.require_group(req.group_id)?;
-    enforce_user_privilege_boundary(actor, None, &group)?;
+    enforce_user_privilege_boundary(state, actor, None, &group)?;
 
     if state.iam.get_user_by_username(&username)?.is_some() {
         return Err(AppError::conflict(format!(

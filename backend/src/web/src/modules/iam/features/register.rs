@@ -1,5 +1,5 @@
 use super::common::{
-    DEFAULT_MEMBER_GROUP_SLUG, SESSION_TTL_SECS, build_auth_user_view, load_subject,
+    DEFAULT_MEMBER_GROUP_SLUG, build_auth_user_view, load_subject, session_expiry,
     validate_password, validate_username,
 };
 use super::email_code::{
@@ -17,7 +17,7 @@ pub fn register(
     client_ip: Option<&str>,
     user_agent: Option<&str>,
 ) -> AppResult<AuthSessionView> {
-    if !state.allow_register {
+    if !state.registration_open()? {
         return Err(AppError::forbidden(
             "当前已关闭公开注册，请联系管理员创建账户",
         ));
@@ -81,7 +81,7 @@ pub fn register(
     let now = Utc::now().timestamp();
     let raw_token = generate_session_token();
     let token_hash = sha256_hex(&raw_token);
-    let expires_at = now + SESSION_TTL_SECS;
+    let expires_at = session_expiry(state, now)?;
 
     state.iam.create_session(
         user.id,

@@ -10,3 +10,4 @@ pub mod rose_protocol;
 pub mod rose_schema;
 pub mod security;
 pub mod startup;
+pub mod sync_queue;

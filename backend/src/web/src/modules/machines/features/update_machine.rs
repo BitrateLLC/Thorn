@@ -1,7 +1,6 @@
 use super::common::{to_view, validate_public_host, validate_region, validate_traffic_limit};
 use crate::AppState;
 use crate::modules::machines::contracts::{MachineView, UpdateMachineReq};
-use crate::modules::subscriptions::forward;
 use crate::shared::errors::{AppError, AppResult};
 use thorn_data::entities::NodeEntity;
 
@@ -10,7 +9,7 @@ pub async fn update_machine(
     machine_id: &str,
     req: UpdateMachineReq,
 ) -> AppResult<MachineView> {
-    let _ = state.machines.require(machine_id)?;
+    state.machines.require(machine_id)?;
     let name = req.name.trim().to_string();
     if name.is_empty() {
         return Err(AppError::bad_request("machine name must not be empty"));
@@ -29,7 +28,8 @@ pub async fn update_machine(
         traffic_limit_bytes,
         expires_at,
     )?;
-    let _ = forward::reconcile(state, "landing machine updated").await;
+    // Forward routes use its address, on this machine and on others.
+    state.sync.changed("machine updated");
     let nodes = state.nodes.list(Some(machine_id))?;
     let online = state.hub.online_machines().await;
     let refs: Vec<&NodeEntity> = nodes.iter().collect();

@@ -166,7 +166,7 @@ pub(super) fn to_view(
         id: m.id,
         machine_id: m.machine_id,
         name: m.name,
-        token: m.token,
+        token: Some(m.token),
         remark: m.remark,
         region: m.region,
         public_host: m.public_host,

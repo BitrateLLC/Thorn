@@ -5,7 +5,6 @@ use super::common::validate_password;
 use crate::AppState;
 use crate::modules::iam::contracts::{EmailCodeSentView, ResetPasswordReq, SendEmailCodeReq};
 use crate::modules::iam::extractor::AuthPrincipal;
-use crate::modules::notify::notifier::sender_name;
 use crate::modules::notify::{contracts::NotificationSettings, mailer};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{hash_password, sha256_hex};
@@ -168,7 +167,7 @@ async fn issue(
         now + CODE_TTL_SECS,
     )?;
 
-    let site = sender_name(settings);
+    let site = state.notify.sender_name(settings);
     let body = format!(
         "你正在{action}，验证码是：\n\n    {code}\n\n验证码 {minutes} 分钟内有效，请勿告诉他人。\n如果这不是你本人的操作，请忽略这封邮件。\n\n— {site}\n",
         action = purpose.action(),
@@ -204,7 +203,7 @@ pub async fn send_email_code(
     let ip = client_ip.unwrap_or("unknown");
     match req.purpose.trim() {
         "register" => {
-            if !state.allow_register {
+            if !state.registration_open()? {
                 return Err(AppError::forbidden("当前已关闭公开注册"));
             }
             let settings = settings_with_mail(state)?;

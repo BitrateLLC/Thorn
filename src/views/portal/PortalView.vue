@@ -17,6 +17,7 @@ import TicketsPanel from '../../components/portal/TicketsPanel.vue'
 import PlansPanel from '../../components/portal/PlansPanel.vue'
 import SubscriptionPanel from '../../components/portal/SubscriptionPanel.vue'
 import { useAuth } from '../../composables/useAuth'
+import { siteName } from '../../composables/useSite'
 import { useTheme } from '../../composables/useTheme'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
@@ -148,7 +149,7 @@ onMounted(async () => {
                             <path d="M12 1.6 22.4 12 12 22.4 1.6 12Z" fill="url(#thorn-portal-nav)" />
                             <path d="M12 6.2 17.8 12 12 17.8 6.2 12Z" fill="#0c0f14" fill-opacity="0.62" />
                         </svg>
-                        <span class="text-[20px] font-bold tracking-tight">Thorn</span>
+                        <span class="text-[20px] font-bold tracking-tight">{{ siteName }}</span>
                     </RouterLink>
                 </div>
 

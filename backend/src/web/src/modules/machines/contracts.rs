@@ -7,7 +7,10 @@ pub struct MachineView {
     pub id: i64,
     pub machine_id: String,
     pub name: String,
-    pub token: String,
+    /// The agent's credential: only for those who may edit the machine, since whoever
+    /// has it can connect as this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
     pub remark: String,
     pub region: Option<String>,
     pub public_host: Option<String>,

@@ -211,6 +211,7 @@ pub struct UpdateProfileReq {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthConfigView {
+    pub site_name: String,
     pub allow_register: bool,
     /// No account exists yet: the UI must run first-run setup before anything else.
     pub needs_setup: bool,
@@ -239,6 +240,8 @@ pub struct AuthUserView {
     pub effective_permissions: Vec<String>,
     pub policies: Vec<PolicyStatement>,
     pub last_login_at: Option<i64>,
+    /// Base URL for subscription links; empty means the address the page is on.
+    pub sub_base: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

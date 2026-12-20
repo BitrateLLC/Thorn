@@ -176,7 +176,7 @@ function openEdit(ch: PaymentChannelView) {
 }
 
 function fieldPlaceholder(f: PaymentFieldSpec) {
-    if (f.kind === 'secret' && draftSecretsSet.value.includes(f.key)) return '已保存，留空则不修改'
+    if (f.kind === 'secret' && draftSecretsSet.value.includes(f.key)) return '已保存，留空则不修改（改了地址需重填）'
     return f.placeholder
 }
 

@@ -4,9 +4,7 @@ use crate::modules::subscriptions::contracts::{
     ClientTargetInfo, PortalEndpointSummary, PortalSubscriptionView,
 };
 use crate::modules::subscriptions::forward;
-use crate::modules::subscriptions::projection::{
-    endpoint_hop_ids, plan_endpoint_ids, sync_online_node_users,
-};
+use crate::modules::subscriptions::projection::{endpoint_hop_ids, plan_endpoint_ids};
 use crate::shared::errors::AppResult;
 use chrono::Utc;
 use std::collections::HashMap;
@@ -17,7 +15,7 @@ pub async fn get_portal_subscription(
     user_id: i64,
 ) -> AppResult<PortalSubscriptionView> {
     if state.subscriptions.expire_due_subscriptions().unwrap_or(0) > 0 {
-        let _ = sync_online_node_users(state, None, "expired subscription eviction").await;
+        state.sync.changed("expired subscription eviction");
     }
     let user = state.iam.require_user(user_id)?;
     let sub = state.subscriptions.get_subscription_by_user(user_id)?;

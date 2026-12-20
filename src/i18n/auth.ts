@@ -1,6 +1,6 @@
 /** 登录、注册、初始化页和路由提示的文案。两种语言的 key 必须一致。 */
 export const authZh: Record<string, string> = {
-    'auth.home': '返回 Thorn 首页',
+    'auth.home': '返回 {site} 首页',
     'auth.tagline': 'Thorn · Rose 代理控制面板',
     'auth.username': '用户名',
     'auth.usernamePh': '请输入用户名',
@@ -24,7 +24,7 @@ export const authZh: Record<string, string> = {
     'auth.registerSubmit': '注册并进入用户中心',
     'auth.welcome': '欢迎回来，{name}',
     'auth.registered': '注册成功，已加入「{group}」',
-    'auth.portal.title': '登录 Thorn',
+    'auth.portal.title': '登录 {site}',
     'auth.portal.sub': '登录后查看订阅、流量与到期时间。',
     'auth.portal.registerTitle': '创建账户',
     'auth.portal.registerSub': '注册后即可选购套餐、获取订阅链接。',
@@ -105,7 +105,7 @@ export const authZh: Record<string, string> = {
 }
 
 export const authEn: Record<string, string> = {
-    'auth.home': 'Back to the Thorn homepage',
+    'auth.home': 'Back to the {site} homepage',
     'auth.tagline': 'Thorn · Control panel for Rose',
     'auth.username': 'Username',
     'auth.usernamePh': 'Enter your username',
@@ -129,7 +129,7 @@ export const authEn: Record<string, string> = {
     'auth.registerSubmit': 'Create account',
     'auth.welcome': 'Welcome back, {name}',
     'auth.registered': 'Account created. You are in the {group} group',
-    'auth.portal.title': 'Sign in to Thorn',
+    'auth.portal.title': 'Sign in to {site}',
     'auth.portal.sub': 'See your subscription, traffic and expiry date.',
     'auth.portal.registerTitle': 'Create your account',
     'auth.portal.registerSub': 'Sign up to choose a plan and get your subscription link.',

@@ -1,5 +1,5 @@
-use super::dispatch_sync_nodes::dispatch_sync_nodes;
 use crate::AppState;
+use crate::modules::delivery;
 use crate::modules::machines::contracts::{DispatchResult, UpdateRoutingReq};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::rose_schema;
@@ -17,5 +17,5 @@ pub async fn update_routing(
         .routing
         .map(|v| serde_json::to_string(&v).unwrap_or_default());
     let _ = state.machines.update_routing(machine_id, routing_str)?;
-    dispatch_sync_nodes(state, machine_id, "routing updated").await
+    delivery::machine_state_changed(state, machine_id, "routing updated").await
 }

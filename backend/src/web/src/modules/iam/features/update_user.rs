@@ -18,7 +18,7 @@ pub fn update_user(
     if user_id == actor.user.id && req.group_id != existing.group_id {
         return Err(AppError::forbidden("不能自行修改当前登录账户的所属权限组"));
     }
-    enforce_user_privilege_boundary(actor, Some(&existing_group), &target_group)?;
+    enforce_user_privilege_boundary(state, actor, Some(&existing_group), &target_group)?;
 
     let display_name = req.display_name.trim().to_string();
     if display_name.is_empty() {

@@ -12,16 +12,23 @@ use modules::payments::Payments;
 use modules::payments::gateway::PaymentGateways;
 use modules::payments::repositories::PaymentRepository;
 use modules::subscriptions::repositories::SubscriptionRepository;
-use modules::system::repositories::{DashboardRepository, SyncLogRepository};
+use modules::system::repositories::{
+    DashboardRepository, SiteSettingsRepository, SyncLogRepository,
+};
 use modules::tickets::repositories::TicketRepository;
 use shared::agent_hub::AgentHub;
+use shared::errors::AppResult;
 use shared::security::LoginRateLimiter;
 use shared::startup::env_bool;
+use shared::sync_queue::SyncQueue;
 use std::path::PathBuf;
 use std::time::Duration;
 use thorn_data::Database;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use tower_http::services::{ServeDir, ServeFile};
+
+/// Agents ping every 25 s and report every 30 s, so this is three missed pings in a row.
+const AGENT_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Clone)]
 pub struct AppState {
@@ -31,15 +38,21 @@ pub struct AppState {
     pub nodes: NodeRepository,
     pub logs: SyncLogRepository,
     pub dashboard: DashboardRepository,
+    pub site: SiteSettingsRepository,
     pub iam: IamRepository,
     pub subscriptions: SubscriptionRepository,
     pub tickets: TicketRepository,
     pub payments: Payments,
     pub hub: AgentHub,
+    /// Changes that agents have yet to hear about; see [`modules::delivery`].
+    pub sync: SyncQueue,
     pub trust_proxy: bool,
+    /// `THORN_ALLOW_REGISTER`; see [`AppState::registration_open`] for what applies.
     pub allow_register: bool,
     pub login_limiter: LoginRateLimiter,
     pub notify: Notifier,
+    /// How long an agent may stay silent before its session counts as dead.
+    pub agent_idle_timeout: Duration,
 }
 
 impl AppState {
@@ -58,6 +71,7 @@ impl AppState {
             nodes: NodeRepository::new(conn.clone()),
             logs: SyncLogRepository::new(conn.clone()),
             dashboard: DashboardRepository::new(conn.clone()),
+            site: SiteSettingsRepository::new(conn.clone()),
             iam: IamRepository::new(conn.clone()),
             subscriptions: SubscriptionRepository::new(conn.clone()),
             tickets: TicketRepository::new(conn.clone()),
@@ -65,16 +79,34 @@ impl AppState {
                 gateways: PaymentGateways::new(modules::payments::providers::builtin()),
                 settings: PaymentRepository::new(conn.clone()),
             },
-            notify: Notifier::new(NotifyRepository::new(conn)),
+            notify: Notifier::new(
+                NotifyRepository::new(conn.clone()),
+                SiteSettingsRepository::new(conn),
+            ),
             hub: AgentHub::new(),
+            sync: SyncQueue::default(),
             trust_proxy,
             allow_register,
             login_limiter: LoginRateLimiter::new(Duration::from_secs(60), 10),
+            agent_idle_timeout: AGENT_IDLE_TIMEOUT,
         }
+    }
+
+    /// Whether anyone may register: the settings page decides once it has been saved,
+    /// `THORN_ALLOW_REGISTER` until then.
+    pub fn registration_open(&self) -> AppResult<bool> {
+        Ok(self
+            .site
+            .load()?
+            .register_open
+            .unwrap_or(self.allow_register))
     }
 }
 
+/// The panel's HTTP and agent API. Also starts the worker that keeps agents up to date, so
+/// this must run inside a Tokio runtime.
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
+    modules::delivery::spawn_worker(&state);
     let api_routes = Router::new()
         .merge(modules::agent::controller::routes())
         .merge(modules::iam::controller::routes())

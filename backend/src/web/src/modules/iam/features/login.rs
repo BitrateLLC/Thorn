@@ -1,4 +1,4 @@
-use super::common::{SESSION_TTL_SECS, build_auth_user_view, load_subject};
+use super::common::{build_auth_user_view, load_subject, session_expiry};
 use crate::AppState;
 use crate::modules::iam::contracts::{AuthSessionView, LoginReq};
 use crate::shared::errors::{AppError, AppResult};
@@ -27,7 +27,8 @@ pub fn login(
     };
 
     let rate_key = format!("{}:{}", client_ip.unwrap_or("unknown"), username);
-    if !state.login_limiter.check_allowed(&rate_key) {
+    let lock = state.site.load()?.login_lock;
+    if lock && !state.login_limiter.check_allowed(&rate_key) {
         return Err(AppError::too_many_requests("登录失败次数过多，请稍后再试"));
     }
 
@@ -98,7 +99,7 @@ pub fn login(
     let _ = state.iam.purge_expired_sessions(now);
     let raw_token = generate_session_token();
     let token_hash = sha256_hex(&raw_token);
-    let expires_at = now + SESSION_TTL_SECS;
+    let expires_at = session_expiry(state, now)?;
 
     state.iam.create_session(
         user.id,

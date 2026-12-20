@@ -138,6 +138,19 @@ pub fn init_logging(cfg: &LogConfig) -> Result<LogGuard, String> {
     })
 }
 
+/// The path as it is logged: the token of a subscription link is a credential (whoever
+/// has it pulls that subscription), so it is replaced.
+fn loggable_path(path: &str) -> String {
+    for prefix in ["/sub/", "/api/v1/sub/"] {
+        if let Some(rest) = path.strip_prefix(prefix)
+            && !rest.is_empty()
+        {
+            return format!("{prefix}[token]");
+        }
+    }
+    path.to_owned()
+}
+
 /// Axum middleware assigning `X-Request-Id` and emitting structured HTTP access logs.
 pub async fn http_access_log(req: Request, next: Next) -> Response {
     let seq = REQUEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -151,7 +164,7 @@ pub async fn http_access_log(req: Request, next: Next) -> Response {
         .unwrap_or_else(|| format!("req-{seq:06}"));
 
     let method = req.method().as_str().to_owned();
-    let path = req.uri().path().to_owned();
+    let path = loggable_path(req.uri().path());
     let is_static_asset = path.starts_with("/assets/") || path == "/favicon.ico";
 
     let span = tracing::info_span!(
@@ -202,4 +215,21 @@ pub async fn http_access_log(req: Request, next: Next) -> Response {
     }
 
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::loggable_path;
+
+    #[test]
+    fn subscription_tokens_stay_out_of_the_log() {
+        assert_eq!(loggable_path("/sub/abcDEF123"), "/sub/[token]");
+        assert_eq!(
+            loggable_path("/api/v1/sub/abcDEF123"),
+            "/api/v1/sub/[token]"
+        );
+        assert_eq!(loggable_path("/sub/abc/extra"), "/sub/[token]");
+        assert_eq!(loggable_path("/api/v1/users/7"), "/api/v1/users/7");
+        assert_eq!(loggable_path("/sub/"), "/sub/");
+    }
 }

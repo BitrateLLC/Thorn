@@ -1,14 +1,13 @@
 use crate::AppState;
 use crate::modules::subscriptions::forward;
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::AppResult;
 
 pub async fn delete_endpoint(state: &AppState, id: i64) -> AppResult<()> {
     let ep = state.subscriptions.require_endpoint(id)?;
     state.subscriptions.delete_endpoint(id)?;
     if ep.mode == forward::MODE {
-        forward::remove(state, &ep, false).await?;
+        forward::remove(state, &ep, false)?;
     }
-    let _ = sync_online_node_users(state, None, "endpoint deleted").await;
+    state.sync.changed("endpoint deleted");
     Ok(())
 }

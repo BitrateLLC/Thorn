@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { subscriptionUrl } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
 import type { ClientTargetInfo, PortalSubscriptionView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
@@ -74,13 +75,9 @@ const subPath = computed(() => {
 /** Snell v6 只有较新的内核认识，旧客户端拉到的订阅里不会有这些线路 */
 const hasSnellV6 = computed(() => props.view?.endpoints.some((e) => e.exit_protocol === 'snell-v6') ?? false)
 
-function fullUrl(path: string): string {
-    return `${window.location.origin}${path}`
-}
-
 async function copyUrl(path: string, label: string) {
     try {
-        await navigator.clipboard.writeText(fullUrl(path))
+        await navigator.clipboard.writeText(subscriptionUrl(path))
         pushToast('success', t('portal.link.copied', { name: label }))
     } catch {
         pushToast('error', t('portal.link.copyFailed'))
@@ -201,7 +198,7 @@ async function handleResetToken(rotateCreds: boolean) {
                 <div
                     class="flex items-center gap-2 rounded-xl border border-base-300 bg-base-200/50 py-1.5 pr-1.5 pl-4">
                     <code class="num min-w-0 flex-1 truncate text-[14px] text-base-content/85">
-                        {{ fullUrl(subPath) }}
+                        {{ subscriptionUrl(subPath) }}
                     </code>
                     <button
                         type="button"

@@ -1,7 +1,6 @@
 use super::common::to_sub_view;
 use crate::AppState;
 use crate::modules::subscriptions::contracts::UserSubscriptionView;
-use crate::modules::subscriptions::projection::sync_online_node_users;
 use crate::shared::errors::AppResult;
 use crate::shared::security::{
     generate_base64_bytes, generate_random_password, generate_sub_token, generate_uuid_v4,
@@ -34,7 +33,7 @@ pub async fn reset_subscription_token(
         new_ss32.as_deref(),
     )?;
     if rotate_proxy_creds {
-        let _ = sync_online_node_users(state, None, "subscription credentials rotated").await;
+        state.sync.changed("subscription credentials rotated");
     }
     let plan = match sub.plan_id {
         Some(pid) => state.subscriptions.get_plan(pid)?,

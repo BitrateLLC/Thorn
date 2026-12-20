@@ -12,6 +12,7 @@ use axum::routing::get;
 use futures_util::{SinkExt, StreamExt};
 use std::net::SocketAddr;
 use std::time::Duration;
+use tokio::time::Instant;
 
 const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const WS_CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -64,8 +65,7 @@ async fn ws_upgrade(
 }
 
 async fn serve_socket(socket: WebSocket, state: AppState, machine_id: String, remote_addr: String) {
-    let (session_id, mut outbound_rx, mut shutdown_rx) =
-        state.hub.register(machine_id.clone()).await;
+    let (session_id, mut outbox, mut shutdown_rx) = state.hub.register(machine_id.clone()).await;
     state.logs.append(
         &machine_id,
         "connected",
@@ -88,10 +88,7 @@ async fn serve_socket(socket: WebSocket, state: AppState, machine_id: String, re
                         break;
                     }
                 }
-                maybe_msg = outbound_rx.recv() => {
-                    let Some(msg) = maybe_msg else {
-                        break;
-                    };
+                msg = outbox.next() => {
                     match serde_json::to_string(&msg) {
                         Ok(text) => {
                             match tokio::time::timeout(WS_SEND_TIMEOUT, ws_tx.send(Message::Text(text.into()))).await {
@@ -115,6 +112,11 @@ async fn serve_socket(socket: WebSocket, state: AppState, machine_id: String, re
     });
 
     let mut session_boot_id: Option<String> = None;
+    // A machine that loses power or network never closes its socket, so silence is the only
+    // sign. Agents ping regularly; any frame counts.
+    let idle_timeout = state.agent_idle_timeout;
+    let mut idle_deadline = Instant::now() + idle_timeout;
+    let mut timed_out = false;
 
     loop {
         tokio::select! {
@@ -166,6 +168,19 @@ async fn serve_socket(socket: WebSocket, state: AppState, machine_id: String, re
                         break;
                     }
                 }
+                // Set after handling, so a slow database is not mistaken for a silent agent.
+                idle_deadline = Instant::now() + idle_timeout;
+            }
+            _ = tokio::time::sleep_until(idle_deadline) => {
+                tracing::warn!(
+                    event = "agent.timed_out",
+                    machine_id = %machine_id,
+                    session_id,
+                    silent_secs = idle_timeout.as_secs(),
+                    "agent went silent; closing its session"
+                );
+                timed_out = true;
+                break;
             }
         }
     }
@@ -181,7 +196,14 @@ async fn serve_socket(socket: WebSocket, state: AppState, machine_id: String, re
         &machine_id,
         "disconnected",
         None,
-        format!("agent WebSocket disconnected ({remote_addr})"),
+        if timed_out {
+            format!(
+                "agent silent for {} s, session closed ({remote_addr})",
+                idle_timeout.as_secs()
+            )
+        } else {
+            format!("agent WebSocket disconnected ({remote_addr})")
+        },
     );
     state.notify.machine_disconnected(&state, &machine_id);
     tracing::info!(

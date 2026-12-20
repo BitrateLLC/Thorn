@@ -3,7 +3,75 @@ use chrono::Utc;
 use thorn_data::entities::{
     SubEndpointEntity, SubOrderEntity, SubPlanEntity, SubTemplateEntity, UserSubscriptionEntity,
 };
-use thorn_data::{Database, SqlRow, SqlValue};
+use thorn_data::{Database, SqlRow, SqlTx, SqlValue};
+
+/// Adds traffic (`(user_id, up, down)`) to subscriptions inside `tx`, and ends those that ran
+/// out of time or quota. Returns the users to remove from the nodes.
+pub(crate) fn credit_usage(
+    tx: &SqlTx<'_>,
+    deltas: &[(i64, u64, u64)],
+    now: i64,
+) -> Result<Vec<i64>, String> {
+    let mut needs_eviction = Vec::new();
+    for &(user_id, up, down) in deltas {
+        if up == 0 && down == 0 {
+            continue;
+        }
+        let (updated, _) = tx.execute(
+            "UPDATE user_subscriptions
+             SET used_up = used_up + ?1,
+                 used_down = used_down + ?2,
+                 updated_at = ?3
+             WHERE user_id = ?4",
+            &[
+                SqlValue::from(up),
+                SqlValue::from(down),
+                SqlValue::from(now),
+                SqlValue::from(user_id),
+            ],
+        )?;
+        if updated == 0 {
+            // Subscription was deleted yet an agent still has stale credentials -> evict.
+            needs_eviction.push(user_id);
+            continue;
+        }
+        let (expired_changes, _) = tx.execute(
+            "UPDATE user_subscriptions
+             SET status = 'expired', updated_at = ?1
+             WHERE user_id = ?2 AND status = 'active'
+               AND expires_at IS NOT NULL AND expires_at <= ?1",
+            &[SqlValue::from(now), SqlValue::from(user_id)],
+        )?;
+        let (quota_changes, _) = tx.execute(
+            "UPDATE user_subscriptions
+             SET status = 'quota_exceeded', updated_at = ?1
+             WHERE user_id = ?2 AND status = 'active'
+               AND traffic_limit_bytes IS NOT NULL
+               AND (used_up + used_down) >= traffic_limit_bytes",
+            &[SqlValue::from(now), SqlValue::from(user_id)],
+        )?;
+        if expired_changes > 0 || quota_changes > 0 {
+            needs_eviction.push(user_id);
+            continue;
+        }
+        // Self-healing check: if subscription is already non-active or user is disabled, evict!
+        let state_row = tx.query_one(
+            "SELECT s.status, COALESCE(u.enabled, 0)
+             FROM user_subscriptions s
+             LEFT JOIN users u ON u.id = s.user_id
+             WHERE s.user_id = ?1",
+            &[SqlValue::from(user_id)],
+        )?;
+        let still_active = match state_row {
+            Some(r) => r.get_string(0)? == "active" && r.get_i64(1)? != 0,
+            None => false,
+        };
+        if !still_active {
+            needs_eviction.push(user_id);
+        }
+    }
+    Ok(needs_eviction)
+}
 
 /// An order about to be inserted by [`SubscriptionRepository::insert_order_checked`].
 pub struct NewOrder<'a> {
@@ -808,67 +876,7 @@ impl SubscriptionRepository {
         }
         let now = Utc::now().timestamp();
         self.conn
-            .transaction(|tx| {
-                let mut needs_eviction = Vec::new();
-                for &(user_id, up, down) in deltas {
-                    if up == 0 && down == 0 {
-                        continue;
-                    }
-                    let (updated, _) = tx.execute(
-                        "UPDATE user_subscriptions
-                         SET used_up = used_up + ?1,
-                             used_down = used_down + ?2,
-                             updated_at = ?3
-                         WHERE user_id = ?4",
-                        &[
-                            SqlValue::from(up),
-                            SqlValue::from(down),
-                            SqlValue::from(now),
-                            SqlValue::from(user_id),
-                        ],
-                    )?;
-                    if updated == 0 {
-                        // Subscription was deleted yet an agent still has stale credentials -> evict.
-                        needs_eviction.push(user_id);
-                        continue;
-                    }
-                    let (expired_changes, _) = tx.execute(
-                        "UPDATE user_subscriptions
-                         SET status = 'expired', updated_at = ?1
-                         WHERE user_id = ?2 AND status = 'active'
-                           AND expires_at IS NOT NULL AND expires_at <= ?1",
-                        &[SqlValue::from(now), SqlValue::from(user_id)],
-                    )?;
-                    let (quota_changes, _) = tx.execute(
-                        "UPDATE user_subscriptions
-                         SET status = 'quota_exceeded', updated_at = ?1
-                         WHERE user_id = ?2 AND status = 'active'
-                           AND traffic_limit_bytes IS NOT NULL
-                           AND (used_up + used_down) >= traffic_limit_bytes",
-                        &[SqlValue::from(now), SqlValue::from(user_id)],
-                    )?;
-                    if expired_changes > 0 || quota_changes > 0 {
-                        needs_eviction.push(user_id);
-                        continue;
-                    }
-                    // Self-healing check: if subscription is already non-active or user is disabled, evict!
-                    let state_row = tx.query_one(
-                        "SELECT s.status, COALESCE(u.enabled, 0)
-                         FROM user_subscriptions s
-                         LEFT JOIN users u ON u.id = s.user_id
-                         WHERE s.user_id = ?1",
-                        &[SqlValue::from(user_id)],
-                    )?;
-                    let still_active = match state_row {
-                        Some(r) => r.get_string(0)? == "active" && r.get_i64(1)? != 0,
-                        None => false,
-                    };
-                    if !still_active {
-                        needs_eviction.push(user_id);
-                    }
-                }
-                Ok(needs_eviction)
-            })
+            .transaction(|tx| credit_usage(tx, deltas, now))
             .map_err(AppError::internal)
     }
 
