@@ -1,9 +1,9 @@
 use crate::AppState;
 use crate::modules::iam::contracts::{
     AuthConfigView, AuthSessionView, AuthUserView, BindEmailCodeReq, CreateGroupReq,
-    CreatePermissionReq, CreateUserReq, EmailCodeSentView, EvaluatePbacReq, LoginReq,
-    PermissionGroupView, PermissionView, PortalSummaryView, RegisterReq, ResetPasswordReq,
-    SendEmailCodeReq, SetupReq, UpdateGroupReq, UpdateProfileReq, UpdateUserReq, UserView,
+    CreatePermissionReq, CreateUserReq, EmailCodeSentView, EvaluatePbacReq, PermissionGroupView,
+    PermissionView, PortalSummaryView, RegisterReq, ResetPasswordReq, SendEmailCodeReq, SetupReq,
+    UpdateGroupReq, UpdateProfileReq, UpdateUserReq, UserView,
 };
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
 use crate::modules::iam::features;
@@ -20,7 +20,6 @@ pub fn routes() -> Router<AppState> {
     Router::new()
         // Public & session auth
         .route("/api/v1/auth/config", get(auth_config))
-        .route("/api/v1/auth/login", post(login))
         .route("/api/v1/auth/register", post(register))
         .route("/api/v1/auth/setup", post(setup))
         .route("/api/v1/auth/logout", post(logout))
@@ -71,26 +70,6 @@ async fn setup(
     .await
     .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
     Ok((StatusCode::CREATED, Json(session)))
-}
-
-async fn login(
-    State(state): State<AppState>,
-    extensions: Extensions,
-    headers: HeaderMap,
-    Json(req): Json<LoginReq>,
-) -> AppResult<Json<AuthSessionView>> {
-    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
-    let ip = extract_client_ip(&headers, peer, state.trust_proxy);
-    let ua = headers
-        .get(header::USER_AGENT)
-        .and_then(|v| v.to_str().ok())
-        .map(ToOwned::to_owned);
-    let session = tokio::task::spawn_blocking(move || {
-        features::login(&state, req, ip.as_deref(), ua.as_deref())
-    })
-    .await
-    .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
-    Ok(Json(session))
 }
 
 async fn register(

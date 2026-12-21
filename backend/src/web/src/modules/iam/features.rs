@@ -24,13 +24,17 @@ mod update_my_profile;
 mod update_user;
 
 pub use bootstrap_admin::bootstrap_default_admin;
+pub use common::{require_manageable_user, validate_username};
 pub use create_group::create_group;
 pub use create_permission::create_permission;
 pub use create_user::create_user;
 pub use delete_group::delete_group;
 pub use delete_permission::delete_permission;
 pub use delete_user::delete_user;
-pub use email_code::{reset_password, send_bind_code, send_email_code};
+pub use email_code::{
+    mail_enabled, register_email_required, reset_password, send_bind_code, send_email_code,
+    send_login_code, verify_login_code,
+};
 pub use evaluate_pbac::evaluate_pbac;
 pub use get_auth_config::get_auth_config;
 pub use get_me::get_me;
@@ -38,9 +42,9 @@ pub use get_portal_summary::get_portal_summary;
 pub use list_groups::list_groups;
 pub use list_permissions::list_permissions;
 pub use list_users::list_users;
-pub use login::login;
+pub use login::{admit, check_password, open_session, parse_target};
 pub use logout::logout;
-pub use register::register;
+pub use register::{register, self_service_group};
 pub use setup_admin::{needs_setup, setup_admin};
 pub use sync_admin_groups::sync_admin_groups;
 pub use update_group::update_group;

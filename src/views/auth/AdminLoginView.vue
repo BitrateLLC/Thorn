@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import AuthShell from '../../components/auth/AuthShell.vue'
+import EmailCodeLoginForm from '../../components/auth/EmailCodeLoginForm.vue'
 import PasswordInput from '../../components/auth/PasswordInput.vue'
+import SecondFactorForm from '../../components/auth/SecondFactorForm.vue'
+import SigninOptions from '../../components/auth/SigninOptions.vue'
 import FormField from '../../components/ui/FormField.vue'
-import { useAuth } from '../../composables/useAuth'
+import { useSignin } from '../../composables/useSignin'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
 import { errorText, serverText } from '../../i18n/server'
@@ -12,41 +15,46 @@ import { firstAllowedAdminPath, isSafeInternalPath } from '../../router'
 
 const route = useRoute()
 const router = useRouter()
-const { login } = useAuth()
 const { pushToast } = useToast()
 const { t } = useI18n()
 
 const username = ref('')
 const password = ref('')
-const submitting = ref(false)
+const emailMode = ref(false)
+
+const redirectPath = computed(() => {
+    const raw = route.query.redirect
+    return isSafeInternalPath(raw) && raw.startsWith('/admin') && !raw.startsWith('/admin/login') ? raw : undefined
+})
+
+const signin = useSignin('admin', (user) => {
+    pushToast('success', t('auth.admin.done', { group: serverText(user.group_name) }))
+    void router.replace(redirectPath.value ?? firstAllowedAdminPath(user))
+})
+const submitting = signin.busy
 
 async function handleSubmit() {
     if (!username.value.trim() || !password.value) {
         pushToast('error', t('auth.err.credentials'))
         return
     }
-    submitting.value = true
     try {
-        const res = await login(username.value.trim(), password.value, 'admin')
-        pushToast('success', t('auth.admin.done', { group: serverText(res.user.group_name) }))
-        const raw = route.query.redirect
-        const target =
-            isSafeInternalPath(raw) && raw.startsWith('/admin') && !raw.startsWith('/admin/login')
-                ? raw
-                : firstAllowedAdminPath(res.user)
-        void router.replace(target)
+        await signin.password(username.value.trim(), password.value)
     } catch (err) {
         pushToast('error', errorText(err))
         password.value = ''
-    } finally {
-        submitting.value = false
     }
 }
 </script>
 
 <template>
-    <AuthShell variant="admin" :title="t('auth.admin.title')" :subtitle="t('auth.admin.sub')">
-        <form class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
+    <AuthShell
+        variant="admin"
+        :title="t(signin.ticket.value ? 'signin.mfa.title' : 'auth.admin.title')"
+        :subtitle="signin.ticket.value ? '' : t('auth.admin.sub')">
+        <SecondFactorForm v-if="signin.ticket.value" :signin="signin" />
+        <EmailCodeLoginForm v-else-if="emailMode" :signin="signin" @back="emailMode = false" />
+        <form v-else class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">
             <FormField size="md" :label="t('auth.username')" for="admin-username">
                 <input
                     id="admin-username"
@@ -72,6 +80,11 @@ async function handleSubmit() {
                 {{ t(submitting ? 'auth.verifying' : 'auth.login') }}
             </button>
         </form>
+        <SigninOptions
+            v-if="!signin.ticket.value && !emailMode"
+            :signin="signin"
+            :redirect-path="redirectPath"
+            @email-code="emailMode = true" />
 
         <template #footer>
             {{ t('auth.admin.notAdmin') }}

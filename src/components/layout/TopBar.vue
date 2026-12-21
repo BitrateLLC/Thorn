@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuth } from '../../composables/useAuth'
 import { usePanelStore } from '../../composables/usePanelStore'
 import { useTheme } from '../../composables/useTheme'
 import { useToast } from '../../composables/useToast'
+import SecurityPanel from '../account/SecurityPanel.vue'
 import LocaleMenu from '../common/LocaleMenu.vue'
+import ModalShell from './ModalShell.vue'
 import Switch from '../ui/Switch.vue'
 import Tooltip from '../ui/Tooltip.vue'
 import {
@@ -39,6 +41,8 @@ async function handleLogout() {
     pushToast('info', t('topbar.loggedOut'))
     void router.replace('/admin/login')
 }
+
+const securityOpen = ref(false)
 
 function goPortal() {
     void router.push('/portal')
@@ -138,6 +142,9 @@ function goPortal() {
                                 </div>
                             </div>
                             <DropdownMenuSeparator class="my-1 h-px bg-base-300" />
+                            <DropdownMenuItem class="ui-menu-item" @select="securityOpen = true">
+                                {{ t('security.title') }}
+                            </DropdownMenuItem>
                             <DropdownMenuItem v-if="user.can_access_portal" class="ui-menu-item" @select="goPortal">
                                 {{ t('topbar.portal') }}
                             </DropdownMenuItem>
@@ -149,5 +156,14 @@ function goPortal() {
                 </DropdownMenuRoot>
             </div>
         </div>
+        <ModalShell
+            :open="securityOpen"
+            :title="t('security.title')"
+            :subtitle="t('security.sub')"
+            width="max-w-lg"
+            body-class="px-5 py-5"
+            @close="securityOpen = false">
+            <SecurityPanel v-if="securityOpen" />
+        </ModalShell>
     </header>
 </template>

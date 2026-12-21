@@ -1,15 +1,27 @@
-use super::common::{
-    DEFAULT_MEMBER_GROUP_SLUG, build_auth_user_view, load_subject, session_expiry,
-    validate_password, validate_username,
-};
+use super::common::{DEFAULT_MEMBER_GROUP_SLUG, validate_password, validate_username};
 use super::email_code::{
     CodePurpose, consume_email_code, normalize_email, register_email_required,
 };
 use crate::AppState;
 use crate::modules::iam::contracts::{AuthSessionView, RegisterReq};
 use crate::shared::errors::{AppError, AppResult};
-use crate::shared::security::{generate_session_token, hash_password, sha256_hex};
-use chrono::Utc;
+use crate::shared::security::hash_password;
+use thorn_data::entities::PermissionGroupEntity;
+
+/// The group users who sign themselves up join: the members group. Admins may delete
+/// it, so this falls back to the first non-admin group rather than refusing everyone.
+pub fn self_service_group(state: &AppState) -> AppResult<PermissionGroupEntity> {
+    match state.iam.get_group_by_slug(DEFAULT_MEMBER_GROUP_SLUG)? {
+        Some(group) => Ok(group),
+        None => state
+            .iam
+            .list_groups()?
+            .into_iter()
+            .filter(|g| !g.is_admin)
+            .min_by_key(|g| (!g.enabled, g.id))
+            .ok_or_else(|| AppError::conflict("没有可分配给新注册用户的前台用户组，请联系管理员")),
+    }
+}
 
 pub fn register(
     state: &AppState,
@@ -51,20 +63,7 @@ pub fn register(
         consume_email_code(state, CodePurpose::Register, &email, None, &req.email_code)?;
     }
 
-    // New users join the members group. Admins may delete it, so fall back to the
-    // first non-admin group rather than refusing every registration.
-    let member_group = match state.iam.get_group_by_slug(DEFAULT_MEMBER_GROUP_SLUG)? {
-        Some(group) => group,
-        None => state
-            .iam
-            .list_groups()?
-            .into_iter()
-            .filter(|g| !g.is_admin)
-            .min_by_key(|g| (!g.enabled, g.id))
-            .ok_or_else(|| {
-                AppError::conflict("没有可分配给新注册用户的前台用户组，请联系管理员")
-            })?,
-    };
+    let member_group = self_service_group(state)?;
 
     let pw_hash = hash_password(&req.password);
     let user = state.iam.create_user(
@@ -77,35 +76,5 @@ pub fn register(
         "",
     )?;
 
-    let subject = load_subject(state, &user, &member_group)?;
-    let now = Utc::now().timestamp();
-    let raw_token = generate_session_token();
-    let token_hash = sha256_hex(&raw_token);
-    let expires_at = session_expiry(state, now)?;
-
-    state.iam.create_session(
-        user.id,
-        &token_hash,
-        "portal",
-        client_ip,
-        user_agent,
-        expires_at,
-    )?;
-    state.iam.record_login(user.id, client_ip)?;
-
-    let refreshed_user = state.iam.require_user(user.id)?;
-    let auth_user = build_auth_user_view(
-        state,
-        &refreshed_user,
-        &member_group,
-        &subject,
-        "portal",
-        client_ip,
-    )?;
-    Ok(AuthSessionView {
-        token: raw_token,
-        expires_at,
-        scope: "portal".to_string(),
-        user: auth_user,
-    })
+    super::login::open_session(state, &user, "portal", "register", client_ip, user_agent)
 }

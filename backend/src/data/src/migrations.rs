@@ -130,13 +130,25 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0021_forward_external_entry",
         sql: include_str!("../../../migrations/0021_forward_external_entry.sql"),
     },
+    Migration {
+        version: 22,
+        name: "0022_signin_methods",
+        sql: include_str!("../../../migrations/0022_signin_methods.sql"),
+    },
 ];
 
-pub const POSTGRES_MIGRATIONS: &[Migration] = &[Migration {
-    version: 21,
-    name: "0021_postgres_baseline",
-    sql: include_str!("../../../migrations/postgres/0021_baseline.sql"),
-}];
+pub const POSTGRES_MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 21,
+        name: "0021_postgres_baseline",
+        sql: include_str!("../../../migrations/postgres/0021_baseline.sql"),
+    },
+    Migration {
+        version: 22,
+        name: "0022_signin_methods",
+        sql: include_str!("../../../migrations/postgres/0022_signin_methods.sql"),
+    },
+];
 
 /// The migrations that apply to this database's engine.
 pub fn migrations_for(kind: DbKind) -> &'static [Migration] {

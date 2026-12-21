@@ -8,15 +8,7 @@ use std::time::Duration;
 
 const DEFAULT_API_BASE: &str = "https://api.telegram.org";
 
-/// The rustls crypto provider for outgoing mail and Bot API connections.
-///
-/// rustls 0.23.48 deprecated the ring provider because it has no post-quantum key
-/// exchange. aws-lc-rs has it but needs a C/CMake build (painful for the aarch64 cross
-/// build); for short client connections to SMTP servers and Telegram, ring is enough.
-#[allow(deprecated)]
-pub fn crypto_provider() -> rustls::crypto::CryptoProvider {
-    rustls::crypto::ring::default_provider()
-}
+pub use crate::shared::http_client::crypto_provider;
 
 #[derive(Clone)]
 pub struct TelegramClient {

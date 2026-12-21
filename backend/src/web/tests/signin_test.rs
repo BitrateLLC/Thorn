@@ -1,0 +1,984 @@
+//! Sign-in methods end to end: two-step verification, email codes, passkeys, an OIDC
+//! provider (a local mock), Telegram, and the settings that switch them on.
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http::StatusCode;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
+use thorn_data::{Database, run_migrations};
+use thorn_web::modules::signin::totp;
+use thorn_web::{AppState, build_router};
+use tokio::net::TcpListener;
+
+struct Reply {
+    status: StatusCode,
+    headers: http::HeaderMap,
+    body: Value,
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: Option<&str>,
+    cookie: Option<&str>,
+    body: Value,
+) -> Reply {
+    use tower::ServiceExt;
+    let mut req = http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json");
+    if let Some(t) = token {
+        req = req.header("authorization", format!("Bearer {t}"));
+    }
+    if let Some(c) = cookie {
+        req = req.header("cookie", c);
+    }
+    let resp = app
+        .clone()
+        .oneshot(req.body(axum::body::Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = resp.status();
+    let headers = resp.headers().clone();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    Reply {
+        status,
+        headers,
+        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+    }
+}
+
+async fn post(app: &axum::Router, uri: &str, token: Option<&str>, body: Value) -> Reply {
+    call(app, "POST", uri, token, None, body).await
+}
+
+fn app(register_open: bool) -> axum::Router {
+    let conn = Database::open_sqlite(":memory:").expect("sqlite");
+    run_migrations(&conn).expect("migrations");
+    build_router(AppState::with_options(conn, false, register_open), None)
+}
+
+async fn setup_admin(app: &axum::Router) -> String {
+    let r = post(
+        app,
+        "/api/v1/auth/setup",
+        None,
+        json!({ "username": "admin", "password": "admin-password" }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    r.body["token"].as_str().unwrap().to_string()
+}
+
+async fn register(app: &axum::Router, username: &str, email: &str) -> String {
+    let r = post(
+        app,
+        "/api/v1/auth/register",
+        None,
+        json!({ "username": username, "password": "password123", "email": email }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    r.body["token"].as_str().unwrap().to_string()
+}
+
+async fn save_signin(app: &axum::Router, admin: &str, settings: Value) -> Reply {
+    call(
+        app,
+        "PUT",
+        "/api/v1/system/signin",
+        Some(admin),
+        None,
+        settings,
+    )
+    .await
+}
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// The authenticator app's code `offset` steps from now.
+fn app_code(secret: &str, offset: i64) -> String {
+    totp::code_at(
+        &totp::base32_decode(secret).unwrap(),
+        now() / totp::STEP_SECS + offset,
+    )
+}
+
+#[tokio::test]
+async fn two_step_verification_guards_password_logins() {
+    let app = app(true);
+    let admin = setup_admin(&app).await;
+    let user = register(&app, "alice", "").await;
+    let login = |password: &'static str| {
+        post(
+            &app,
+            "/api/v1/auth/login",
+            None,
+            json!({ "username": "alice", "password": password }),
+        )
+    };
+
+    // Turn it on: scan, then prove the app shows the right code.
+    let setup = post(
+        &app,
+        "/api/v1/auth/security/totp/setup",
+        Some(&user),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(setup.status, StatusCode::OK, "{}", setup.body);
+    let secret = setup.body["secret"].as_str().unwrap().to_string();
+    assert!(setup.body["qr_svg"].as_str().unwrap().contains("<svg"));
+    assert!(
+        setup.body["otpauth_url"]
+            .as_str()
+            .unwrap()
+            .starts_with("otpauth://totp/")
+    );
+    let setup_id = setup.body["setup_id"].as_str().unwrap();
+    let wrong = post(
+        &app,
+        "/api/v1/auth/security/totp/enable",
+        Some(&user),
+        json!({ "setup_id": setup_id, "code": "000000" }),
+    )
+    .await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    let on = post(
+        &app,
+        "/api/v1/auth/security/totp/enable",
+        Some(&user),
+        json!({ "setup_id": setup_id, "code": app_code(&secret, 0) }),
+    )
+    .await;
+    assert_eq!(on.status, StatusCode::OK, "{}", on.body);
+    let recovery: Vec<String> = serde_json::from_value(on.body["recovery_codes"].clone()).unwrap();
+    assert_eq!(recovery.len(), 10);
+    let me = call(
+        &app,
+        "GET",
+        "/api/v1/auth/security",
+        Some(&user),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(me.body["totp_enabled"], true);
+    assert_eq!(me.body["recovery_codes_left"], 10);
+
+    // A password alone now gets a ticket, not a session.
+    let first = login("password123").await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert!(first.body.get("token").is_none(), "{}", first.body);
+    let ticket = first.body["mfa_ticket"].as_str().unwrap().to_string();
+    let step = |code: String| {
+        post(
+            &app,
+            "/api/v1/auth/mfa",
+            None,
+            json!({ "ticket": ticket, "code": code }),
+        )
+    };
+    assert_eq!(step("123456".into()).await.status, StatusCode::UNAUTHORIZED);
+    // The code used to turn it on cannot be used again.
+    assert_eq!(
+        step(app_code(&secret, 0)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    let done = step(app_code(&secret, 1)).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert!(done.body["token"].as_str().is_some());
+    // The ticket is spent.
+    assert_eq!(
+        step(app_code(&secret, 1)).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A recovery code works once.
+    for expected in [StatusCode::OK, StatusCode::UNAUTHORIZED] {
+        let t = login("password123").await.body["mfa_ticket"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let r = post(
+            &app,
+            "/api/v1/auth/mfa",
+            None,
+            json!({ "ticket": t, "code": recovery[0].to_uppercase() }),
+        )
+        .await;
+        assert_eq!(r.status, expected, "{}", r.body);
+    }
+    // Five wrong codes and the ticket is gone.
+    let t = login("password123").await.body["mfa_ticket"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for _ in 0..5 {
+        post(
+            &app,
+            "/api/v1/auth/mfa",
+            None,
+            json!({ "ticket": t, "code": "999999" }),
+        )
+        .await;
+    }
+    let late = post(
+        &app,
+        "/api/v1/auth/mfa",
+        None,
+        json!({ "ticket": t, "code": recovery[1] }),
+    )
+    .await;
+    assert!(late.body.to_string().contains("过期"), "{}", late.body);
+
+    // Turning it off needs a code; an admin can reset it for a user who lost both.
+    let off = post(
+        &app,
+        "/api/v1/auth/security/totp/disable",
+        Some(&user),
+        json!({ "code": "000000" }),
+    )
+    .await;
+    assert_eq!(off.status, StatusCode::BAD_REQUEST);
+    let alice_id = call(
+        &app,
+        "GET",
+        "/api/v1/auth/me",
+        Some(&user),
+        None,
+        Value::Null,
+    )
+    .await
+    .body["id"]
+        .as_i64()
+        .unwrap();
+    let reset = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/users/{alice_id}/totp"),
+        Some(&user),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(reset.status, StatusCode::FORBIDDEN, "only admins reset");
+    let reset = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/users/{alice_id}/totp"),
+        Some(&admin),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(reset.status, StatusCode::OK, "{}", reset.body);
+    assert!(login("password123").await.body["token"].as_str().is_some());
+}
+
+/// A local SMTP server that keeps the last code it was asked to send.
+async fn smtp_sink() -> (u16, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let mails: Arc<Mutex<Vec<String>>> = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let store = mails.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let store = store.clone();
+            tokio::spawn(async move {
+                let (read, mut write) = stream.into_split();
+                let mut lines = BufReader::new(read).lines();
+                write.write_all(b"220 sink\r\n").await.unwrap();
+                let (mut data, mut body) = (false, String::new());
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if data {
+                        if line == "." {
+                            data = false;
+                            store.lock().unwrap().push(std::mem::take(&mut body));
+                            write.write_all(b"250 ok\r\n").await.unwrap();
+                        } else {
+                            body.push_str(&line);
+                            body.push('\n');
+                        }
+                        continue;
+                    }
+                    let verb = line.get(..4).unwrap_or("").to_ascii_uppercase();
+                    let reply: &[u8] = match verb.as_str() {
+                        "EHLO" | "HELO" => b"250-sink\r\n250 8BITMIME\r\n",
+                        "DATA" => {
+                            data = true;
+                            b"354 go\r\n"
+                        }
+                        "QUIT" => break,
+                        _ => b"250 ok\r\n",
+                    };
+                    write.write_all(reply).await.unwrap();
+                }
+            });
+        }
+    });
+    (port, mails)
+}
+
+/// The six-digit code in the last mail. Its body (after the headers) is base64.
+fn last_code(mails: &Mutex<Vec<String>>) -> String {
+    let raw = mails.lock().unwrap().last().cloned().expect("a mail");
+    let body: String = raw
+        .split_once("\n\n")
+        .expect("headers")
+        .1
+        .split_whitespace()
+        .collect();
+    let text = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(body)
+            .unwrap(),
+    )
+    .unwrap();
+    let after = text
+        .split("验证码是：")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no code: {text}"));
+    after.chars().filter(char::is_ascii_digit).take(6).collect()
+}
+
+#[tokio::test]
+async fn email_codes_sign_in_without_a_password() {
+    let app = app(true);
+    let admin = setup_admin(&app).await;
+    register(&app, "bob", "bob@example.com").await;
+    let (port, mails) = smtp_sink().await;
+    let r = call(
+        &app,
+        "PUT",
+        "/api/v1/system/notifications",
+        Some(&admin),
+        None,
+        json!({ "mail": { "enabled": true, "host": "127.0.0.1", "port": port, "security": "none", "from_address": "noreply@thorn.test" } }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // Off until the admin turns it on.
+    let off = post(
+        &app,
+        "/api/v1/auth/email-login/code",
+        None,
+        json!({ "account": "bob" }),
+    )
+    .await;
+    assert_eq!(off.status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        save_signin(&app, &admin, json!({ "email_code": true }))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let methods = call(&app, "GET", "/api/v1/auth/methods", None, None, Value::Null).await;
+    assert_eq!(methods.body["email_code"], true);
+
+    // Unknown accounts get the same answer and no mail.
+    let unknown = post(
+        &app,
+        "/api/v1/auth/email-login/code",
+        None,
+        json!({ "account": "nobody@example.com" }),
+    )
+    .await;
+    let sent = post(
+        &app,
+        "/api/v1/auth/email-login/code",
+        None,
+        json!({ "account": "BOB@example.com" }),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::OK);
+    assert_eq!(unknown.body["message"], sent.body["message"]);
+    for _ in 0..50 {
+        if !mails.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(mails.lock().unwrap().len(), 1);
+    let code = last_code(&mails);
+
+    let login = |code: String| {
+        post(
+            &app,
+            "/api/v1/auth/email-login",
+            None,
+            json!({ "account": "bob", "code": code }),
+        )
+    };
+    assert_eq!(login("000000".into()).await.status, StatusCode::BAD_REQUEST);
+    let ok = login(code.clone()).await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
+    assert_eq!(ok.body["user"]["username"], "bob");
+    assert_eq!(
+        login(code).await.status,
+        StatusCode::BAD_REQUEST,
+        "a code works once"
+    );
+}
+
+const RP_ID: &str = "panel.test";
+const ORIGIN: &str = "https://panel.test";
+
+fn client_data(kind: &str, challenge: &str) -> Vec<u8> {
+    json!({ "type": kind, "challenge": challenge, "origin": ORIGIN })
+        .to_string()
+        .into_bytes()
+}
+
+fn auth_data(flags: u8, count: u32, credential: Option<&[u8]>) -> Vec<u8> {
+    let mut d = Sha256::digest(RP_ID.as_bytes()).to_vec();
+    d.push(flags);
+    d.extend_from_slice(&count.to_be_bytes());
+    if let Some(id) = credential {
+        d.extend_from_slice(&[0; 16]);
+        d.extend_from_slice(&(id.len() as u16).to_be_bytes());
+        d.extend_from_slice(id);
+        d.push(0xa0);
+    }
+    d
+}
+
+#[tokio::test]
+async fn passkeys_sign_in_without_a_password_or_second_factor() {
+    use ring::rand::SystemRandom;
+    use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+    let b64 = |b: &[u8]| URL_SAFE_NO_PAD.encode(b);
+
+    let app = app(true);
+    let admin = setup_admin(&app).await;
+    let user = register(&app, "carol", "").await;
+    let refused = save_signin(&app, &admin, json!({ "passkey": true })).await;
+    assert_eq!(
+        refused.status,
+        StatusCode::BAD_REQUEST,
+        "needs the panel address"
+    );
+    let r = save_signin(
+        &app,
+        &admin,
+        json!({ "passkey": true, "public_url": "https://panel.test/" }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["public_url"], "https://panel.test");
+
+    let rng = SystemRandom::new();
+    let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+    let key =
+        EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+    let mut spki = vec![
+        0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08,
+        0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+    ];
+    spki.extend_from_slice(key.public_key().as_ref());
+    let cred = b"carol-phone";
+
+    let opts = post(
+        &app,
+        "/api/v1/auth/security/passkeys/options",
+        Some(&user),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(opts.status, StatusCode::OK, "{}", opts.body);
+    assert_eq!(opts.body["rp"]["id"], RP_ID);
+    let challenge = opts.body["challenge"].as_str().unwrap();
+    let added = post(
+        &app,
+        "/api/v1/auth/security/passkeys",
+        Some(&user),
+        json!({
+            "challenge_id": opts.body["challenge_id"], "name": "Phone",
+            "credential_id": b64(cred), "client_data_json": b64(&client_data("webauthn.create", challenge)),
+            "authenticator_data": b64(&auth_data(0x45, 0, Some(cred))), "public_key": b64(&spki), "algorithm": -7,
+        }),
+    )
+    .await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.body);
+    let passkey_id = added.body["id"].as_i64().unwrap();
+
+    // Two-step verification is on, but a passkey already is two factors.
+    let setup = post(
+        &app,
+        "/api/v1/auth/security/totp/setup",
+        Some(&user),
+        Value::Null,
+    )
+    .await;
+    let secret = setup.body["secret"].as_str().unwrap().to_string();
+    post(
+        &app,
+        "/api/v1/auth/security/totp/enable",
+        Some(&user),
+        json!({ "setup_id": setup.body["setup_id"], "code": app_code(&secret, 0) }),
+    )
+    .await;
+
+    let sign_in = |count: u32| {
+        let app = app.clone();
+        let key = &key;
+        let rng = &rng;
+        async move {
+            let opts = post(&app, "/api/v1/auth/passkey/options", None, Value::Null).await;
+            assert_eq!(opts.status, StatusCode::OK, "{}", opts.body);
+            let client = client_data("webauthn.get", opts.body["challenge"].as_str().unwrap());
+            let data = auth_data(0x05, count, None);
+            let mut message = data.clone();
+            message.extend_from_slice(&Sha256::digest(&client));
+            let sig = key.sign(rng, &message).unwrap();
+            post(
+                &app,
+                "/api/v1/auth/passkey/login",
+                None,
+                json!({
+                    "challenge_id": opts.body["challenge_id"], "credential_id": b64(cred),
+                    "client_data_json": b64(&client), "authenticator_data": b64(&data), "signature": b64(sig.as_ref()),
+                }),
+            )
+            .await
+        }
+    };
+    let ok = sign_in(1).await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
+    assert_eq!(ok.body["user"]["username"], "carol");
+    assert!(ok.body["token"].as_str().is_some());
+    // A counter that did not move means a cloned key.
+    assert_eq!(sign_in(1).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(sign_in(2).await.status, StatusCode::OK);
+
+    let removed = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/auth/security/passkeys/{passkey_id}"),
+        Some(&user),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(removed.status, StatusCode::OK);
+    assert_eq!(sign_in(3).await.status, StatusCode::UNAUTHORIZED);
+}
+
+/// A tiny OpenID provider: discovery, and a token endpoint that hands out whatever
+/// claims the test set last.
+async fn mock_idp() -> (String, Arc<Mutex<Value>>) {
+    use axum::routing::{get, post};
+    let claims: Arc<Mutex<Value>> = Arc::default();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let issuer = format!("http://{}", listener.local_addr().unwrap());
+    let disco = json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/authorize"),
+        "token_endpoint": format!("{issuer}/token"),
+        "token_endpoint_auth_methods_supported": ["client_secret_basic"],
+    });
+    let shared = claims.clone();
+    let router = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || async move { axum::Json(disco) }),
+        )
+        .route(
+            "/token",
+            post(move |headers: http::HeaderMap, body: String| async move {
+                let basic = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                // client_secret_basic as discovery says, with the PKCE verifier.
+                if basic
+                    != format!(
+                        "Basic {}",
+                        base64::engine::general_purpose::STANDARD.encode("thorn:s3cret")
+                    )
+                    || !body.contains("code_verifier=")
+                    || !body.contains("code=good")
+                {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({ "error": "invalid_client" })),
+                    );
+                }
+                let payload = URL_SAFE_NO_PAD.encode(shared.lock().unwrap().to_string());
+                (
+                    StatusCode::OK,
+                    axum::Json(
+                        json!({ "id_token": format!("e30.{payload}.sig"), "access_token": "at" }),
+                    ),
+                )
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    (issuer, claims)
+}
+
+fn query_param(url: &str, key: &str) -> String {
+    url.split(['?', '&'])
+        .find_map(|kv| kv.strip_prefix(&format!("{key}=")))
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Starts a sign-in (or a link, with a token) and comes back with `claims` from the
+/// provider. Returns where the callback sent the browser.
+async fn round_trip(
+    app: &axum::Router,
+    idp: &Arc<Mutex<Value>>,
+    issuer: &str,
+    token: Option<&str>,
+    claims: Value,
+    with_cookie: bool,
+) -> String {
+    let start_uri = if token.is_some() {
+        "/api/v1/auth/security/identities/sso/start"
+    } else {
+        "/api/v1/auth/external/sso/start"
+    };
+    let start = post(app, start_uri, token, json!({ "target": "portal" })).await;
+    assert_eq!(start.status, StatusCode::OK, "{}", start.body);
+    let url = start.body["url"].as_str().unwrap();
+    assert!(url.starts_with(&format!("{issuer}/authorize?")), "{url}");
+    assert_eq!(query_param(url, "code_challenge_method"), "S256");
+    let cookie = start.headers["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let mut claims = claims;
+    claims["nonce"] = json!(query_param(url, "nonce"));
+    *idp.lock().unwrap() = claims;
+    let state = query_param(url, "state");
+    let back = call(
+        app,
+        "GET",
+        &format!("/api/v1/auth/external/sso/callback?code=good&state={state}"),
+        None,
+        with_cookie.then_some(cookie.as_str()),
+        Value::Null,
+    )
+    .await;
+    assert!(back.status.is_redirection(), "{}", back.status);
+    back.headers["location"].to_str().unwrap().to_string()
+}
+
+async fn pick_up(app: &axum::Router, location: &str) -> Reply {
+    let handoff = location
+        .split("#handoff=")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no handoff: {location}"));
+    post(
+        app,
+        "/api/v1/auth/handoff",
+        None,
+        json!({ "handoff": handoff }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register() {
+    let app = app(true);
+    let admin = setup_admin(&app).await;
+    let dave = register(&app, "dave", "dave@example.com").await;
+    let (issuer, idp) = mock_idp().await;
+
+    let provider = |secret: &str, issuer: &str| {
+        json!({ "public_url": "https://panel.test", "providers": [{
+            "code": "sso", "kind": "oidc", "name": "Company SSO", "enabled": true,
+            "config": { "issuer": issuer, "client_id": "thorn", "client_secret": secret }
+        }] })
+    };
+    let saved = save_signin(&app, &admin, provider("s3cret", &issuer)).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let view = &saved.body["providers"][0];
+    assert!(
+        view["config"].get("client_secret").is_none(),
+        "secrets stay on the server"
+    );
+    assert_eq!(view["secrets_set"], json!(["client_secret"]));
+    assert_eq!(
+        view["callback_url"],
+        "https://panel.test/api/v1/auth/external/sso/callback"
+    );
+    // Saved again without the secret, it is kept; with another issuer it must be retyped.
+    assert_eq!(
+        save_signin(&app, &admin, provider("", &issuer))
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let moved = save_signin(&app, &admin, provider("", "https://elsewhere.example")).await;
+    assert_eq!(moved.status, StatusCode::BAD_REQUEST, "{}", moved.body);
+    let user_view = call(
+        &app,
+        "GET",
+        "/api/v1/system/signin",
+        Some(&dave),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(user_view.status, StatusCode::FORBIDDEN);
+    let methods = call(&app, "GET", "/api/v1/auth/methods", None, None, Value::Null).await;
+    assert_eq!(methods.body["providers"][0]["code"], "sso");
+
+    let claims = |sub: &str, email: &str, verified: bool| {
+        json!({ "iss": issuer, "aud": "thorn", "exp": now() + 300, "sub": sub, "email": email,
+                "email_verified": verified, "preferred_username": "Erin Q", "name": "Erin" })
+    };
+
+    // A verified address that belongs to an account signs in to it, and links it.
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        None,
+        claims("sub-dave", "DAVE@example.com", true),
+        true,
+    )
+    .await;
+    assert!(
+        to.starts_with("https://panel.test/auth/callback#handoff="),
+        "{to}"
+    );
+    let session = pick_up(&app, &to).await;
+    assert_eq!(session.status, StatusCode::OK, "{}", session.body);
+    assert_eq!(session.body["user"]["username"], "dave");
+    assert_eq!(
+        pick_up(&app, &to).await.status,
+        StatusCode::UNAUTHORIZED,
+        "a handoff works once"
+    );
+    let security = call(
+        &app,
+        "GET",
+        "/api/v1/auth/security",
+        Some(&dave),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        security.body["identities"][0]["provider_name"],
+        "Company SSO"
+    );
+    assert_eq!(security.body["linkable"], json!([]));
+
+    // Not without the cookie of the browser that started it.
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        None,
+        claims("sub-dave", "dave@example.com", true),
+        false,
+    )
+    .await;
+    assert!(to.contains("#error="), "{to}");
+
+    // An address the provider did not verify finds no one; registration is open, so
+    // this is a new account.
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        None,
+        claims("sub-erin", "dave@example.com", false),
+        true,
+    )
+    .await;
+    let erin = pick_up(&app, &to).await;
+    assert_eq!(erin.status, StatusCode::OK, "{}", erin.body);
+    assert_eq!(erin.body["user"]["username"], "erin_q");
+    assert_eq!(erin.body["user"]["email"], "");
+
+    // Linking from the profile, then signing in with it.
+    let frank = register(&app, "frank", "").await;
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        Some(&frank),
+        claims("sub-frank", "", false),
+        true,
+    )
+    .await;
+    let linked = pick_up(&app, &to).await;
+    assert_eq!(linked.body["linked"], "Company SSO", "{}", linked.body);
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        None,
+        claims("sub-frank", "", false),
+        true,
+    )
+    .await;
+    assert_eq!(pick_up(&app, &to).await.body["user"]["username"], "frank");
+    // An account linked to someone cannot be linked to another.
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        Some(&frank),
+        claims("sub-dave", "", false),
+        true,
+    )
+    .await;
+    assert!(to.contains("#error="), "{to}");
+
+    // Unlinked, the provider account is a stranger again.
+    let security = call(
+        &app,
+        "GET",
+        "/api/v1/auth/security",
+        Some(&frank),
+        None,
+        Value::Null,
+    )
+    .await;
+    let id = security.body["identities"][0]["id"].as_i64().unwrap();
+    let r = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/auth/security/identities/{id}"),
+        Some(&frank),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        None,
+        claims("sub-frank", "", false),
+        true,
+    )
+    .await;
+    assert_ne!(pick_up(&app, &to).await.body["user"]["username"], "frank");
+}
+
+#[tokio::test]
+async fn strangers_are_refused_while_registration_is_closed() {
+    let app = app(false);
+    let admin = setup_admin(&app).await;
+    let (issuer, idp) = mock_idp().await;
+    let r = save_signin(
+        &app,
+        &admin,
+        json!({ "public_url": "https://panel.test", "providers": [{
+        "code": "sso", "kind": "oidc", "name": "SSO", "enabled": true,
+        "config": { "issuer": issuer, "client_id": "thorn", "client_secret": "s3cret" } }] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let claims = json!({ "iss": issuer, "aud": "thorn", "exp": now() + 300, "sub": "x", "email": "x@example.com", "email_verified": true });
+    let to = round_trip(&app, &idp, &issuer, None, claims.clone(), true).await;
+    assert!(to.contains("#error="), "{to}");
+    // A token for another client is refused even for a known account.
+    let mut other = claims;
+    other["aud"] = json!("someone-else");
+    let to = round_trip(&app, &idp, &issuer, None, other, true).await;
+    assert!(to.contains("#error="), "{to}");
+}
+
+#[tokio::test]
+async fn telegram_widget_data_must_be_signed_with_the_bot_token() {
+    use ring::hmac;
+    let app = app(true);
+    let admin = setup_admin(&app).await;
+    let r = save_signin(
+        &app,
+        &admin,
+        json!({ "providers": [{
+        "code": "tg", "kind": "telegram", "name": "Telegram", "enabled": true,
+        "config": { "bot_username": "@thorn_bot", "bot_token": "123:abc" } }] }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let methods = call(&app, "GET", "/api/v1/auth/methods", None, None, Value::Null).await;
+    assert_eq!(methods.body["providers"][0]["telegram_bot"], "thorn_bot");
+    assert_eq!(methods.body["providers"][0]["flow"], "widget");
+
+    let sign = |token: &str, id: &str| {
+        let fields = [
+            ("auth_date", now().to_string()),
+            ("first_name", "Gus".into()),
+            ("id", id.into()),
+            ("username", "gus".into()),
+        ];
+        let check: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &Sha256::digest(token.as_bytes()));
+        let hash: String = hmac::sign(&key, check.join("\n").as_bytes())
+            .as_ref()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let mut data = serde_json::Map::new();
+        for (k, v) in fields {
+            data.insert(
+                k.into(),
+                if k == "id" {
+                    json!(v.parse::<i64>().unwrap())
+                } else {
+                    json!(v)
+                },
+            );
+        }
+        data.insert("hash".into(), json!(hash));
+        Value::Object(data)
+    };
+    let attempt = |data: Value| {
+        let app = app.clone();
+        async move {
+            let start = post(&app, "/api/v1/auth/external/tg/start", None, json!({})).await;
+            assert_eq!(start.status, StatusCode::OK, "{}", start.body);
+            assert!(start.body["url"].is_null());
+            let cookie = start.headers["set-cookie"]
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_string();
+            call(
+                &app,
+                "POST",
+                "/api/v1/auth/external/tg/widget",
+                None,
+                Some(&cookie),
+                json!({ "state": start.body["state"], "data": data }),
+            )
+            .await
+        }
+    };
+    let forged = attempt(sign("999:other", "7")).await;
+    assert_eq!(forged.status, StatusCode::BAD_REQUEST, "{}", forged.body);
+    let ok = attempt(sign("123:abc", "7")).await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
+    assert_eq!(ok.body["user"]["username"], "gus");
+    let again = attempt(sign("123:abc", "7")).await;
+    assert_eq!(
+        again.body["user"]["id"], ok.body["user"]["id"],
+        "the same Telegram account, the same user"
+    );
+}

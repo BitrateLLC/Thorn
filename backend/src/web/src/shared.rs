@@ -3,6 +3,8 @@
 pub mod agent_hub;
 pub mod embedded_frontend;
 pub mod errors;
+pub mod form;
+pub mod http_client;
 pub mod import_sqlite;
 pub mod logging;
 pub mod pbac;
@@ -11,3 +13,4 @@ pub mod rose_schema;
 pub mod security;
 pub mod startup;
 pub mod sync_queue;
+pub mod ttl_store;

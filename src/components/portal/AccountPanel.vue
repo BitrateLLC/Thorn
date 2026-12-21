@@ -8,6 +8,7 @@ import { formatTimeAgo } from '../../shared/utils/format'
 import EmailCodeInput from '../auth/EmailCodeInput.vue'
 import PasswordInput from '../auth/PasswordInput.vue'
 import { authApi } from '../../shared/api/modules/auth'
+import SecurityPanel from '../account/SecurityPanel.vue'
 import ModalShell from '../layout/ModalShell.vue'
 import FormField from '../ui/FormField.vue'
 
@@ -156,6 +157,18 @@ function savePassword() {
             <button type="button" class="portal-btn-outline" @click="open('password')">
                 {{ t('portal.account.changePassword') }}
             </button>
+        </section>
+
+        <section class="portal-card">
+            <div class="portal-card-head">
+                <div>
+                    <h2 class="portal-card-title">{{ t('security.title') }}</h2>
+                    <p class="portal-card-sub">{{ t('security.sub') }}</p>
+                </div>
+            </div>
+            <div class="px-6 pb-5">
+                <SecurityPanel />
+            </div>
         </section>
 
         <ModalShell

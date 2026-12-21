@@ -34,6 +34,9 @@ pub const TABLES: &[&str] = &[
     "tickets",
     "ticket_messages",
     "sub_endpoints",
+    "user_identities",
+    "user_passkeys",
+    "user_totp",
 ];
 
 /// Filled by the PostgreSQL baseline itself; the source's own rows replace them.

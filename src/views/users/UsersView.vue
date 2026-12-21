@@ -10,6 +10,7 @@ import Select from '../../components/ui/Select.vue'
 import RowActions from '../../components/ui/RowActions.vue'
 import type { CreateUserReq, PermissionGroupView, UpdateUserReq, UserView } from '../../shared/api/models'
 import { iamApi } from '../../shared/api/modules/iam'
+import { signinApi } from '../../shared/api/modules/signin'
 import { findModule } from '../../shared/constants/modules'
 import { formatTimeAgo } from '../../shared/utils/format'
 
@@ -135,6 +136,18 @@ async function handleDeleteUser(u: UserView) {
         await iamApi.deleteUser(u.id)
         pushToast('info', `已删除用户 ${u.username}`)
         await refreshAll()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    }
+}
+
+/** 用户的手机和恢复码都丢了时，由管理员关掉这个账户的两步验证 */
+async function handleResetTotp(u: UserView) {
+    const msg = `确定关闭「${u.display_name} (${u.username})」的两步验证？\n关闭后只用密码就能登录，之后可以重新开启。`
+    if (!window.confirm(msg)) return
+    try {
+        await signinApi.resetUserTotp(u.id)
+        pushToast('info', `已关闭 ${u.username} 的两步验证`)
     } catch (err) {
         pushToast('error', err instanceof Error ? err.message : String(err))
     }
@@ -284,6 +297,11 @@ onMounted(() => {
                                     <RowActions
                                         :items="[
                                             { label: '编辑', hidden: !canUpdateUser, onSelect: () => openEditUser(u) },
+                                            {
+                                                label: '重置两步验证',
+                                                hidden: !canUpdateUser,
+                                                onSelect: () => handleResetTotp(u),
+                                            },
                                             {
                                                 label: '删除',
                                                 danger: true,

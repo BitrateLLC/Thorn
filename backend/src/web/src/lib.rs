@@ -11,6 +11,7 @@ use modules::notify::repositories::NotifyRepository;
 use modules::payments::Payments;
 use modules::payments::gateway::PaymentGateways;
 use modules::payments::repositories::PaymentRepository;
+use modules::signin::Signin;
 use modules::subscriptions::repositories::SubscriptionRepository;
 use modules::system::repositories::{
     DashboardRepository, SiteSettingsRepository, SyncLogRepository,
@@ -51,6 +52,8 @@ pub struct AppState {
     pub allow_register: bool,
     pub login_limiter: LoginRateLimiter,
     pub notify: Notifier,
+    /// Passkeys, identity providers, email codes and two-step verification.
+    pub signin: Signin,
     /// How long an agent may stay silent before its session counts as dead.
     pub agent_idle_timeout: Duration,
 }
@@ -79,6 +82,7 @@ impl AppState {
                 gateways: PaymentGateways::new(modules::payments::providers::builtin()),
                 settings: PaymentRepository::new(conn.clone()),
             },
+            signin: Signin::new(conn.clone()),
             notify: Notifier::new(
                 NotifyRepository::new(conn.clone()),
                 SiteSettingsRepository::new(conn),
@@ -110,6 +114,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     let api_routes = Router::new()
         .merge(modules::agent::controller::routes())
         .merge(modules::iam::controller::routes())
+        .merge(modules::signin::controller::routes())
         .merge(modules::system::controller::routes())
         .merge(modules::machines::controller::routes())
         .merge(modules::nodes::controller::routes())

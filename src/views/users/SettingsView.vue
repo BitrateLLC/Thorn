@@ -4,6 +4,7 @@ import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import Switch from '../../components/ui/Switch.vue'
 import Select from '../../components/ui/Select.vue'
 import PaymentSettings from '../../components/settings/PaymentSettings.vue'
+import SigninSettings from '../../components/settings/SigninSettings.vue'
 // Monaco 体积较大，切到「模板管理」时再按需加载
 const TemplateManager = defineAsyncComponent(() => import('../../components/subscriptions/TemplateManager.vue'))
 import { useAuth } from '../../composables/useAuth'
@@ -21,11 +22,12 @@ const { pushToast } = useToast()
 const { hasPermission, user } = useAuth()
 const canUpdate = hasPermission('system:update')
 
-type SectionId = 'site' | 'security' | 'payment' | 'mail' | 'notify' | 'templates'
+type SectionId = 'site' | 'security' | 'signin' | 'payment' | 'mail' | 'notify' | 'templates'
 
 const sections: { id: SectionId; label: string; icon: string[] }[] = [
     { id: 'site', label: '站点设置', icon: ['M4 6h16v12H4z', 'M4 9h16'] },
     { id: 'security', label: '安全设置', icon: ['M12 3.5 19 6v5c0 4-2.9 7.3-7 8.5-4.1-1.2-7-4.5-7-8.5V6Z'] },
+    { id: 'signin', label: '登录方式', icon: ['M15 3.5h3.5v17H15', 'M10 16.5 14.5 12 10 7.5', 'M14.5 12H4'] },
     { id: 'payment', label: '支付设置', icon: ['M3.5 6.5h17v11h-17z', 'M3.5 10h17', 'M7 14.5h3'] },
     { id: 'mail', label: '邮件设置', icon: ['M3.5 6.5h17v11h-17z', 'm3.5 7 8.5 6 8.5-6'] },
     { id: 'notify', label: '通知设置', icon: ['M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z', 'M10 19a2 2 0 0 0 4 0'] },
@@ -158,6 +160,7 @@ async function sendTestTelegram() {
 }
 
 const paymentSettings = ref<InstanceType<typeof PaymentSettings> | null>(null)
+const signinSettings = ref<InstanceType<typeof SigninSettings> | null>(null)
 
 const saving = ref(false)
 async function save() {
@@ -170,6 +173,7 @@ async function save() {
         }
         applyNotify(await systemApi.updateNotifications(notify.value))
         await paymentSettings.value?.save()
+        await signinSettings.value?.save()
         pushToast('success', '系统设置已保存')
     } catch (err) {
         pushToast('error', `保存失败：${errorText(err)}`)
@@ -555,8 +559,9 @@ const sessionOptions = [
                             </div>
                         </div>
                     </section>
-                    <!-- 支付设置一直挂载：顶部「保存设置」也要保存它的站点地址 -->
+                    <!-- 支付和登录设置一直挂载：顶部「保存设置」也要保存它们的地址和开关 -->
                     <PaymentSettings v-show="active === 'payment'" ref="paymentSettings" :can-update="canUpdate" />
+                    <SigninSettings v-show="active === 'signin'" ref="signinSettings" :can-update="canUpdate" />
                 </div>
             </div>
         </main>

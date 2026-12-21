@@ -6,6 +6,7 @@ import type { AuthUserView } from '../shared/api/models'
 import { visibleModules } from '../shared/constants/modules'
 import AdminLayout from '../views/admin/AdminLayout.vue'
 import AdminLoginView from '../views/auth/AdminLoginView.vue'
+import AuthCallbackView from '../views/auth/AuthCallbackView.vue'
 import PortalLoginView from '../views/auth/PortalLoginView.vue'
 import SetupView from '../views/auth/SetupView.vue'
 import DashboardView from '../views/DashboardView.vue'
@@ -64,6 +65,12 @@ const routes: RouteRecordRaw[] = [
         name: 'portal-home',
         component: PortalView,
         meta: { area: 'portal', requiresAuth: true },
+    },
+    // 第三方登录跳回来的落地页
+    {
+        path: '/auth/callback',
+        name: 'auth-callback',
+        component: AuthCallbackView,
     },
     // 首次启动：创建第一个管理员
     {

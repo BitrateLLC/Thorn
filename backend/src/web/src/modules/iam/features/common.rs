@@ -49,6 +49,19 @@ pub(super) fn enforce_user_privilege_boundary(
 
 /// Refuses to let anyone but a super administrator manage the super administrators group or
 /// an admin group that can do more than they can themselves.
+/// The user `user_id`, if `actor` may manage that account: the same boundary as for
+/// editing it (no reaching into the super admin group or a stronger one).
+pub fn require_manageable_user(
+    state: &AppState,
+    actor: &AuthPrincipal,
+    user_id: i64,
+) -> AppResult<UserEntity> {
+    let user = state.iam.require_user(user_id)?;
+    let group = state.iam.require_group(user.group_id)?;
+    enforce_user_privilege_boundary(state, actor, Some(&group), &group)?;
+    Ok(user)
+}
+
 pub(super) fn enforce_group_within_actor(
     state: &AppState,
     actor: &AuthPrincipal,
@@ -265,7 +278,7 @@ pub(super) fn user_to_view(u: UserEntity, group: Option<&PermissionGroupEntity>)
     }
 }
 
-pub(super) fn validate_username(raw: &str) -> AppResult<String> {
+pub fn validate_username(raw: &str) -> AppResult<String> {
     let u = raw.trim().to_ascii_lowercase();
     if u.len() < 3 || u.len() > 48 {
         return Err(AppError::bad_request("用户名长度需在 3~48 个字符之间"));

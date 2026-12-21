@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import type { AuthConfigView, AuthUserView, SetupReq } from '../shared/api/models'
+import type { AuthConfigView, AuthSessionView, AuthUserView, SetupReq } from '../shared/api/models'
 import { authApi } from '../shared/api/modules/auth'
 import { getStoredToken, setStoredToken, setUnauthorizedHandler } from '../shared/http/client'
 import { resetPanelTrafficCache } from './usePanelStore'
@@ -44,6 +44,15 @@ export function clearAuthState() {
     resetPanelTrafficCache()
 }
 
+/** 任何一种登录方式拿到会话后都走这里 */
+export function applySession(res: AuthSessionView) {
+    resetPanelTrafficCache()
+    token.value = res.token
+    user.value = res.user
+    initialized.value = true
+    setStoredToken(res.token)
+}
+
 export async function ensureAuthLoaded(force = false): Promise<AuthUserView | null> {
     if (!force && initialized.value) return user.value
     if (!token.value) {
@@ -81,16 +90,6 @@ export function useAuth() {
         return user.value?.effective_permissions.includes(code) ?? false
     }
 
-    async function login(username: string, password: string, target: 'portal' | 'admin') {
-        const res = await authApi.login({ username, password, target })
-        resetPanelTrafficCache()
-        token.value = res.token
-        user.value = res.user
-        initialized.value = true
-        setStoredToken(res.token)
-        return res
-    }
-
     async function register(payload: {
         username: string
         display_name: string
@@ -99,22 +98,14 @@ export function useAuth() {
         email_code?: string
     }) {
         const res = await authApi.register(payload)
-        resetPanelTrafficCache()
-        token.value = res.token
-        user.value = res.user
-        initialized.value = true
-        setStoredToken(res.token)
+        applySession(res)
         return res
     }
 
     async function setup(payload: SetupReq) {
         const res = await authApi.setup(payload)
-        resetPanelTrafficCache()
-        token.value = res.token
-        user.value = res.user
-        initialized.value = true
+        applySession(res)
         setupPending.value = false
-        setStoredToken(res.token)
         return res
     }
 
@@ -150,7 +141,6 @@ export function useAuth() {
         canAccessPortal,
         hasPermission,
         ensureAuthLoaded,
-        login,
         register,
         setup,
         logout,

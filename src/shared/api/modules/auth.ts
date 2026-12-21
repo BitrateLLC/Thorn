@@ -3,12 +3,6 @@ import type { AuthConfigView, AuthSessionView, AuthUserView, EmailCodeSentView, 
 
 export const authApi = {
     getConfig: () => httpRequest<AuthConfigView>('/api/v1/auth/config', { skipAuth: true }),
-    login: (body: { username: string; password: string; target: 'portal' | 'admin' }) =>
-        httpRequest<AuthSessionView>('/api/v1/auth/login', {
-            method: 'POST',
-            body: JSON.stringify(body),
-            skipAuth: true,
-        }),
     register: (body: {
         username: string
         display_name: string

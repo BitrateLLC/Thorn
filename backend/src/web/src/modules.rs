@@ -5,6 +5,7 @@ pub mod machines;
 pub mod nodes;
 pub mod notify;
 pub mod payments;
+pub mod signin;
 pub mod subscriptions;
 pub mod system;
 pub mod tickets;

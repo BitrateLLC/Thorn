@@ -45,6 +45,11 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 rustls-pki-types = "1"                                                               # TLS ServerName / 证书类型
 webpki-roots = "1"                                                                   # Mozilla 根证书（Docker 镜像里也能用）
 
+# ---- 登录（Passkey、两步验证、第三方登录）----
+ring = "0.17"                                                                        # Passkey 签名校验、TOTP 和 Telegram 登录的 HMAC
+base64 = "0.22"                                                                      # WebAuthn 与 JWT 用的 base64url
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }          # 两步验证二维码（SVG）
+
 # ---- 结构化日志与观测 ----
 tracing = "0.1"                                                                      # 结构化事件与异步 Span 埋点
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }   # 日志过滤与 compact / JSON 格式化输出

@@ -3,6 +3,7 @@ import { siteName } from '../composables/useSite'
 import { authEn, authZh } from './auth'
 import { homeEn, homeZh } from './home'
 import { portalEn, portalZh } from './portal'
+import { signinEn, signinZh } from './signin'
 
 export type Locale = 'zh' | 'en'
 
@@ -232,8 +233,8 @@ const en: Dict = {
 }
 
 const messages: Record<Locale, Dict> = {
-    zh: { ...zh, ...homeZh, ...authZh, ...portalZh },
-    en: { ...en, ...homeEn, ...authEn, ...portalEn },
+    zh: { ...zh, ...homeZh, ...authZh, ...portalZh, ...signinZh },
+    en: { ...en, ...homeEn, ...authEn, ...portalEn, ...signinEn },
 }
 
 /** 翻译：读取 locale.value，模板中使用会建立响应式依赖 */

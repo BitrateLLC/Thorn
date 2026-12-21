@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Duration;
 use thorn_data::entities::SubOrderEntity;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -113,7 +112,7 @@ impl PaymentGateways {
     pub fn new(list: Vec<Arc<dyn PaymentGateway>>) -> Self {
         Self {
             list: Arc::new(list),
-            http: http_client(),
+            http: crate::shared::http_client::outbound(),
         }
     }
 
@@ -128,25 +127,6 @@ impl PaymentGateways {
     pub fn http(&self) -> &reqwest::Client {
         &self.http
     }
-}
-
-fn http_client() -> reqwest::Client {
-    let mut roots = rustls::RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
-        crate::modules::notify::telegram::crypto_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("ring supports the default TLS versions")
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    reqwest::Client::builder()
-        .tls_backend_preconfigured(tls)
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(25))
-        .user_agent(concat!("thorn-panel/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .expect("reqwest client with a preconfigured rustls backend")
 }
 
 /// 分 → `"35.00"`。

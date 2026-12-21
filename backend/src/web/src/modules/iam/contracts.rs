@@ -122,19 +122,6 @@ pub struct UpdateUserReq {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct LoginReq {
-    pub username: String,
-    pub password: String,
-    /// Login target: "portal" (default) or "admin" (requires admin permission group + admin:read PBAC policy).
-    #[serde(default = "default_target")]
-    pub target: String,
-}
-
-fn default_target() -> String {
-    "portal".to_string()
-}
-
-#[derive(Debug, Deserialize)]
 pub struct RegisterReq {
     pub username: String,
     #[serde(default)]
