@@ -90,6 +90,32 @@ export interface MachineView {
     updated_at: number
 }
 
+/** 升级失败或未执行的原因；host 表示由机器返回，原文在 error 里 */
+export type UpgradeReason = 'offline' | 'unsupported' | 'current' | 'stopped' | 'no_answer' | 'timeout' | 'host'
+
+export interface MachineUpgrade {
+    machine_id: string
+    /** Agent 是否支持从面板升级 */
+    supported: boolean
+    outdated: boolean
+    /** 面板启动以来的最近一次升级 */
+    job: {
+        state: 'queued' | 'running' | 'done' | 'failed' | 'skipped'
+        version: string
+        reason: UpgradeReason | null
+        error: string | null
+        at: number
+    } | null
+}
+
+export interface UpgradeOverview {
+    /** Rose 最新版本的标签；还没查到时为 null */
+    latest: string | null
+    checked_at: number | null
+    check_error: string | null
+    machines: MachineUpgrade[]
+}
+
 export interface NodeView {
     id: number
     /** Set on a forward route's entry listener, which only the route may change. */

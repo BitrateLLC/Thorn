@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import type { MachineView } from '../../shared/api/models'
+import type { MachineUpgrade, MachineView } from '../../shared/api/models'
 import { formatBytes, formatRate, formatTimeAgo } from '../../shared/utils/format'
 import { cpuUsage, diskUsage, memUsage } from '../../shared/utils/machineMetrics'
+import { isUpgrading, upgradeStatus } from '../../shared/utils/upgrade'
 import OsIcon from './OsIcon.vue'
 import RegionFlag from './RegionFlag.vue'
 import UsageBar from './UsageBar.vue'
@@ -10,6 +11,7 @@ import UsageBar from './UsageBar.vue'
 const props = defineProps<{
     machine: MachineView
     rate: { upBps: number; downBps: number } | null
+    upgrade: MachineUpgrade | null
     selected: boolean
     busy: boolean
 }>()
@@ -60,6 +62,7 @@ const expiry = computed(() => {
 
 const revision = computed(() => {
     const m = props.machine
+    if (isUpgrading(props.upgrade)) return { ...upgradeStatus(m, props.upgrade), title: '' }
     if (m.sync_status === 'failed') {
         return {
             text: '下发失败',

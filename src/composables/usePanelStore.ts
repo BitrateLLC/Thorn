@@ -6,10 +6,12 @@ import type {
     OverviewResponse,
     SyncLogView,
     UpdateNodeReq,
+    UpgradeOverview,
 } from '../shared/api/models'
 import { machineApi } from '../shared/api/modules/machines'
 import { nodeApi } from '../shared/api/modules/nodes'
 import { systemApi } from '../shared/api/modules/system'
+import { upgradeApi } from '../shared/api/modules/upgrades'
 import { useAuth } from './useAuth'
 import { useToast } from './useToast'
 
@@ -45,6 +47,7 @@ const { pushToast } = useToast()
 const overview = ref<OverviewResponse | null>(null)
 const machines = ref<MachineView[]>([])
 const nodes = ref<NodeView[]>([])
+const upgrades = ref<UpgradeOverview | null>(null)
 /** 后端单次最多返回 200 条，取满以便按类型筛选时有足够的历史 */
 const LOG_LIMIT = 200
 const logs = ref<SyncLogView[]>([])
@@ -148,6 +151,8 @@ const busyMachineId = ref<string | null>(null)
 const togglingNodeId = ref<number | null>(null)
 const savingMachine = ref(false)
 const savingNode = ref(false)
+const checkingUpgrades = ref(false)
+const startingUpgrades = ref(false)
 
 const selectedMachine = computed(() => machines.value.find((m) => m.machine_id === selectedMachineId.value) ?? null)
 
@@ -173,11 +178,12 @@ async function refreshAll(silent = false) {
         const canMachines = hasPermission('machines:read')
         const canNodes = hasPermission('nodes:read')
         const canLogs = hasPermission('logs:read')
-        const [ovRes, msRes, nsRes, lsRes] = await Promise.allSettled([
+        const [ovRes, msRes, nsRes, lsRes, upRes] = await Promise.allSettled([
             canMachines || canLogs ? systemApi.getOverview() : Promise.resolve(null),
             canMachines ? machineApi.list() : Promise.resolve([] as MachineView[]),
             canNodes ? nodeApi.list(mid) : Promise.resolve([] as NodeView[]),
             canLogs ? systemApi.listLogs(mid, LOG_LIMIT) : Promise.resolve([] as SyncLogView[]),
+            canMachines ? upgradeApi.get() : Promise.resolve(null),
         ])
 
         // Discard stale out-of-order response if user switched machines or triggered a newer refresh.
@@ -198,6 +204,8 @@ async function refreshAll(silent = false) {
         } else {
             failed.push(`机器(${msRes.reason instanceof Error ? msRes.reason.message : String(msRes.reason)})`)
         }
+
+        if (upRes.status === 'fulfilled') upgrades.value = upRes.value
 
         if (nsRes.status === 'fulfilled') nodes.value = nsRes.value
         else failed.push(`节点(${nsRes.reason instanceof Error ? nsRes.reason.message : String(nsRes.reason)})`)
@@ -330,6 +338,32 @@ async function forceReportMachine(m: MachineView) {
     }
 }
 
+async function checkUpgrades() {
+    checkingUpgrades.value = true
+    try {
+        upgrades.value = await upgradeApi.check()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        checkingUpgrades.value = false
+    }
+}
+
+async function startUpgrades(machineIds: string[]) {
+    const version = upgrades.value?.latest ?? ''
+    if (!window.confirm(`将 ${machineIds.length} 台机器升级到 ${version}？升级时这些机器上的连接会断开。`)) {
+        return
+    }
+    startingUpgrades.value = true
+    try {
+        upgrades.value = await upgradeApi.start(machineIds)
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        startingUpgrades.value = false
+    }
+}
+
 async function fetchDesiredState(machineId: string): Promise<Record<string, unknown> | null> {
     try {
         return await machineApi.getDesiredState(machineId)
@@ -451,6 +485,9 @@ export function usePanelStore() {
         traffic,
         nodes,
         logs,
+        upgrades,
+        checkingUpgrades,
+        startingUpgrades,
         selectedMachineId,
         selectedMachine,
         autoRefresh,
@@ -466,6 +503,8 @@ export function usePanelStore() {
         deleteMachine,
         syncMachine,
         forceReportMachine,
+        checkUpgrades,
+        startUpgrades,
         fetchDesiredState,
         fetchMachineLogs,
         createNode,

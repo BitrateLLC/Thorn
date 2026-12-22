@@ -5,6 +5,7 @@ import ModuleHeader from '../components/layout/ModuleHeader.vue'
 import AgentConnectModal from '../components/machines/AgentConnectModal.vue'
 import MachineDetailModal from '../components/machines/MachineDetailModal.vue'
 import MachineModal from '../components/machines/MachineModal.vue'
+import UpgradeModal from '../components/machines/UpgradeModal.vue'
 import DesiredStateModal from '../components/nodes/DesiredStateModal.vue'
 import NodeEditorModal from '../components/nodes/NodeEditorModal.vue'
 import { useAuth } from '../composables/useAuth'
@@ -46,6 +47,8 @@ const editingMachine = ref<MachineView | null>(null)
 const connectModalOpen = ref(false)
 const connectMachineId = ref<string | null>(null)
 
+const upgradeModalOpen = ref(false)
+
 const nodeModalOpen = ref(false)
 const editingNode = ref<NodeView | null>(null)
 
@@ -65,6 +68,10 @@ const connectMachine = computed(() => store.machines.value.find((m) => m.machine
 const detailMachine = computed(() => store.machines.value.find((m) => m.machine_id === detailMachineId.value) ?? null)
 
 const detailNodes = computed(() => store.nodes.value.filter((n) => n.machine_id === detailMachineId.value))
+
+const detailUpgrade = computed(
+    () => store.upgrades.value?.machines.find((u) => u.machine_id === detailMachineId.value) ?? null,
+)
 
 const detailTraffic = computed(() =>
     detailMachineId.value ? (store.traffic.value[detailMachineId.value] ?? null) : null,
@@ -202,7 +209,9 @@ async function handleUpdateNode(id: number, payload: UpdateNodeReq) {
             :overview="store.overview.value"
             :selected-machine-id="store.selectedMachineId.value"
             :busy-machine-id="store.busyMachineId.value"
+            :upgrades="store.upgrades.value"
             @create="openCreateMachine"
+            @upgrade="upgradeModalOpen = true"
             @select="store.selectMachine($event.machine_id)"
             @open="openMachineDetail"
             @edit="openEditMachine"
@@ -249,12 +258,24 @@ async function handleUpdateNode(id: number, payload: UpdateNodeReq) {
             :nodes="detailNodes"
             :logs="detailLogs"
             :traffic="detailTraffic"
+            :upgrade="detailUpgrade"
             @close="detailOpen = false"
             @sync="store.syncMachine"
             @connect="connectFromDetail"
             @force-report="store.forceReportMachine"
+            @upgrade="store.startUpgrades([$event.machine_id])"
             @edit="editFromDetail"
             @delete="deleteFromDetail" />
+
+        <UpgradeModal
+            :open="upgradeModalOpen"
+            :machines="store.machines.value"
+            :upgrades="store.upgrades.value"
+            :checking="store.checkingUpgrades.value"
+            :starting="store.startingUpgrades.value"
+            @close="upgradeModalOpen = false"
+            @check="store.checkUpgrades"
+            @start="store.startUpgrades" />
 
         <AgentConnectModal
             :open="connectModalOpen"

@@ -32,7 +32,9 @@ pub async fn handle_agent_message(
             host_info,
             protocols,
             transports,
+            self_upgrade,
         } => {
+            state.upgrades.set_supported(machine_id, self_upgrade);
             if let Some(b) = boot_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 *session_boot_id = Some(b.to_owned());
             }
@@ -88,6 +90,11 @@ pub async fn handle_agent_message(
                 state.sync.changed("machine address changed");
             }
             state.sync.resend(machine_id, "auto sync on hello");
+        }
+        AgentMessage::UpgradeStatus { id, status, error } => {
+            state
+                .upgrades
+                .report(state, machine_id, &id, &status, error);
         }
         AgentMessage::ReportMetrics {
             batch_id,

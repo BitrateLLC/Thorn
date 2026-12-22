@@ -17,6 +17,7 @@ use modules::system::repositories::{
     DashboardRepository, SiteSettingsRepository, SyncLogRepository,
 };
 use modules::tickets::repositories::TicketRepository;
+use modules::upgrades::Upgrades;
 use shared::agent_hub::AgentHub;
 use shared::errors::AppResult;
 use shared::security::LoginRateLimiter;
@@ -54,6 +55,8 @@ pub struct AppState {
     pub notify: Notifier,
     /// Passkeys, identity providers, email codes and two-step verification.
     pub signin: Signin,
+    /// Rose upgrades under way.
+    pub upgrades: Upgrades,
     /// How long an agent may stay silent before its session counts as dead.
     pub agent_idle_timeout: Duration,
 }
@@ -88,6 +91,7 @@ impl AppState {
                 SiteSettingsRepository::new(conn),
             ),
             hub: AgentHub::new(),
+            upgrades: Upgrades::default(),
             sync: SyncQueue::default(),
             trust_proxy,
             allow_register,
@@ -122,6 +126,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::notify::controller::routes())
         .merge(modules::payments::controller::routes())
         .merge(modules::tickets::controller::routes())
+        .merge(modules::upgrades::controller::routes())
         .with_state(state);
 
     let router = if let Some(dir) = static_dir {

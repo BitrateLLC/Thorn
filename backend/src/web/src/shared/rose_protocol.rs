@@ -96,6 +96,9 @@ pub enum AgentMessage {
         protocols: Vec<String>,
         #[serde(default, alias = "supported_transports")]
         transports: Vec<String>,
+        /// Whether the agent acts on `upgrade`; absent from agents that predate it.
+        #[serde(default)]
+        self_upgrade: bool,
     },
     ReportMetrics {
         batch_id: u64,
@@ -112,6 +115,15 @@ pub enum AgentMessage {
         /// Panel commands the agent could not apply; absent from agents that predate it.
         #[serde(default)]
         sync_errors: Vec<SyncErrorReport>,
+    },
+    /// Progress of the `upgrade` with this id. The last outcome is repeated after a
+    /// reconnect.
+    UpgradeStatus {
+        id: String,
+        /// `accepted`, `refused`, `failed` or `done`.
+        status: String,
+        #[serde(default)]
+        error: Option<String>,
     },
 }
 
@@ -240,6 +252,11 @@ pub enum PanelMessage {
         batch_id: u64,
     },
     ForceReport,
+    /// Move to official release `version`; answered with `upgrade_status`.
+    Upgrade {
+        id: String,
+        version: String,
+    },
 }
 
 /// Builds a canonical Rose `NodeSpec` JSON object ready for `sync_nodes`.

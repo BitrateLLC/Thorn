@@ -19,6 +19,8 @@ const EVENT_META: Record<string, SyncLogMeta> = {
     update_users: { label: '同步用户', category: 'dispatch', tone: 'primary' },
     force_report: { label: '请求上报', category: 'dispatch', tone: 'primary' },
     sync_recovered: { label: '下发恢复', category: 'dispatch', tone: 'success' },
+    upgrade: { label: '升级', category: 'dispatch', tone: 'primary' },
+    upgrade_failed: { label: '升级失败', category: 'error', tone: 'error' },
     sync_failed: { label: '下发失败', category: 'error', tone: 'error' },
     auth_failed: { label: '认证失败', category: 'error', tone: 'error' },
     machine_created: { label: '机器创建', category: 'other', tone: 'neutral' },
@@ -108,6 +110,18 @@ export function syncLogDetail(log: Pick<SyncLogView, 'event_type' | 'detail'>): 
         case 'force_report':
             if (d === 'requested immediate metrics report') return '已请求立即上报状态'
             return d === 'agent offline' ? 'Agent 离线，未能发出请求' : d
+        case 'upgrade':
+            m = /^upgraded to (\S+)$/.exec(d)
+            if (m) return `已升级到 ${m[1]}`
+            m = /^upgrade from (\S+) to (\S+) requested$/.exec(d)
+            return m ? `从 v${m[1]} 升级到 ${m[2]}` : d
+        case 'upgrade_failed':
+            // 冒号后面是机器返回的错误原文
+            return d
+                .replace(/^upgrade to (\S+) failed: /, '升级到 $1 失败：')
+                .replace(/^upgrade to (\S+) refused: /, '无法升级到 $1：')
+                .replace(/the agent did not answer$/, 'Agent 没有响应')
+                .replace(/no outcome reported in time$/, '等待结果超时')
         case 'auth_failed':
             if (d === 'missing Bearer token') return '请求未携带密钥'
             m = /^invalid token from (.+)$/.exec(d)

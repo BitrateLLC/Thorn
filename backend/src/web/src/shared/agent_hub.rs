@@ -39,6 +39,8 @@ pub struct Delivery {
 struct OutboxState {
     acks: VecDeque<u64>,
     force_report: bool,
+    /// Id and version of a requested upgrade.
+    upgrade: Option<(String, String)>,
     full: Option<PanelMessage>,
     users: BTreeMap<u64, Vec<Value>>,
     sent: Option<Arc<SentState>>,
@@ -67,6 +69,9 @@ impl Outbox {
         }
         if std::mem::take(&mut state.force_report) {
             return Some(PanelMessage::ForceReport);
+        }
+        if let Some((id, version)) = state.upgrade.take() {
+            return Some(PanelMessage::Upgrade { id, version });
         }
         if let Some(full) = state.full.take() {
             return Some(full);
@@ -228,11 +233,24 @@ impl AgentHub {
 
     /// Asks the machine's agent for a report right away.
     pub async fn force_report(&self, machine_id: &str) -> bool {
+        self.put(machine_id, |state| state.force_report = true)
+            .await
+    }
+
+    /// Asks the machine to upgrade to `version`; `id` names the request.
+    pub async fn upgrade(&self, machine_id: &str, id: &str, version: &str) -> bool {
+        let request = (id.to_string(), version.to_string());
+        self.put(machine_id, |state| state.upgrade = Some(request))
+            .await
+    }
+
+    /// Changes the outbox of the machine's session, if it has one.
+    async fn put(&self, machine_id: &str, change: impl FnOnce(&mut OutboxState)) -> bool {
         let session = self.sessions.read().await.get(machine_id).cloned();
         let Some(session) = session.filter(AgentSession::is_open) else {
             return false;
         };
-        session.outbox.put(|state| state.force_report = true);
+        session.outbox.put(change);
         true
     }
 }

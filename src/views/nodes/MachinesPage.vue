@@ -1,22 +1,26 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import MachineCard from '../../components/machines/MachineCard.vue'
 import OverviewBar from '../../components/nodes/OverviewBar.vue'
-import type { MachineView, OverviewResponse } from '../../shared/api/models'
+import type { MachineView, OverviewResponse, UpgradeOverview } from '../../shared/api/models'
+import { isUpgrading } from '../../shared/utils/upgrade'
 import { useAuth } from '../../composables/useAuth'
 
 /** 按钮级权限 */
 const { hasPermission: can } = useAuth()
 
-defineProps<{
+const props = defineProps<{
     machines: MachineView[]
     traffic: Record<string, { upBps: number; downBps: number }>
     overview: OverviewResponse | null
+    upgrades: UpgradeOverview | null
     selectedMachineId: string | null
     busyMachineId: string | null
 }>()
 
 const emit = defineEmits<{
     (e: 'create'): void
+    (e: 'upgrade'): void
     (e: 'select', machine: MachineView): void
     (e: 'open', machine: MachineView): void
     (e: 'edit', machine: MachineView): void
@@ -25,6 +29,10 @@ const emit = defineEmits<{
     (e: 'forceReport', machine: MachineView): void
     (e: 'delete', machine: MachineView): void
 }>()
+
+const upgradeById = computed(() => new Map(props.upgrades?.machines.map((u) => [u.machine_id, u])))
+const outdatedCount = computed(() => props.upgrades?.machines.filter((u) => u.outdated).length ?? 0)
+const upgrading = computed(() => props.upgrades?.machines.some(isUpgrading) ?? false)
 </script>
 
 <template>
@@ -36,22 +44,36 @@ const emit = defineEmits<{
                 <span class="text-[14px] font-semibold">机器</span>
                 <span class="num text-[13px] text-base-content/60">{{ machines.length }}</span>
             </div>
-            <button
-                v-if="can('machines:create')"
-                class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13px]"
-                @click="emit('create')">
-                <svg
-                    viewBox="0 0 24 24"
-                    class="h-3.5 w-3.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="2"
-                    stroke-linecap="round"
-                    aria-hidden="true">
-                    <path d="M12 5v14M5 12h14" />
-                </svg>
-                添加机器
-            </button>
+            <div class="flex items-center gap-2">
+                <button
+                    v-if="can('machines:update') && machines.length > 0"
+                    class="btn btn-ghost btn-sm h-9 min-h-9 px-3 text-[13px] font-normal"
+                    @click="emit('upgrade')">
+                    <span v-if="upgrading" class="loading loading-spinner loading-xs text-primary" />
+                    {{ upgrading ? '升级中' : '升级 Rose' }}
+                    <span
+                        v-if="!upgrading && outdatedCount > 0"
+                        class="num rounded-full bg-primary/10 px-1.5 text-[12px] text-primary">
+                        {{ outdatedCount }}
+                    </span>
+                </button>
+                <button
+                    v-if="can('machines:create')"
+                    class="btn btn-primary btn-sm h-9 min-h-9 px-3.5 text-[13px]"
+                    @click="emit('create')">
+                    <svg
+                        viewBox="0 0 24 24"
+                        class="h-3.5 w-3.5"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="2"
+                        stroke-linecap="round"
+                        aria-hidden="true">
+                        <path d="M12 5v14M5 12h14" />
+                    </svg>
+                    添加机器
+                </button>
+            </div>
         </div>
 
         <div v-if="machines.length > 0" class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
@@ -60,6 +82,7 @@ const emit = defineEmits<{
                 :key="m.machine_id"
                 :machine="m"
                 :rate="traffic[m.machine_id] ?? null"
+                :upgrade="upgradeById.get(m.machine_id) ?? null"
                 :selected="selectedMachineId === m.machine_id"
                 :busy="busyMachineId === m.machine_id"
                 @select="emit('select', $event)"

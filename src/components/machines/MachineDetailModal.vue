@@ -4,9 +4,10 @@ import ModalShell from '../layout/ModalShell.vue'
 import SyncLogPanel from '../nodes/SyncLogPanel.vue'
 import Segmented from '../ui/Segmented.vue'
 import UsageBar from './UsageBar.vue'
-import type { MachineView, NodeView, SyncErrorReport, SyncLogView } from '../../shared/api/models'
+import type { MachineUpgrade, MachineView, NodeView, SyncErrorReport, SyncLogView } from '../../shared/api/models'
 import { formatBytes, formatRate, formatTimeAgo, formatUptime } from '../../shared/utils/format'
 import { cpuUsage, diskUsage, memUsage, swapUsage } from '../../shared/utils/machineMetrics'
+import { canUpgrade, isUpgrading } from '../../shared/utils/upgrade'
 import { useAuth } from '../../composables/useAuth'
 
 /** 按钮级权限 */
@@ -17,6 +18,7 @@ const props = defineProps<{
     machine: MachineView | null
     nodes: NodeView[]
     logs: SyncLogView[]
+    upgrade: MachineUpgrade | null
     traffic: {
         upBps: number
         downBps: number
@@ -31,6 +33,7 @@ const emit = defineEmits<{
     (e: 'sync', machine: MachineView): void
     (e: 'connect', machine: MachineView): void
     (e: 'forceReport', machine: MachineView): void
+    (e: 'upgrade', machine: MachineView): void
     (e: 'edit', machine: MachineView): void
     (e: 'delete', machine: MachineView): void
 }>()
@@ -355,6 +358,13 @@ function syncErrorTitle(e: SyncErrorReport): string {
                         :disabled="!machine.online"
                         @click="emit('forceReport', machine)">
                         立即上报
+                    </button>
+                    <button
+                        v-if="can('machines:update') && (canUpgrade(machine, upgrade) || isUpgrading(upgrade))"
+                        class="btn btn-ghost btn-sm h-8 min-h-8 px-2.5 text-[13px] font-normal text-primary"
+                        :disabled="isUpgrading(upgrade)"
+                        @click="emit('upgrade', machine)">
+                        {{ isUpgrading(upgrade) ? '升级中' : '升级 Rose' }}
                     </button>
                     <button
                         v-if="can('machines:update')"
