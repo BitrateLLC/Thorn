@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useToast } from '../../composables/useToast'
 import type { Signin } from '../../composables/useSignin'
 import { useI18n } from '../../i18n'
 import { errorText } from '../../i18n/server'
+import { signinApi } from '../../shared/api/modules/signin'
+import { passkeysSupported } from '../../shared/webauthn'
 import FormField from '../ui/FormField.vue'
 
 /** 第一步登录成功、账户开了两步验证时，代替登录表单显示 */
@@ -19,6 +21,25 @@ const cleaned = computed(() => code.value.replace(/\s+/g, ''))
 const error = computed(() =>
     /^\d{6}$/.test(cleaned.value) || /^[a-z0-9]{4}-?[a-z0-9]{4}$/i.test(cleaned.value) ? '' : t('signin.mfa.err'),
 )
+
+/** Passkey 本身就算两个因素：手机不在身边时可以改用它，不必再输验证码 */
+const passkey = ref(false)
+onMounted(async () => {
+    if (!passkeysSupported()) return
+    try {
+        passkey.value = (await signinApi.methods()).passkey
+    } catch {
+        // 读不到就不显示这个选项
+    }
+})
+
+async function usePasskey() {
+    try {
+        await props.signin.passkey()
+    } catch (err) {
+        pushToast('error', errorText(err))
+    }
+}
 
 async function submit() {
     attempted.value = true
@@ -56,6 +77,14 @@ async function submit() {
             :disabled="signin.busy.value">
             <span v-if="signin.busy.value" class="loading loading-spinner loading-xs" />
             {{ t('signin.mfa.submit') }}
+        </button>
+        <button
+            v-if="passkey"
+            type="button"
+            class="btn h-11 min-h-11 w-full rounded-xl border-base-300 bg-base-100 text-[14px] font-normal shadow-none"
+            :disabled="signin.busy.value"
+            @click="usePasskey">
+            {{ t('signin.mfa.passkey') }}
         </button>
         <button
             type="button"

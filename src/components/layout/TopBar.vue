@@ -159,9 +159,8 @@ function goPortal() {
         <ModalShell
             :open="securityOpen"
             :title="t('security.title')"
-            :subtitle="t('security.sub')"
-            width="max-w-lg"
-            body-class="px-5 py-5"
+            width="max-w-xl"
+            body-class=""
             @close="securityOpen = false">
             <SecurityPanel v-if="securityOpen" />
         </ModalShell>

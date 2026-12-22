@@ -194,10 +194,6 @@ async function saveDraft() {
     <section class="flex flex-col gap-5">
         <div class="panel p-5">
             <h2 class="text-[16px] font-semibold">登录方式</h2>
-            <p class="sub mt-1 !text-[12.5px]">
-                除了用户名和密码，还可以让用户用 Passkey、邮箱验证码或第三方账户登录。用户自己的两步验证、Passkey
-                和绑定在「个人资料 → 登录与安全」里管理。
-            </p>
         </div>
 
         <div class="panel divide-y divide-base-300/60">
@@ -219,38 +215,20 @@ async function saveDraft() {
                         填入当前地址
                     </button>
                 </div>
-                <p class="sub mt-1.5 !text-[12px]">
-                    用户在浏览器里打开面板的地址。第三方登录的回调地址由它拼出，Passkey 也绑定在这个域名上——改了域名，已添加的 Passkey 就不能用了。
-                </p>
             </div>
             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                <div class="min-w-0">
-                    <div class="text-[13.5px] font-medium">Passkey 登录</div>
-                    <p class="sub mt-1 !text-[12.5px]">
-                        用户在个人资料里添加 Passkey 后，可以用指纹、面容或设备 PIN 直接登录，免密码、免两步验证。需要 HTTPS。
-                    </p>
-                </div>
+                <div class="min-w-0 text-[13.5px] font-medium">Passkey 登录</div>
                 <Switch v-model="passkey" label="Passkey 登录" :disabled="!canUpdate" />
             </div>
             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                <div class="min-w-0">
-                    <div class="text-[13.5px] font-medium">邮箱验证码登录</div>
-                    <p class="sub mt-1 !text-[12.5px]">
-                        把一次性验证码发到账户绑定的邮箱来登录。需要先在「邮件设置」里开启发信。开了两步验证的账户还要再输入验证码。
-                    </p>
-                </div>
+                <div class="min-w-0 text-[13.5px] font-medium">邮箱验证码登录</div>
                 <Switch v-model="emailCode" label="邮箱验证码登录" :disabled="!canUpdate" />
             </div>
         </div>
 
         <div class="panel overflow-hidden">
             <div class="flex items-center justify-between gap-3 border-b border-base-300/60 px-5 py-3">
-                <div class="text-[13.5px] font-medium">
-                    第三方登录
-                    <span class="num ml-1 text-[12px] font-normal text-base-content/50">
-                        {{ providers.filter((p) => p.enabled).length }} / {{ providers.length }} 已启用
-                    </span>
-                </div>
+                <div class="text-[13.5px] font-medium">第三方登录</div>
                 <button
                     v-if="canUpdate"
                     type="button"
@@ -260,35 +238,14 @@ async function saveDraft() {
                     + 添加登录方式
                 </button>
             </div>
-            <p class="border-b border-base-300/60 px-5 py-2.5 text-[12px] text-base-content/60">
-                第三方账户第一次登录时：已绑定的直接登录；提供方验证过的邮箱和某个账户一致时登录该账户并自动绑定；
-                都不是时，开放注册就自动创建新账户，否则拒绝。管理员账户也能用第三方登录，后台权限检查不变。
-            </p>
             <div
                 v-if="loaded && providers.length === 0"
                 class="px-5 py-10 text-center text-[12.5px] text-base-content/55">
                 还没有第三方登录。
             </div>
             <ul class="divide-y divide-base-300/60">
-                <li v-for="p in providers" :key="p.code" class="flex flex-wrap items-start gap-x-4 gap-y-2 px-5 py-4">
-                    <div class="min-w-0 flex-1 basis-64">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <span class="text-[14px] font-medium">{{ p.name }}</span>
-                            <span class="rounded bg-base-content/[0.07] px-1.5 py-0.5 text-[11px] text-base-content/65">
-                                {{ kindOf(p.kind)?.label ?? p.kind }}
-                            </span>
-                            <span class="num text-[11.5px] text-base-content/45">{{ p.code }}</span>
-                        </div>
-                        <div v-if="p.callback_url" class="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11.5px]">
-                            <span class="shrink-0 text-base-content/50">回调地址</span>
-                            <code class="num truncate rounded bg-base-content/[0.05] px-1.5 py-0.5 text-base-content/75">
-                                {{ p.callback_url }}
-                            </code>
-                            <button type="button" class="act shrink-0 !text-primary" @click="copy(p.callback_url)">
-                                {{ copied === p.callback_url ? '已复制' : '复制' }}
-                            </button>
-                        </div>
-                    </div>
+                <li v-for="p in providers" :key="p.code" class="flex items-center justify-between gap-4 px-5 py-4">
+                    <span class="min-w-0 truncate text-[14px] font-medium">{{ p.name }}</span>
                     <div class="flex shrink-0 items-center gap-3">
                         <Switch
                             :model-value="p.enabled"

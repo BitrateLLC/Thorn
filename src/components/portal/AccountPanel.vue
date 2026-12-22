@@ -161,14 +161,9 @@ function savePassword() {
 
         <section class="portal-card">
             <div class="portal-card-head">
-                <div>
-                    <h2 class="portal-card-title">{{ t('security.title') }}</h2>
-                    <p class="portal-card-sub">{{ t('security.sub') }}</p>
-                </div>
+                <h2 class="portal-card-title">{{ t('security.title') }}</h2>
             </div>
-            <div class="px-6 pb-5">
-                <SecurityPanel />
-            </div>
+            <SecurityPanel />
         </section>
 
         <ModalShell

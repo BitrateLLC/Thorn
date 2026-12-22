@@ -14,9 +14,11 @@ import {
 } from '../../shared/api/modules/signin'
 import { formatTimeAgo } from '../../shared/utils/format'
 import { createPasskey, isCancelled, passkeysSupported } from '../../shared/webauthn'
+import ProviderIcon from '../auth/ProviderIcon.vue'
 import TelegramLogin from '../auth/TelegramLogin.vue'
 import ModalShell from '../layout/ModalShell.vue'
 import FormField from '../ui/FormField.vue'
+import SecuritySection from './SecuritySection.vue'
 
 /** 个人资料里的「登录与安全」：Passkey、两步验证、绑定的第三方账户。用户中心和后台共用。 */
 const { user } = useAuth()
@@ -53,6 +55,12 @@ async function run(fn: () => Promise<unknown>, done?: string) {
 
 // ---- Passkey ----
 const canAddPasskey = computed(() => Boolean(view.value?.passkey_enabled) && passkeysSupported())
+/** 已经有 Passkey 时不再重复介绍它是什么 */
+const passkeySub = computed(() => {
+    if (!view.value) return ''
+    if (!view.value.passkey_enabled) return t('security.passkeys.off')
+    return view.value.passkeys.length ? '' : t('security.passkeys.sub')
+})
 const passkeyDialog = ref(false)
 const passkeyName = ref('')
 
@@ -79,6 +87,12 @@ function removePasskey(id: number, name: string) {
 const setup = ref<TotpSetupView | null>(null)
 const setupCode = ref('')
 const recoveryCodes = ref<string[]>([])
+const totpSub = computed(() => {
+    if (!view.value) return ''
+    return view.value.totp_enabled
+        ? t('security.totp.left', { n: view.value.recovery_codes_left })
+        : t('security.totp.off')
+})
 /** 关闭或重新生成恢复码前，要先输入一个当前验证码 */
 const confirmFor = ref<'disable' | 'regen' | null>(null)
 const confirmCode = ref('')
@@ -164,119 +178,98 @@ const timeOrNever = (ts: number | null) =>
 </script>
 
 <template>
-    <div class="flex flex-col divide-y divide-base-300/60">
-        <!-- Passkey -->
-        <div class="flex flex-col gap-3 py-4 first:pt-0">
-            <div class="flex flex-wrap items-start gap-3">
-                <div class="min-w-0 flex-1 basis-56">
-                    <div class="text-[14.5px] font-medium">{{ t('security.passkeys') }}</div>
-                    <p class="mt-0.5 text-[12.5px] text-base-content/60">
-                        {{ view && !view.passkey_enabled ? t('security.passkeys.off') : t('security.passkeys.sub') }}
-                    </p>
-                </div>
-                <button
-                    v-if="canAddPasskey"
-                    type="button"
-                    class="btn btn-sm h-8 min-h-8 border-base-300 bg-base-100 font-normal shadow-none"
-                    :disabled="busy"
-                    @click="openPasskey">
+    <div class="divide-y divide-base-300/60">
+        <SecuritySection :title="t('security.passkeys')" :sub="passkeySub">
+            <template #icon>
+                <circle cx="8" cy="15" r="4.5" />
+                <path d="m11.2 11.8 8.3-8.3M16 7l3 3" />
+            </template>
+            <template v-if="canAddPasskey" #actions>
+                <button type="button" class="portal-btn-outline" :disabled="busy" @click="openPasskey">
                     {{ t('security.passkeys.add') }}
                 </button>
-            </div>
-            <ul v-if="view?.passkeys.length" class="flex flex-col gap-1.5">
-                <li
-                    v-for="p in view.passkeys"
-                    :key="p.id"
-                    class="flex items-center gap-3 rounded-lg bg-base-content/[0.035] px-3 py-2 text-[13px]">
-                    <span class="min-w-0 flex-1 truncate font-medium">{{ p.name }}</span>
-                    <span class="shrink-0 text-[12px] text-base-content/50">{{ timeOrNever(p.last_used_at) }}</span>
-                    <button
-                        type="button"
-                        class="shrink-0 text-[12.5px] text-error/80 hover:text-error hover:underline"
-                        :disabled="busy"
-                        @click="removePasskey(p.id, p.name)">
+            </template>
+            <template v-if="view?.passkeys.length" #default>
+                <li v-for="p in view.passkeys" :key="p.id" class="security-row">
+                    <div class="min-w-0 flex-1">
+                        <div class="truncate text-[14px] font-medium">{{ p.name }}</div>
+                        <div class="mt-0.5 text-[12.5px] text-base-content/55">{{ timeOrNever(p.last_used_at) }}</div>
+                    </div>
+                    <button type="button" class="security-remove" :disabled="busy" @click="removePasskey(p.id, p.name)">
                         {{ t('security.passkeys.remove') }}
                     </button>
                 </li>
-            </ul>
-        </div>
+            </template>
+        </SecuritySection>
 
-        <!-- 两步验证 -->
-        <div class="flex flex-wrap items-start gap-3 py-4">
-            <div class="min-w-0 flex-1 basis-56">
-                <div class="text-[14.5px] font-medium">{{ t('security.totp') }}</div>
-                <p class="mt-0.5 text-[12.5px]" :class="view?.totp_enabled ? 'text-success' : 'text-base-content/60'">
-                    {{
-                        view?.totp_enabled
-                            ? t('security.totp.on', { n: view.recovery_codes_left })
-                            : t('security.totp.off')
-                    }}
-                </p>
-            </div>
-            <template v-if="view?.totp_enabled">
-                <button
-                    type="button"
-                    class="btn btn-sm h-8 min-h-8 border-base-300 bg-base-100 font-normal shadow-none"
-                    :disabled="busy"
-                    @click="askCode('regen')">
-                    {{ t('security.totp.regen') }}
-                </button>
-                <button
-                    type="button"
-                    class="btn btn-sm h-8 min-h-8 border-base-300 bg-base-100 font-normal text-error shadow-none"
-                    :disabled="busy"
-                    @click="askCode('disable')">
-                    {{ t('security.totp.disable') }}
+        <SecuritySection
+            :title="t('security.totp')"
+            :badge="view?.totp_enabled ? t('security.totp.on') : ''"
+            :sub="totpSub">
+            <template #icon>
+                <rect x="6.5" y="2.5" width="11" height="19" rx="2.5" />
+                <path d="m9.5 12 1.8 1.8 3.4-3.6" />
+            </template>
+            <template v-if="view" #actions>
+                <template v-if="view.totp_enabled">
+                    <button type="button" class="portal-btn-outline" :disabled="busy" @click="askCode('regen')">
+                        {{ t('security.totp.regen') }}
+                    </button>
+                    <button type="button" class="security-remove" :disabled="busy" @click="askCode('disable')">
+                        {{ t('security.totp.disable') }}
+                    </button>
+                </template>
+                <button v-else type="button" class="portal-btn-outline" :disabled="busy" @click="startTotp">
+                    {{ t('security.totp.enable') }}
                 </button>
             </template>
-            <button
-                v-else-if="view"
-                type="button"
-                class="btn btn-primary btn-sm h-8 min-h-8"
-                :disabled="busy"
-                @click="startTotp">
-                {{ t('security.totp.enable') }}
-            </button>
-        </div>
+        </SecuritySection>
 
-        <!-- 第三方账户 -->
-        <div v-if="view && (view.identities.length || view.linkable.length)" class="flex flex-col gap-3 py-4 last:pb-0">
-            <div>
-                <div class="text-[14.5px] font-medium">{{ t('security.identities') }}</div>
-                <p class="mt-0.5 text-[12.5px] text-base-content/60">{{ t('security.identities.sub') }}</p>
-            </div>
-            <ul v-if="view.identities.length" class="flex flex-col gap-1.5">
-                <li
-                    v-for="i in view.identities"
-                    :key="i.id"
-                    class="flex items-center gap-3 rounded-lg bg-base-content/[0.035] px-3 py-2 text-[13px]">
-                    <span class="shrink-0 font-medium">
+        <!-- 已绑定的在前，还能绑定的接在后面 -->
+        <SecuritySection
+            v-if="view && (view.identities.length || view.linkable.length)"
+            :title="t('security.identities')"
+            :sub="view.identities.length ? '' : t('security.identities.sub')">
+            <template #icon>
+                <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3A4.5 4.5 0 0 0 13 4.6l-1 1" />
+                <path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />
+            </template>
+            <li v-for="i in view.identities" :key="i.id" class="security-row">
+                <ProviderIcon :kind="i.kind" class="text-base-content/70" />
+                <div class="min-w-0 flex-1">
+                    <div class="truncate text-[14px] font-medium">
                         {{ i.provider_name || t('security.identities.removedProvider') }}
-                    </span>
-                    <span class="min-w-0 flex-1 truncate text-base-content/60">{{ i.email || i.display_name }}</span>
-                    <button
-                        type="button"
-                        class="shrink-0 text-[12.5px] text-error/80 hover:text-error hover:underline"
-                        :disabled="busy"
-                        @click="unlink(i.id, i.provider_name || i.provider)">
-                        {{ t('security.identities.unlink') }}
-                    </button>
-                </li>
-            </ul>
-            <div v-if="view.linkable.length" class="flex flex-wrap items-center gap-2">
-                <template v-for="p in view.linkable" :key="p.code">
-                    <button
-                        v-if="p.flow === 'redirect'"
-                        type="button"
-                        class="btn btn-sm h-8 min-h-8 border-base-300 bg-base-100 font-normal shadow-none"
-                        :disabled="busy"
-                        @click="linkRedirect(p)">
-                        {{ t('security.identities.link', { name: p.name }) }}
-                    </button>
-                    <TelegramLogin v-else-if="p.telegram_bot" :bot="p.telegram_bot" @auth="(d) => linkWidget(p, d)" />
-                </template>
-            </div>
-        </div>
+                    </div>
+                    <div v-if="i.email || i.display_name" class="mt-0.5 truncate text-[12.5px] text-base-content/55">
+                        {{ i.email || i.display_name }}
+                    </div>
+                </div>
+                <button
+                    type="button"
+                    class="security-remove"
+                    :disabled="busy"
+                    @click="unlink(i.id, i.provider_name || i.provider)">
+                    {{ t('security.identities.unlink') }}
+                </button>
+            </li>
+            <li v-for="p in view.linkable" :key="p.code" class="security-row">
+                <ProviderIcon :kind="p.kind" class="text-base-content/35" />
+                <div class="min-w-0 flex-1">
+                    <div class="truncate text-[14px] font-medium">{{ p.name }}</div>
+                    <div class="mt-0.5 text-[12.5px] text-base-content/55">{{ t('security.identities.none') }}</div>
+                </div>
+                <button
+                    v-if="p.flow === 'redirect'"
+                    type="button"
+                    class="portal-btn-ghost"
+                    :aria-label="`${t('security.identities.link')} ${p.name}`"
+                    :disabled="busy"
+                    @click="linkRedirect(p)">
+                    {{ t('security.identities.link') }}
+                </button>
+                <TelegramLogin v-else-if="p.telegram_bot" :bot="p.telegram_bot" @auth="(d) => linkWidget(p, d)" />
+            </li>
+        </SecuritySection>
 
         <!-- 添加 Passkey -->
         <ModalShell
