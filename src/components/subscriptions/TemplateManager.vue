@@ -101,7 +101,6 @@ onMounted(load)
         <!-- 区块标题 -->
         <div>
             <h2 class="text-[16px] font-semibold">订阅模板</h2>
-            <p class="sub mt-1 !text-[12.5px]">配置各个客户端的订阅模板</p>
         </div>
 
         <!-- 客户端标签 -->

@@ -198,18 +198,7 @@ const sessionOptions = [
 
 <template>
     <div class="flex min-h-full flex-col">
-        <ModuleHeader title="系统设置">
-            <template #actions>
-                <button
-                    v-if="canUpdate"
-                    type="button"
-                    class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]"
-                    :disabled="saving"
-                    @click="save">
-                    保存设置
-                </button>
-            </template>
-        </ModuleHeader>
+        <ModuleHeader title="系统设置" />
 
         <main class="page-shell flex flex-1 flex-col pt-4 pb-5">
             <div class="flex flex-col gap-4 lg:flex-row lg:items-start">
@@ -244,14 +233,27 @@ const sessionOptions = [
                 </aside>
 
                 <!-- 右侧表单 -->
-                <div ref="scrollBox" class="min-w-0 flex-1">
-                    <!-- 站点设置 -->
-                    <section v-if="active === 'site'" class="flex flex-col gap-5">
-                        <div class="panel p-5">
-                            <h2 class="text-[16px] font-semibold">站点设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">站点名称与订阅链接使用的地址。</p>
-                        </div>
+                <div
+                    ref="scrollBox"
+                    class="flex w-full min-w-0 flex-1 flex-col gap-4"
+                    :class="{ 'lg:max-w-2xl': active !== 'templates' }">
+                    <!-- 模板管理有自己的标题和保存按钮 -->
+                    <div
+                        v-if="active !== 'templates'"
+                        class="panel flex min-h-14 items-center justify-between gap-4 px-5 py-3">
+                        <h2 class="text-[16px] font-semibold">{{ sections.find((s) => s.id === active)?.label }}</h2>
+                        <button
+                            v-if="canUpdate"
+                            type="button"
+                            class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]"
+                            :disabled="saving"
+                            @click="save">
+                            保存设置
+                        </button>
+                    </div>
 
+                    <!-- 站点设置 -->
+                    <section v-if="active === 'site'" class="flex flex-col gap-4">
                         <div v-if="site" class="panel divide-y divide-base-300/60">
                             <div class="px-5 py-4">
                                 <label class="field-label !text-[13px] !normal-case">站点名称</label>
@@ -259,74 +261,46 @@ const sessionOptions = [
                                     v-model="site.site_name"
                                     type="text"
                                     maxlength="40"
-                                    class="input input-sm w-full"
+                                    class="input input-sm w-full sm:max-w-md"
                                     placeholder="Thorn" />
-                                <p class="sub mt-1.5 !text-[12.5px]">
-                                    显示在浏览器标题、页面标识和登录页；没填发件人名称时，邮件也用它署名。
-                                </p>
                             </div>
                             <div class="px-5 py-4">
                                 <label class="field-label !text-[13px] !normal-case">订阅域名</label>
                                 <input
                                     v-model="site.sub_base"
                                     type="url"
-                                    class="input input-sm num w-full"
+                                    class="input input-sm num w-full sm:max-w-md"
                                     placeholder="https://sub.example.com" />
-                                <p class="sub mt-1.5 !text-[12.5px]">
-                                    复制订阅链接时使用的地址，需要先把这个域名反向代理到面板。留空则用当前访问的地址。
-                                </p>
                             </div>
                         </div>
                     </section>
 
                     <!-- 安全设置 -->
-                    <section v-else-if="active === 'security'" class="flex flex-col gap-5">
-                        <div class="panel p-5">
-                            <h2 class="text-[16px] font-semibold">安全设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">登录会话、失败锁定与注册。</p>
-                        </div>
+                    <section v-else-if="active === 'security'" class="flex flex-col gap-4">
                         <div v-if="site" class="panel divide-y divide-base-300/60">
                             <div class="px-5 py-4">
                                 <label class="field-label !text-[13px] !normal-case">登录会话有效期</label>
                                 <Select v-model="site.session_days" :options="sessionOptions" class="w-40" />
-                                <p class="sub mt-1.5 !text-[12.5px]">
-                                    超过有效期需要重新登录，建议 7 天。只影响保存之后的登录。
-                                </p>
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">登录失败锁定</div>
-                                    <p class="sub mt-1 !text-[12.5px]">
-                                        同一来源对同一账户失败 10 次后锁定 60 秒，建议保持开启。
-                                    </p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">登录失败锁定</div>
                                 <Switch v-model="site.login_lock" label="登录失败锁定" />
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">开放自助注册</div>
-                                    <p class="sub mt-1 !text-[12.5px]">关闭后只能由管理员创建用户。</p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">开放自助注册</div>
                                 <Switch v-model="site.register_open" label="开放自助注册" />
                             </div>
                         </div>
                     </section>
 
                     <!-- 邮件设置 -->
-                    <section v-else-if="active === 'mail'" class="flex flex-col gap-5">
-                        <div class="panel p-5">
-                            <h2 class="text-[16px] font-semibold">邮件设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">通过 SMTP 给用户发送订阅到期提醒等邮件。</p>
-                        </div>
+                    <section v-else-if="active === 'mail'" class="flex flex-col gap-4">
                         <div class="panel divide-y divide-base-300/60">
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">启用邮件发送</div>
-                                    <p class="sub mt-1 !text-[12.5px]">关闭时不会发出任何邮件，测试邮件除外。</p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">启用邮件发送</div>
                                 <Switch v-model="notify.mail.enabled" label="启用邮件发送" />
                             </div>
-                            <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_9rem_13rem]">
+                            <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-[minmax(0,1fr)_6rem_12rem]">
                                 <div>
                                     <label class="field-label !text-[13px] !normal-case">SMTP 主机</label>
                                     <input
@@ -405,7 +379,6 @@ const sessionOptions = [
                                         发送测试邮件
                                     </button>
                                 </div>
-                                <p class="sub mt-1.5 !text-[12.5px]">使用当前页面上的设置发送，不需要先保存。</p>
                             </div>
                         </div>
                         <div class="panel divide-y divide-base-300/60">
@@ -413,30 +386,15 @@ const sessionOptions = [
                                 <h3 class="text-[14px] font-semibold">邮件用途</h3>
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">注册时验证邮箱</div>
-                                    <p class="sub mt-1 !text-[12.5px]">
-                                        新用户注册必须填写邮箱，并输入发到邮箱的验证码。开启邮件后，用户还可以用邮箱找回密码，换绑邮箱也需要验证。
-                                    </p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">注册时验证邮箱</div>
                                 <Switch v-model="notify.mail.verify_register" label="注册时验证邮箱" />
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">工单回复通知</div>
-                                    <p class="sub mt-1 !text-[12.5px]">
-                                        客服回复工单后，给填写了邮箱的用户发邮件提醒。
-                                    </p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">工单回复通知</div>
                                 <Switch v-model="notify.events.ticket_reply" label="工单回复通知" />
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">订阅到期提醒</div>
-                                    <p class="sub mt-1 !text-[12.5px]">
-                                        给填写了邮箱的用户发提醒；同一个到期时间只提醒一次，续费后会重新提醒。
-                                    </p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">订阅到期提醒</div>
                                 <Switch v-model="notify.events.expiry_reminder" label="订阅到期提醒" />
                             </div>
                             <div v-if="notify.events.expiry_reminder" class="px-5 py-4">
@@ -458,19 +416,10 @@ const sessionOptions = [
                     <TemplateManager v-else-if="active === 'templates'" />
 
                     <!-- 通知设置 -->
-                    <section v-else-if="active === 'notify'" class="flex flex-col gap-5">
-                        <div class="panel p-5">
-                            <h2 class="text-[16px] font-semibold">通知设置</h2>
-                            <p class="sub mt-1 !text-[12.5px]">
-                                通过 Telegram 机器人向管理员推送机器离线、下发失败与新订单。
-                            </p>
-                        </div>
+                    <section v-else-if="active === 'notify'" class="flex flex-col gap-4">
                         <div class="panel divide-y divide-base-300/60">
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">启用 Telegram 通知</div>
-                                    <p class="sub mt-1 !text-[12.5px]">关闭时不会推送任何消息，测试消息除外。</p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">启用 Telegram 通知</div>
                                 <Switch v-model="notify.telegram.enabled" label="启用 Telegram 通知" />
                             </div>
                             <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:grid-cols-2">
@@ -482,9 +431,6 @@ const sessionOptions = [
                                         autocomplete="new-password"
                                         class="input input-sm num w-full"
                                         :placeholder="tokenSet ? '已保存，留空则不修改（改了 API 地址需重填）' : '123456:ABC-DEF...'" />
-                                    <p class="sub mt-1.5 !text-[12.5px]">
-                                        在 Telegram 里找 @BotFather 创建机器人获得。
-                                    </p>
                                 </div>
                                 <div>
                                     <label class="field-label !text-[13px] !normal-case">Chat ID</label>
@@ -493,9 +439,6 @@ const sessionOptions = [
                                         type="text"
                                         class="input input-sm num w-full"
                                         placeholder="-1001234567890" />
-                                    <p class="sub mt-1.5 !text-[12.5px]">
-                                        接收通知的群组、频道或个人；机器人需已在其中。
-                                    </p>
                                 </div>
                             </div>
                             <div class="px-5 py-4">
@@ -503,11 +446,8 @@ const sessionOptions = [
                                 <input
                                     v-model="notify.telegram.api_base"
                                     type="url"
-                                    class="input input-sm num w-full"
+                                    class="input input-sm num w-full sm:max-w-md"
                                     placeholder="https://api.telegram.org" />
-                                <p class="sub mt-1.5 !text-[12.5px]">
-                                    面板无法直连 Telegram 时，可填反向代理地址；也可以给面板设置 HTTPS_PROXY 环境变量。
-                                </p>
                             </div>
                             <div v-if="canUpdate" class="px-5 py-4">
                                 <button
@@ -518,7 +458,6 @@ const sessionOptions = [
                                     <span v-if="testingTelegram" class="loading loading-spinner loading-xs" />
                                     发送测试消息
                                 </button>
-                                <span class="sub ml-2 !text-[12.5px]">使用当前页面上的设置，不需要先保存。</span>
                             </div>
                         </div>
                         <div class="panel divide-y divide-base-300/60">
@@ -526,40 +465,24 @@ const sessionOptions = [
                                 <h3 class="text-[14px] font-semibold">推送哪些事件</h3>
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">机器离线与恢复</div>
-                                    <p class="sub mt-1 !text-[12.5px]">
-                                        Agent 断开超过 2 分钟推送离线，重新连上后推送恢复；短暂重连不打扰。
-                                    </p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">机器离线与恢复</div>
                                 <Switch v-model="notify.events.machine_offline" label="机器离线与恢复" />
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">节点下发失败</div>
-                                    <p class="sub mt-1 !text-[12.5px]">
-                                        Agent 报告无法应用下发的节点配置时推送错误原因。
-                                    </p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">节点下发失败</div>
                                 <Switch v-model="notify.events.sync_failed" label="节点下发失败" />
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">新订单已支付</div>
-                                    <p class="sub mt-1 !text-[12.5px]">支付回调或手动确认收款后推送订单信息。</p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">新订单已支付</div>
                                 <Switch v-model="notify.events.order_paid" label="新订单已支付" />
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
-                                <div class="min-w-0">
-                                    <div class="text-[13.5px] font-medium">新工单与用户回复</div>
-                                    <p class="sub mt-1 !text-[12.5px]">用户提交工单或回复工单时推送标题和内容摘要。</p>
-                                </div>
+                                <div class="min-w-0 text-[13.5px] font-medium">新工单与用户回复</div>
                                 <Switch v-model="notify.events.ticket_new" label="新工单与用户回复" />
                             </div>
                         </div>
                     </section>
-                    <!-- 支付和登录设置一直挂载：顶部「保存设置」也要保存它们的地址和开关 -->
+                    <!-- 支付和登录设置一直挂载：「保存设置」也要保存它们的地址和开关 -->
                     <PaymentSettings v-show="active === 'payment'" ref="paymentSettings" :can-update="canUpdate" />
                     <SigninSettings v-show="active === 'signin'" ref="signinSettings" :can-update="canUpdate" />
                 </div>

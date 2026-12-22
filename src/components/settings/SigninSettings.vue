@@ -191,11 +191,7 @@ async function saveDraft() {
 </script>
 
 <template>
-    <section class="flex flex-col gap-5">
-        <div class="panel p-5">
-            <h2 class="text-[16px] font-semibold">登录方式</h2>
-        </div>
-
+    <section class="flex flex-col gap-4">
         <div class="panel divide-y divide-base-300/60">
             <div class="px-5 py-4">
                 <label class="field-label !text-[13px] !normal-case" for="signin-public-url">面板地址</label>

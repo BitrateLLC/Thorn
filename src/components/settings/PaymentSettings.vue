@@ -195,14 +195,7 @@ const needsUrl = computed(() => !savedPublicUrl.value && channels.value.some((c)
 </script>
 
 <template>
-    <section class="flex flex-col gap-5">
-        <div class="panel p-5">
-            <h2 class="text-[16px] font-semibold">支付设置</h2>
-            <p class="sub mt-1 !text-[12.5px]">
-                用户在门户下单时可选的支付方式。在线支付付款成功后由支付平台回调本面板，订单自动开通。
-            </p>
-        </div>
-
+    <section class="flex flex-col gap-4">
         <div class="panel px-5 py-4">
             <label class="field-label !text-[13px] !normal-case" for="pay-public-url">站点地址</label>
             <div class="flex flex-col gap-2 sm:flex-row">
@@ -221,9 +214,6 @@ const needsUrl = computed(() => !savedPublicUrl.value && channels.value.some((c)
                     填入当前地址
                 </button>
             </div>
-            <p class="sub mt-1.5 !text-[12px]">
-                用户和支付平台都要能访问到的面板地址，用来拼出付款后的返回页和回调地址。修改后点右上角「保存设置」。
-            </p>
         </div>
 
         <div class="panel overflow-hidden">

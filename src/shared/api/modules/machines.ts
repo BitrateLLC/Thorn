@@ -30,6 +30,4 @@ export const machineApi = {
             `/api/v1/machines/${encodeURIComponent(machineId)}/force-report`,
             { method: 'POST' },
         ),
-    getDesiredState: (machineId: string) =>
-        httpRequest<Record<string, unknown>>(`/api/v1/machines/${encodeURIComponent(machineId)}/desired-state`),
 }

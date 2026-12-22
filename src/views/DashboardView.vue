@@ -6,7 +6,6 @@ import AgentConnectModal from '../components/machines/AgentConnectModal.vue'
 import MachineDetailModal from '../components/machines/MachineDetailModal.vue'
 import MachineModal from '../components/machines/MachineModal.vue'
 import UpgradeModal from '../components/machines/UpgradeModal.vue'
-import DesiredStateModal from '../components/nodes/DesiredStateModal.vue'
 import NodeEditorModal from '../components/nodes/NodeEditorModal.vue'
 import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../i18n'
@@ -52,16 +51,11 @@ const upgradeModalOpen = ref(false)
 const nodeModalOpen = ref(false)
 const editingNode = ref<NodeView | null>(null)
 
-const desiredModalOpen = ref(false)
-const desiredPayload = ref<Record<string, unknown> | null>(null)
-const loadingDesired = ref(false)
-
 // 机器详情：双击卡片或点详情图标打开
 const detailOpen = ref(false)
 const detailMachineId = ref<string | null>(null)
 const detailLogs = ref<SyncLogView[]>([])
 let detailReqSeq = 0
-let desiredReqSeq = 0
 
 const connectMachine = computed(() => store.machines.value.find((m) => m.machine_id === connectMachineId.value) ?? null)
 
@@ -133,21 +127,6 @@ async function handleSaveMachine(payload: {
     if (wasCreating) {
         connectMachineId.value = result.machine_id
         connectModalOpen.value = true
-    }
-}
-
-async function openDesiredPreview(m: MachineView) {
-    const seq = ++desiredReqSeq
-    desiredModalOpen.value = true
-    loadingDesired.value = true
-    desiredPayload.value = null
-    const data = await store.fetchDesiredState(m.machine_id)
-    if (seq !== desiredReqSeq || !desiredModalOpen.value) return
-    loadingDesired.value = false
-    if (data) {
-        desiredPayload.value = data
-    } else {
-        desiredModalOpen.value = false
     }
 }
 
@@ -227,12 +206,8 @@ async function handleUpdateNode(id: number, payload: UpdateNodeReq) {
             :overview="store.overview.value"
             :traffic="store.traffic.value"
             :selected-machine="store.selectedMachine.value"
-            :busy-machine-id="store.busyMachineId.value"
             :toggling-node-id="store.togglingNodeId.value"
             @select-machine="store.selectMachine"
-            @connect="openConnectModal"
-            @preview-desired="openDesiredPreview"
-            @sync="store.syncMachine"
             @create-node="openCreateNode"
             @edit-node="openEditNode"
             @toggle-node="store.toggleNode"
@@ -292,12 +267,5 @@ async function handleUpdateNode(id: number, payload: UpdateNodeReq) {
             @close="nodeModalOpen = false"
             @create="handleCreateNode"
             @update="handleUpdateNode" />
-
-        <DesiredStateModal
-            :open="desiredModalOpen"
-            :machine-id="store.selectedMachine.value?.machine_id ?? ''"
-            :payload="desiredPayload"
-            :loading="loadingDesired"
-            @close="desiredModalOpen = false" />
     </div>
 </template>

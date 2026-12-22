@@ -143,9 +143,6 @@ function statusMeta(status: string): { label: string; dot: string; text: string 
             <path d="M14 33v6M24 33v6M34 33v6" stroke-linecap="round" />
         </svg>
         <p class="mt-3 text-[14px] font-medium text-base-content/85">当前范围内还没有节点</p>
-        <p class="mt-1.5 max-w-md text-[13.5px] text-base-content/60">
-            创建节点后，Thorn 会通过 WebSocket 把配置实时推给在线的 Rose Agent。
-        </p>
         <button
             v-if="can('nodes:create')"
             class="btn btn-primary btn-sm mt-4 h-9 min-h-9 px-3.5 text-[13.5px]"

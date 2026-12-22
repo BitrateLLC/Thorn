@@ -364,15 +364,6 @@ async function startUpgrades(machineIds: string[]) {
     }
 }
 
-async function fetchDesiredState(machineId: string): Promise<Record<string, unknown> | null> {
-    try {
-        return await machineApi.getDesiredState(machineId)
-    } catch (err) {
-        pushToast('error', err instanceof Error ? err.message : String(err))
-        return null
-    }
-}
-
 /** 机器详情里的日志：不依赖当前筛选，单独拉这台机器的记录 */
 async function fetchMachineLogs(machineId: string, limit = 40): Promise<SyncLogView[]> {
     try {
@@ -505,7 +496,6 @@ export function usePanelStore() {
         forceReportMachine,
         checkUpgrades,
         startUpgrades,
-        fetchDesiredState,
         fetchMachineLogs,
         createNode,
         updateNode,
