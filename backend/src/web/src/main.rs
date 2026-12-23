@@ -72,7 +72,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     thorn_web::modules::iam::features::sync_admin_groups(&state)
         .map_err(|e| format!("failed to sync admin groups: {e}"))?;
 
-    // Background reaper: every 60s mark expired subscriptions and evict them from online Rose agents.
+    // Background reaper: every 60s mark expired subscriptions, evict them from online Rose agents, and
+    // start traffic over where a reset is due.
     let reaper_state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -91,6 +92,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Err(err) => {
                     tracing::warn!(error = %err, "periodic subscription expiry reaper failed");
                 }
+            }
+            match reaper_state.subscriptions.reset_due_traffic() {
+                Ok(0) => {}
+                Ok(count) => {
+                    tracing::info!(
+                        event = "subscriptions.traffic_reset",
+                        count,
+                        "traffic reset"
+                    );
+                    reaper_state.sync.changed("periodic traffic reset");
+                }
+                Err(err) => tracing::warn!(error = %err, "periodic traffic reset failed"),
             }
         }
     });

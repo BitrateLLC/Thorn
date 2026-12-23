@@ -5,7 +5,7 @@ import type { PaymentProviderInfo, SubPlanView, UserSubscriptionView } from '../
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { useI18n } from '../../i18n'
 import { errorText, serverText } from '../../i18n/server'
-import { formatBytes } from '../../shared/utils/format'
+import { ownsForever, planPerks, pricePeriod } from '../../shared/utils/plan'
 import { formatPrice } from '../../shared/utils/price'
 import CheckoutDialog from './CheckoutDialog.vue'
 
@@ -20,7 +20,7 @@ const emit = defineEmits<{
 }>()
 
 const { pushToast } = useToast()
-const { t, tn } = useI18n()
+const { t } = useI18n()
 const orderingId = ref<number | null>(null)
 /** 正在确认订单的付费套餐 */
 const checkoutPlan = ref<SubPlanView | null>(null)
@@ -31,10 +31,10 @@ function choose(plan: SubPlanView) {
     else checkoutPlan.value = plan
 }
 
-async function buy(plan: SubPlanView, provider?: string, couponCode?: string) {
+async function buy(plan: SubPlanView, provider?: string, couponCode?: string, months?: number) {
     orderingId.value = plan.id
     try {
-        const order = await subscriptionApi.createMyOrder(plan.id, provider, couponCode)
+        const order = await subscriptionApi.createMyOrder(plan.id, provider, couponCode, months)
         // 在线支付：直接去支付平台的付款页，付完会回到「我的订单」
         if (order.status === 'pending' && order.checkout_url) {
             pushToast('info', t('portal.pay.redirecting'))
@@ -100,28 +100,13 @@ async function buy(plan: SubPlanView, provider?: string, couponCode?: string) {
                         {{ formatPrice(plan.price_cents, plan.currency) }}
                     </span>
                     <span class="text-[13px] text-base-content/50">
-                        /
-                        {{
-                            plan.duration_days === 0
-                                ? t('portal.plan.forever')
-                                : tn('portal.plan.days', plan.duration_days)
-                        }}
+                        / {{ pricePeriod(plan) }}
                     </span>
                 </div>
 
-                <ul class="mt-4 flex flex-col gap-2 text-[13.5px] text-base-content/75">
+                <ul class="mt-4 mb-5 flex flex-col gap-2 text-[13.5px] text-base-content/75">
                     <li
-                        v-for="line in [
-                            t('portal.plan.traffic', {
-                                n: plan.traffic_limit_bytes
-                                    ? formatBytes(plan.traffic_limit_bytes)
-                                    : t('common.unlimited'),
-                            }),
-                            tn('portal.plan.routes', plan.endpoint_count),
-                            plan.device_limit
-                                ? tn('portal.plan.devices', plan.device_limit)
-                                : t('portal.plan.anyDevices'),
-                        ]"
+                        v-for="line in planPerks(plan)"
                         :key="line"
                         class="flex items-center gap-2">
                         <svg
@@ -141,22 +126,24 @@ async function buy(plan: SubPlanView, provider?: string, couponCode?: string) {
 
                 <button
                     type="button"
-                    class="mt-5 inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl text-[14.5px] font-medium transition-all"
+                    class="mt-auto inline-flex h-11 w-full items-center justify-center gap-1.5 rounded-xl text-[14.5px] font-medium transition-all disabled:pointer-events-none disabled:opacity-60"
                     :class="
                         current?.plan_id === plan.id
                             ? 'border border-base-300 bg-base-100 text-base-content/75 hover:border-primary/40 hover:text-primary'
                             : 'bg-primary text-primary-content hover:opacity-90'
                     "
-                    :disabled="orderingId === plan.id"
+                    :disabled="orderingId === plan.id || ownsForever(current, plan)"
                     @click="choose(plan)">
                     <span v-if="orderingId === plan.id" class="loading loading-spinner loading-xs" />
                     {{
                         t(
-                            current?.plan_id === plan.id
-                                ? 'portal.plan.renew'
-                                : plan.price_cents <= 0
-                                  ? 'portal.plan.getFree'
-                                  : 'portal.plan.buy',
+                            ownsForever(current, plan)
+                                ? 'portal.plan.owned'
+                                : current?.plan_id === plan.id
+                                  ? 'portal.plan.renew'
+                                  : plan.price_cents <= 0
+                                    ? 'portal.plan.getFree'
+                                    : 'portal.plan.buy',
                         )
                     }}
                 </button>
@@ -169,6 +156,6 @@ async function buy(plan: SubPlanView, provider?: string, couponCode?: string) {
             :current="current"
             :submitting="orderingId !== null"
             @close="checkoutPlan = null"
-            @confirm="(provider, coupon) => checkoutPlan && buy(checkoutPlan, provider, coupon)" />
+            @confirm="(provider, coupon, months) => checkoutPlan && buy(checkoutPlan, provider, coupon, months)" />
     </template>
 </template>

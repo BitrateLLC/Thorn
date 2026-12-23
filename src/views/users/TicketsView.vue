@@ -5,6 +5,7 @@ import ModalShell from '../../components/layout/ModalShell.vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import RowActions from '../../components/ui/RowActions.vue'
 import { useAuth } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
 import type { TicketDetailView, TicketStatus, TicketView } from '../../shared/api/models'
@@ -17,6 +18,7 @@ const router = useRouter()
 const { hasPermission: can } = useAuth()
 const { t } = useI18n()
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 /** 窄屏下的同级页面切换（用户管理 / 工单管理） */
 const children = computed(() => (findModule('users')?.children ?? []).filter((c) => !c.permission || can(c.permission)))
@@ -108,7 +110,13 @@ async function setStatus(status: 'open' | 'closed') {
 async function remove() {
     if (!detail.value) return
     const tk = detail.value.ticket
-    if (!window.confirm(`确定删除工单「${tk.subject}」？对话记录会一起删除。`)) return
+    const ok = await confirm({
+        title: `删除工单「${tk.subject}」？`,
+        body: '对话记录会一起删除。',
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await ticketApi.remove(tk.id)
         tickets.value = tickets.value.filter((x) => x.id !== tk.id)

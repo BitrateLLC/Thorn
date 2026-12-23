@@ -51,14 +51,16 @@ export const subscriptionApi = {
     listStorePlans: () => httpRequest<SubPlanView[]>('/api/v1/portal/plans'),
     listPaymentProviders: () => httpRequest<PaymentProviderInfo[]>('/api/v1/portal/payment-providers'),
     listMyOrders: () => httpRequest<SubOrderView[]>('/api/v1/portal/orders'),
-    createMyOrder: (planId: number, paymentProvider = 'manual', couponCode?: string) =>
+    /** months：按月付费的套餐买几个月，一次性套餐不传 */
+    createMyOrder: (planId: number, paymentProvider = 'manual', couponCode?: string, months?: number) =>
         postJson<SubOrderView>('/api/v1/portal/orders', {
             plan_id: planId,
+            months,
             payment_provider: paymentProvider,
             coupon_code: couponCode || undefined,
         }),
-    quoteCoupon: (code: string, planId: number) =>
-        postJson<CouponQuoteView>('/api/v1/portal/coupons/quote', { code, plan_id: planId }),
+    quoteCoupon: (code: string, planId: number, months?: number) =>
+        postJson<CouponQuoteView>('/api/v1/portal/coupons/quote', { code, plan_id: planId, months }),
     cancelMyOrder: (orderNo: string) =>
         postJson<SubOrderView>(`/api/v1/portal/orders/${encodeURIComponent(orderNo)}/cancel`),
 

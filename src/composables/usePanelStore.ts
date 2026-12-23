@@ -13,6 +13,7 @@ import { nodeApi } from '../shared/api/modules/nodes'
 import { systemApi } from '../shared/api/modules/system'
 import { upgradeApi } from '../shared/api/modules/upgrades'
 import { useAuth } from './useAuth'
+import { useConfirm } from './useConfirm'
 import { useToast } from './useToast'
 
 /**
@@ -43,6 +44,7 @@ export function resetPanelTrafficCache() {
 }
 
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const overview = ref<OverviewResponse | null>(null)
 const machines = ref<MachineView[]>([])
@@ -278,9 +280,13 @@ async function saveMachine(
 }
 
 async function rotateMachineToken(m: MachineView) {
-    if (!window.confirm(`确定轮换机器 ${m.name} 的认证 Token？现有 Agent 需更新配置后重连。`)) {
-        return
-    }
+    const ok = await confirm({
+        title: `轮换「${m.name}」的认证 Token？`,
+        body: '现有 Agent 需要更新配置后才能重连。',
+        action: '轮换',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await machineApi.rotateToken(m.machine_id)
         pushToast('warning', `已轮换 ${m.machine_id} 的 Token`)
@@ -291,9 +297,14 @@ async function rotateMachineToken(m: MachineView) {
 }
 
 async function deleteMachine(m: MachineView) {
-    if (!window.confirm(`确定删除机器「${m.name} (${m.machine_id})」及其下属全部节点？`)) {
-        return
-    }
+    const ok = await confirm({
+        title: `删除机器「${m.name}」？`,
+        body: '它下面的全部节点会一起删除。',
+        details: [{ label: '机器 ID', value: m.machine_id }],
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await machineApi.remove(m.machine_id)
         if (selectedMachineId.value === m.machine_id) selectedMachineId.value = null
@@ -351,9 +362,12 @@ async function checkUpgrades() {
 
 async function startUpgrades(machineIds: string[]) {
     const version = upgrades.value?.latest ?? ''
-    if (!window.confirm(`将 ${machineIds.length} 台机器升级到 ${version}？升级时这些机器上的连接会断开。`)) {
-        return
-    }
+    const ok = await confirm({
+        title: `升级 ${machineIds.length} 台机器？`,
+        body: `会升级到 ${version}，升级时这些机器上的连接会断开。`,
+        action: '升级',
+    })
+    if (!ok) return
     startingUpgrades.value = true
     try {
         upgrades.value = await upgradeApi.start(machineIds)
@@ -433,9 +447,16 @@ async function toggleNode(node: NodeView) {
 }
 
 async function deleteNode(node: NodeView) {
-    if (!window.confirm(`确定删除节点「${node.name} (${node.protocol}:${node.port})」？`)) {
-        return
-    }
+    const ok = await confirm({
+        title: `删除节点「${node.name}」？`,
+        details: [
+            { label: '协议', value: node.protocol },
+            { label: '端口', value: String(node.port) },
+        ],
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         const res = await nodeApi.remove(node.id)
         pushToast(

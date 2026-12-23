@@ -5,3 +5,4 @@ pub mod forward;
 pub mod projection;
 pub mod renderer;
 pub mod repositories;
+pub mod terms;

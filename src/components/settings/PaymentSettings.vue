@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import type {
     PaymentChannelReq,
@@ -23,6 +24,7 @@ import KindPicker from './KindPicker.vue'
 defineProps<{ canUpdate: boolean }>()
 
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const loaded = ref(false)
 const publicUrl = ref('')
@@ -102,9 +104,14 @@ function move(index: number, delta: number) {
     void run(list, '已调整顺序')
 }
 
-function remove(ch: PaymentChannelView) {
-    const msg = `确定删除支付方式「${ch.name}」？\n还没付款的订单之后再付款，回调会找不到这个渠道；只想暂停收款可以改为停用。`
-    if (!window.confirm(msg)) return
+async function remove(ch: PaymentChannelView) {
+    const ok = await confirm({
+        title: `删除支付方式「${ch.name}」？`,
+        body: '还没付款的订单之后再付款，回调会找不到这个渠道。只想暂停收款可以改为停用。',
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     void run(channels.value.filter((c) => c.code !== ch.code).map(toReq), `已删除「${ch.name}」`)
 }
 

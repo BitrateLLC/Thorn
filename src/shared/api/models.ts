@@ -511,6 +511,23 @@ export interface UpsertEndpointReq {
     remark: string
 }
 
+/** 流量什么时候重置：每月 value 号，或从购买起每 value 天 */
+export type TrafficReset = { kind: 'none' } | { kind: 'month_day' | 'days'; value: number }
+
+/** 套餐怎么卖、流量怎么重置 */
+export interface PlanBilling {
+    /** monthly：price_cents 是一个月的价格，用户选买几个月；fixed：付一次用 duration_days 天 */
+    mode: 'fixed' | 'monthly'
+    month_options: number[]
+    /** 用户可以自己填月数 */
+    custom_months: boolean
+    /** 满 months 个月减 percent_off% */
+    discounts: { months: number; percent_off: number }[]
+    reset: TrafficReset
+    /** 续费时也把已用流量清零 */
+    reset_on_renew: boolean
+}
+
 export interface SubPlanView {
     id: number
     slug: string
@@ -527,6 +544,7 @@ export interface SubPlanView {
     visible: boolean
     enabled: boolean
     sort_order: number
+    billing: PlanBilling
     created_at: number
     updated_at: number
 }
@@ -544,6 +562,7 @@ export type PublicPlanView = Pick<
     | 'speed_limit_bps'
     | 'device_limit'
     | 'endpoint_count'
+    | 'billing'
 >
 
 /** 在售套餐里线路的出口地区 */
@@ -566,6 +585,7 @@ export interface UpsertPlanReq {
     visible: boolean
     enabled: boolean
     sort_order: number
+    billing: PlanBilling
 }
 
 export interface UserSubscriptionView {
@@ -586,6 +606,8 @@ export interface UserSubscriptionView {
     device_limit: number | null
     started_at: number
     expires_at: number | null
+    reset: TrafficReset
+    next_reset_at: number | null
     endpoint_count: number
     created_at: number
     updated_at: number
@@ -595,6 +617,8 @@ export interface GrantSubscriptionReq {
     user_id: number
     plan_id: number
     duration_days?: number | null
+    /** 按月付费的套餐开通几个月 */
+    months?: number | null
     traffic_limit_bytes?: number | null
     reset_usage: boolean
 }
@@ -629,6 +653,8 @@ export interface SubOrderView {
     /** 用了优惠码时的码与减免金额；amount_cents 已是减免后的实付金额 */
     coupon_code: string | null
     discount_cents: number
+    /** 买了几个月；一次性套餐为 0 */
+    months: number
 }
 
 export interface CouponView {

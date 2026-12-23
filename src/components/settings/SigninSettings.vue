@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import type { PaymentFieldSpec } from '../../shared/api/models'
 import {
@@ -23,6 +24,7 @@ import Switch from '../ui/Switch.vue'
 defineProps<{ canUpdate: boolean }>()
 
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const loaded = ref(false)
 const publicUrl = ref('')
@@ -109,9 +111,14 @@ function toggle(p: ProviderConfigView, enabled: boolean) {
     void run(list, `已${enabled ? '启用' : '停用'}「${p.name}」`)
 }
 
-function remove(p: ProviderConfigView) {
-    const msg = `确定删除登录方式「${p.name}」？\n已经绑定它的用户不能再用它登录；只想暂停可以改为停用。`
-    if (!window.confirm(msg)) return
+async function remove(p: ProviderConfigView) {
+    const ok = await confirm({
+        title: `删除登录方式「${p.name}」？`,
+        body: '已经绑定它的用户不能再用它登录。只想暂停可以改为停用。',
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     void run(providers.value.filter((c) => c.code !== p.code).map(toReq), `已删除「${p.name}」`)
 }
 

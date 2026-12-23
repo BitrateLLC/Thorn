@@ -140,6 +140,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0023_faqs_and_announcements",
         sql: include_str!("../../../migrations/0023_faqs_and_announcements.sql"),
     },
+    Migration {
+        version: 24,
+        name: "0024_plan_billing",
+        sql: include_str!("../../../migrations/0024_plan_billing.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -157,6 +162,11 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 23,
         name: "0023_faqs_and_announcements",
         sql: include_str!("../../../migrations/postgres/0023_faqs_and_announcements.sql"),
+    },
+    Migration {
+        version: 24,
+        name: "0024_plan_billing",
+        sql: include_str!("../../../migrations/postgres/0024_plan_billing.sql"),
     },
 ];
 

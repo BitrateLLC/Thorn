@@ -5,6 +5,7 @@ use crate::modules::subscriptions::contracts::{
     CouponQuoteView, CouponView, QuoteCouponReq, SaveCouponReq,
 };
 use crate::modules::subscriptions::repositories::{CouponEntity, CouponFields};
+use crate::modules::subscriptions::terms::PlanBilling;
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
 use thorn_data::entities::SubPlanEntity;
@@ -141,13 +142,15 @@ pub(super) fn discount_for(coupon: &CouponEntity, price_cents: i64) -> i64 {
     off.clamp(0, price_cents)
 }
 
-/// Looks up a code and checks that this user may use it on this plan now.
+/// Looks up a code and checks that this user may use it on this plan now. `price_cents` is
+/// what the order costs before the coupon.
 /// Returns the coupon and the discount. The usage limits are checked again when the
 /// order is inserted, inside its transaction.
 pub(super) fn resolve_coupon(
     state: &AppState,
     user_id: i64,
     plan: &SubPlanEntity,
+    price_cents: i64,
     raw_code: &str,
 ) -> AppResult<(CouponEntity, i64)> {
     let code = normalize_code(raw_code);
@@ -177,7 +180,7 @@ pub(super) fn resolve_coupon(
     {
         return Err(AppError::conflict("你已用过这个优惠码"));
     }
-    let discount = discount_for(&coupon, plan.price_cents);
+    let discount = discount_for(&coupon, price_cents);
     Ok((coupon, discount))
 }
 
@@ -190,12 +193,14 @@ pub fn quote_coupon(
     if !plan.enabled || !plan.visible {
         return Err(AppError::bad_request("该套餐当前不可购买"));
     }
-    let (coupon, discount) = resolve_coupon(state, user_id, &plan, &req.code)?;
+    let billing = PlanBilling::of(&plan);
+    let price = billing.price(plan.price_cents, billing.check_months(req.months)?);
+    let (coupon, discount) = resolve_coupon(state, user_id, &plan, price, &req.code)?;
     Ok(CouponQuoteView {
         code: coupon.code,
-        original_cents: plan.price_cents,
+        original_cents: price,
         discount_cents: discount,
-        amount_cents: plan.price_cents - discount,
+        amount_cents: price - discount,
     })
 }
 

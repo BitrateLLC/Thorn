@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAuth } from '../../composables/useAuth'
 import { rememberReturn } from '../../composables/useSignin'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
 import { errorText } from '../../i18n/server'
@@ -23,6 +24,7 @@ import SecuritySection from './SecuritySection.vue'
 /** 个人资料里的「登录与安全」：Passkey、两步验证、绑定的第三方账户。用户中心和后台共用。 */
 const { user } = useAuth()
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 const { t, locale } = useI18n()
 const route = useRoute()
 
@@ -75,8 +77,14 @@ async function addPasskey() {
     if (ok) passkeyDialog.value = false
 }
 
-function removePasskey(id: number, name: string) {
-    if (!window.confirm(t('security.passkeys.confirmRemove', { name }))) return
+async function removePasskey(id: number, name: string) {
+    const ok = await confirm({
+        title: t('security.passkeys.confirmRemove', { name }),
+        body: t('security.passkeys.removeNote'),
+        action: t('security.passkeys.remove'),
+        danger: true,
+    })
+    if (!ok) return
     void run(() => signinApi.removePasskey(id), t('security.passkeys.removed'))
 }
 
@@ -175,8 +183,14 @@ function link(p: PublicProvider) {
     void (p.telegram_bot_id ? linkTelegram(p, p.telegram_bot_id) : linkRedirect(p))
 }
 
-function unlink(id: number, name: string) {
-    if (!window.confirm(t('security.identities.confirmUnlink', { name }))) return
+async function unlink(id: number, name: string) {
+    const ok = await confirm({
+        title: t('security.identities.confirmUnlink', { name }),
+        body: t('security.identities.unlinkNote'),
+        action: t('security.identities.unlink'),
+        danger: true,
+    })
+    if (!ok) return
     void run(() => signinApi.unlink(id), t('security.identities.unlinked'))
 }
 

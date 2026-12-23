@@ -1,15 +1,17 @@
-use super::common::{MAX_PENDING_ORDERS_PER_USER, to_order_view};
+use super::common::{MAX_PENDING_ORDERS_PER_USER, order_title, to_order_view};
 use super::coupons::resolve_coupon;
 use crate::AppState;
 use crate::modules::payments::features::{FREE_CHANNEL, resolve_channel, start_checkout};
 use crate::modules::payments::gateway::CheckoutResult;
 use crate::modules::subscriptions::contracts::{CreateOrderReq, SubOrderView};
 use crate::modules::subscriptions::repositories::{NewOrder, OrderCoupon};
+use crate::modules::subscriptions::terms::{self, PlanBilling, Term};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{
     generate_base64_bytes, generate_order_no, generate_random_password, generate_sub_token,
     generate_uuid_v4,
 };
+use chrono::Utc;
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -23,12 +25,23 @@ pub async fn create_order(
     if !plan.enabled || !plan.visible {
         return Err(AppError::bad_request("该套餐当前不可购买"));
     }
+    let billing = PlanBilling::of(&plan);
+    let months = billing.check_months(req.months)?;
+    let price = billing.price(plan.price_cents, months);
+    let held = state.subscriptions.get_subscription_by_user(user.id)?;
+    if !Term::of_order(months, &plan).is_forever()
+        && held.is_some_and(|h| {
+            h.expires_at.is_none() && terms::continues(&h, &plan, Utc::now().timestamp())
+        })
+    {
+        return Err(AppError::conflict("你的这个套餐永久有效，不需要续费"));
+    }
     let coupon = match req.coupon_code.as_deref().map(str::trim) {
-        Some(code) if !code.is_empty() => Some(resolve_coupon(state, user.id, &plan, code)?),
+        Some(code) if !code.is_empty() => Some(resolve_coupon(state, user.id, &plan, price, code)?),
         _ => None,
     };
     let discount = coupon.as_ref().map_or(0, |(_, d)| *d);
-    let amount = plan.price_cents - discount;
+    let amount = price - discount;
 
     // 0 元订单（免费套餐或全额优惠）直接开通，不经过任何支付渠道
     let channel = if amount <= 0 {
@@ -52,6 +65,7 @@ pub async fn create_order(
         list_price_cents: plan.price_cents,
         amount_cents: amount,
         currency: &plan.currency,
+        months,
         payment_provider: &provider_code,
         metadata_json: "{}",
         max_pending_per_user: MAX_PENDING_ORDERS_PER_USER,
@@ -64,8 +78,9 @@ pub async fn create_order(
         }),
     })?;
 
+    let title = order_title(&plan.name, months);
     let checkout = match &channel {
-        Some(resolved) => match start_checkout(state, resolved, &order, &plan.name).await {
+        Some(resolved) => match start_checkout(state, resolved, &order, &title).await {
             Ok(c) => c,
             Err(e) => {
                 // 支付平台下单失败：取消这笔订单，不占用待支付名额和优惠码次数
@@ -101,7 +116,6 @@ pub async fn create_order(
             &generate_random_password(24),
             &generate_base64_bytes(16),
             &generate_base64_bytes(32),
-            true,
         )?;
         order = settled_order;
         state.sync.changed("free order auto-activated");

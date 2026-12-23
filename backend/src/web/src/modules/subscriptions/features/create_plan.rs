@@ -19,6 +19,7 @@ pub async fn create_plan(state: &AppState, req: UpsertPlanReq) -> AppResult<SubP
         v.visible,
         v.enabled,
         v.sort_order,
+        &v.billing_json,
     )?;
     Ok(to_plan_view(plan))
 }

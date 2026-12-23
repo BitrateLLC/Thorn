@@ -8,6 +8,7 @@ import RowActions from '../../components/ui/RowActions.vue'
 import Segmented from '../../components/ui/Segmented.vue'
 import ToggleRow from '../../components/ui/ToggleRow.vue'
 import { useAuth } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
 import type { AnnouncementView, SaveAnnouncementReq } from '../../shared/api/models'
@@ -18,6 +19,7 @@ import { formatTimeAgo } from '../../shared/utils/format'
 const { hasPermission: can } = useAuth()
 const { t } = useI18n()
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const AUDIENCES = [
     { value: 'all' as const, label: '所有人' },
@@ -89,13 +91,23 @@ function toggle(a: AnnouncementView) {
     )
 }
 
-function republish(a: AnnouncementView) {
-    if (!window.confirm(`重新推送「${a.title}」？看过的人也会再看到一次。`)) return
+async function republish(a: AnnouncementView) {
+    const ok = await confirm({
+        title: `重新推送「${a.title}」？`,
+        body: '看过的人也会再看到一次。',
+        action: '重新推送',
+    })
+    if (!ok) return
     void run(() => announcementApi.update(a.id, { ...toReq(a), republish: true }), '已重新推送')
 }
 
-function remove(a: AnnouncementView) {
-    if (!window.confirm(`确定删除公告「${a.title}」？`)) return
+async function remove(a: AnnouncementView) {
+    const ok = await confirm({
+        title: `删除公告「${a.title}」？`,
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     void run(() => announcementApi.remove(a.id), '已删除')
 }
 

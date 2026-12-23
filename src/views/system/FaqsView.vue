@@ -8,6 +8,7 @@ import RowActions from '../../components/ui/RowActions.vue'
 import Segmented from '../../components/ui/Segmented.vue'
 import ToggleRow from '../../components/ui/ToggleRow.vue'
 import { useAuth } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
 import type { FaqView, SaveFaqReq } from '../../shared/api/models'
@@ -18,6 +19,7 @@ import { formatTimeAgo } from '../../shared/utils/format'
 const { hasPermission: can } = useAuth()
 const { t } = useI18n()
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const faqs = ref<FaqView[]>([])
 const loading = ref(true)
@@ -69,8 +71,13 @@ function move(index: number, delta: number) {
     void run(() => faqApi.reorder(ids), '已调整顺序')
 }
 
-function remove(f: FaqView) {
-    if (!window.confirm(`确定删除「${f.question}」？`)) return
+async function remove(f: FaqView) {
+    const ok = await confirm({
+        title: `删除「${f.question}」？`,
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     void run(() => faqApi.remove(f.id), '已删除')
 }
 

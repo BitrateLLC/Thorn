@@ -1,4 +1,4 @@
-use super::common::to_order_view;
+use super::common::{order_title, to_order_view};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{ConfirmOrderReq, SubOrderView};
 use crate::shared::errors::AppResult;
@@ -24,13 +24,12 @@ pub async fn confirm_order_paid(
         &generate_random_password(24),
         &generate_base64_bytes(16),
         &generate_base64_bytes(32),
-        true,
     )?;
     state.sync.changed("order confirmed paid");
     state.notify.order_paid(
         &order.order_no,
         &user.username,
-        &plan.name,
+        &order_title(&plan.name, order.months),
         order.amount_cents,
         &order.currency,
     );

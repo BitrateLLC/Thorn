@@ -1,3 +1,4 @@
+use crate::modules::subscriptions::terms::{PlanBilling, TrafficReset};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -128,6 +129,7 @@ pub struct SubPlanView {
     pub visible: bool,
     pub enabled: bool,
     pub sort_order: i64,
+    pub billing: PlanBilling,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -145,6 +147,7 @@ pub struct PublicPlanView {
     pub speed_limit_bps: Option<u64>,
     pub device_limit: Option<u32>,
     pub endpoint_count: usize,
+    pub billing: PlanBilling,
 }
 
 /// A region the lines on sale exit from.
@@ -167,6 +170,7 @@ impl From<SubPlanView> for PublicPlanView {
             speed_limit_bps: p.speed_limit_bps,
             device_limit: p.device_limit,
             endpoint_count: p.endpoint_count,
+            billing: p.billing,
         }
     }
 }
@@ -197,6 +201,8 @@ pub struct UpsertPlanReq {
     pub enabled: bool,
     #[serde(default)]
     pub sort_order: i64,
+    #[serde(default)]
+    pub billing: PlanBilling,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -218,6 +224,8 @@ pub struct UserSubscriptionView {
     pub device_limit: Option<u32>,
     pub started_at: i64,
     pub expires_at: Option<i64>,
+    pub reset: TrafficReset,
+    pub next_reset_at: Option<i64>,
     pub endpoint_count: usize,
     pub created_at: i64,
     pub updated_at: i64,
@@ -227,9 +235,12 @@ pub struct UserSubscriptionView {
 pub struct GrantSubscriptionReq {
     pub user_id: i64,
     pub plan_id: i64,
-    /// Optional custom duration override in days; defaults to plan.duration_days.
+    /// Optional custom duration in days, instead of the plan's own.
     #[serde(default)]
     pub duration_days: Option<i64>,
+    /// Months to grant of a plan sold by the month; defaults to 1.
+    #[serde(default)]
+    pub months: Option<i64>,
     /// Optional traffic override in bytes; defaults to plan.traffic_limit_bytes.
     #[serde(default)]
     pub traffic_limit_bytes: Option<u64>,
@@ -276,11 +287,16 @@ pub struct SubOrderView {
     /// Coupon used for this order, and how much it took off `amount_cents`'s list price.
     pub coupon_code: Option<String>,
     pub discount_cents: i64,
+    /// Months bought; 0 for a plan sold for a fixed term.
+    pub months: i64,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct CreateOrderReq {
     pub plan_id: i64,
+    /// Months to buy of a plan sold by the month.
+    #[serde(default)]
+    pub months: Option<i64>,
     #[serde(default = "default_provider")]
     pub payment_provider: String,
     #[serde(default)]
@@ -333,6 +349,8 @@ pub struct SaveCouponReq {
 pub struct QuoteCouponReq {
     pub code: String,
     pub plan_id: i64,
+    #[serde(default)]
+    pub months: Option<i64>,
 }
 
 /// What a plan costs with a coupon.

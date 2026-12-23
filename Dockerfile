@@ -21,7 +21,7 @@ RUN cargo build --release --manifest-path backend/Cargo.toml -p thorn-web --feat
 # ---- Runtime base shared by source and prebuilt targets ----
 FROM debian:bookworm-slim AS runtime-base
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libsqlite3-0 \
+    && apt-get install -y --no-install-recommends ca-certificates libsqlite3-0 tzdata \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data
 WORKDIR /data

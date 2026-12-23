@@ -1,3 +1,4 @@
+use crate::modules::subscriptions::terms::{self, Activation, Term, TrafficReset};
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
 use thorn_data::entities::{
@@ -83,6 +84,8 @@ pub struct NewOrder<'a> {
     /// What the user pays after the coupon.
     pub amount_cents: i64,
     pub currency: &'a str,
+    /// Months bought; 0 for a plan sold for a fixed term.
+    pub months: i64,
     pub payment_provider: &'a str,
     pub metadata_json: &'a str,
     pub max_pending_per_user: usize,
@@ -422,14 +425,14 @@ impl SubscriptionRepository {
         let sql = if only_visible_enabled {
             "SELECT id, slug, name, description, price_cents, currency, duration_days,
                     traffic_limit_bytes, speed_limit_bps, device_limit, endpoint_ids_json,
-                    visible, enabled, sort_order, created_at, updated_at
+                    visible, enabled, sort_order, created_at, updated_at, billing_json
              FROM sub_plans
              WHERE visible = 1 AND enabled = 1
              ORDER BY sort_order ASC, id ASC"
         } else {
             "SELECT id, slug, name, description, price_cents, currency, duration_days,
                     traffic_limit_bytes, speed_limit_bps, device_limit, endpoint_ids_json,
-                    visible, enabled, sort_order, created_at, updated_at
+                    visible, enabled, sort_order, created_at, updated_at, billing_json
              FROM sub_plans
              ORDER BY sort_order ASC, id ASC"
         };
@@ -443,7 +446,7 @@ impl SubscriptionRepository {
             .query_one(
                 "SELECT id, slug, name, description, price_cents, currency, duration_days,
                         traffic_limit_bytes, speed_limit_bps, device_limit, endpoint_ids_json,
-                        visible, enabled, sort_order, created_at, updated_at
+                        visible, enabled, sort_order, created_at, updated_at, billing_json
                  FROM sub_plans WHERE id = ?1",
                 &[SqlValue::from(id)],
             )
@@ -472,6 +475,7 @@ impl SubscriptionRepository {
         visible: bool,
         enabled: bool,
         sort_order: i64,
+        billing_json: &str,
     ) -> AppResult<SubPlanEntity> {
         let now = Utc::now().timestamp();
         let (_, id) = self
@@ -480,8 +484,8 @@ impl SubscriptionRepository {
                 "INSERT INTO sub_plans (
                     slug, name, description, price_cents, currency, duration_days,
                     traffic_limit_bytes, speed_limit_bps, device_limit, endpoint_ids_json,
-                    visible, enabled, sort_order, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+                    visible, enabled, sort_order, created_at, updated_at, billing_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14, ?15)",
                 &[
                     SqlValue::from(slug),
                     SqlValue::from(name),
@@ -497,6 +501,7 @@ impl SubscriptionRepository {
                     SqlValue::from(enabled),
                     SqlValue::from(sort_order),
                     SqlValue::from(now),
+                    SqlValue::from(billing_json),
                 ],
             )
             .map_err(AppError::from_db)?;
@@ -520,6 +525,7 @@ impl SubscriptionRepository {
         visible: bool,
         enabled: bool,
         sort_order: i64,
+        billing_json: &str,
     ) -> AppResult<SubPlanEntity> {
         let now = Utc::now().timestamp();
         let (changes, _) = self
@@ -529,8 +535,8 @@ impl SubscriptionRepository {
                  SET slug = ?1, name = ?2, description = ?3, price_cents = ?4, currency = ?5,
                      duration_days = ?6, traffic_limit_bytes = ?7, speed_limit_bps = ?8,
                      device_limit = ?9, endpoint_ids_json = ?10, visible = ?11, enabled = ?12,
-                     sort_order = ?13, updated_at = ?14
-                 WHERE id = ?15",
+                     sort_order = ?13, updated_at = ?14, billing_json = ?15
+                 WHERE id = ?16",
                 &[
                     SqlValue::from(slug),
                     SqlValue::from(name),
@@ -546,6 +552,7 @@ impl SubscriptionRepository {
                     SqlValue::from(enabled),
                     SqlValue::from(sort_order),
                     SqlValue::from(now),
+                    SqlValue::from(billing_json),
                     SqlValue::from(id),
                 ],
             )
@@ -577,11 +584,10 @@ impl SubscriptionRepository {
         let rows = self
             .conn
             .query(
-                "SELECT id, user_id, plan_id, status, sub_token, proxy_uuid, proxy_password,
-                        ss2022_key_16, ss2022_key_32, traffic_limit_bytes, used_up, used_down,
-                        speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at
-                 FROM user_subscriptions
-                 ORDER BY id DESC",
+                &format!(
+                    "SELECT {SUBSCRIPTION_COLUMNS} FROM user_subscriptions
+                 ORDER BY id DESC"
+                ),
                 &[],
             )
             .map_err(AppError::internal)?;
@@ -595,10 +601,9 @@ impl SubscriptionRepository {
         let row = self
             .conn
             .query_one(
-                "SELECT id, user_id, plan_id, status, sub_token, proxy_uuid, proxy_password,
-                        ss2022_key_16, ss2022_key_32, traffic_limit_bytes, used_up, used_down,
-                        speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at
-                 FROM user_subscriptions WHERE user_id = ?1",
+                &format!(
+                    "SELECT {SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = ?1"
+                ),
                 &[SqlValue::from(user_id)],
             )
             .map_err(AppError::internal)?;
@@ -612,10 +617,9 @@ impl SubscriptionRepository {
         let row = self
             .conn
             .query_one(
-                "SELECT id, user_id, plan_id, status, sub_token, proxy_uuid, proxy_password,
-                        ss2022_key_16, ss2022_key_32, traffic_limit_bytes, used_up, used_down,
-                        speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at
-                 FROM user_subscriptions WHERE sub_token = ?1",
+                &format!(
+                    "SELECT {SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE sub_token = ?1"
+                ),
                 &[SqlValue::from(token)],
             )
             .map_err(AppError::internal)?;
@@ -633,21 +637,22 @@ impl SubscriptionRepository {
         proxy_password: &str,
         ss2022_key_16: &str,
         ss2022_key_32: &str,
-        traffic_limit_bytes: Option<u64>,
         speed_limit_bps: Option<u64>,
         device_limit: Option<u32>,
         started_at: i64,
-        expires_at: Option<i64>,
-        reset_usage: bool,
+        activation: &Activation,
     ) -> AppResult<UserSubscriptionEntity> {
         let now = Utc::now().timestamp();
+        let (reset_kind, reset_value) = activation.reset.columns();
         self.conn
             .execute(
                 "INSERT INTO user_subscriptions (
                     user_id, plan_id, status, sub_token, proxy_uuid, proxy_password,
                     ss2022_key_16, ss2022_key_32, traffic_limit_bytes, used_up, used_down,
-                    speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 0, ?10, ?11, ?12, ?13, ?14, ?14)
+                    speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at,
+                    reset_kind, reset_value, next_reset_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 0, ?10, ?11, ?12, ?13, ?14, ?14,
+                    ?16, ?17, ?18)
                  ON CONFLICT(user_id) DO UPDATE SET
                     plan_id = excluded.plan_id,
                     status = excluded.status,
@@ -658,6 +663,9 @@ impl SubscriptionRepository {
                     used_down = CASE WHEN ?15 = 1 THEN 0 ELSE user_subscriptions.used_down END,
                     started_at = excluded.started_at,
                     expires_at = excluded.expires_at,
+                    reset_kind = excluded.reset_kind,
+                    reset_value = excluded.reset_value,
+                    next_reset_at = excluded.next_reset_at,
                     updated_at = excluded.updated_at",
                 &[
                     SqlValue::from(user_id),
@@ -668,13 +676,16 @@ impl SubscriptionRepository {
                     SqlValue::from(proxy_password),
                     SqlValue::from(ss2022_key_16),
                     SqlValue::from(ss2022_key_32),
-                    SqlValue::from(traffic_limit_bytes),
+                    SqlValue::from(activation.traffic_limit),
                     SqlValue::from(speed_limit_bps),
                     SqlValue::from(device_limit),
                     SqlValue::from(started_at),
-                    SqlValue::from(expires_at),
+                    SqlValue::from(activation.expires_at),
                     SqlValue::from(now),
-                    SqlValue::from(reset_usage),
+                    SqlValue::from(activation.clear_usage),
+                    SqlValue::from(reset_kind),
+                    SqlValue::from(reset_value),
+                    SqlValue::from(activation.next_reset_at),
                 ],
             )
             .map_err(AppError::from_db)?;
@@ -695,19 +706,19 @@ impl SubscriptionRepository {
         fallback_proxy_password: &str,
         fallback_ss16: &str,
         fallback_ss32: &str,
-        reset_usage: bool,
     ) -> AppResult<(SubOrderEntity, UserSubscriptionEntity)> {
         let now = Utc::now().timestamp();
         self.conn
             .transaction(|tx| {
                 let order_row = tx.query_one(
-                    "SELECT user_id, plan_id, status FROM sub_orders WHERE order_no = ?1",
+                    "SELECT user_id, months, status FROM sub_orders WHERE order_no = ?1",
                     &[SqlValue::from(order_no)],
                 )?;
                 let Some(order_row) = order_row else {
                     return Err(format!("NOT_FOUND:order '{order_no}' not found"));
                 };
                 let user_id = order_row.get_i64(0)?;
+                let term = Term::of_order(order_row.get_i64(1)?, plan);
                 let status = order_row.get_string(2)?;
                 if status != "pending" {
                     return Err(format!("CONFLICT:order '{order_no}' is not pending"));
@@ -730,40 +741,27 @@ impl SubscriptionRepository {
                     return Err(format!("CONFLICT:order '{order_no}' is not pending"));
                 }
 
-                let existing_row = tx.query_one(
-                    "SELECT plan_id, status, expires_at FROM user_subscriptions WHERE user_id = ?1",
-                    &[SqlValue::from(user_id)],
-                )?;
-                let (existing_plan, existing_status, existing_exp) = match existing_row {
-                    Some(r) => (r.get_opt_i64(0)?, Some(r.get_string(1)?), r.get_opt_i64(2)?),
-                    None => (None, None, None),
-                };
-
-                let duration_days = plan.duration_days.max(0);
-                let expires_at = if duration_days == 0 {
-                    None
-                } else {
-                    let base = if existing_plan == Some(plan.id)
-                        && existing_exp.is_some_and(|exp| exp > now)
-                    {
-                        existing_exp.unwrap_or(now)
-                    } else {
-                        now
-                    };
-                    Some(base.saturating_add(duration_days * 86_400))
-                };
-
-                let should_reset = reset_usage
-                    || existing_plan != Some(plan.id)
-                    || existing_status.as_deref() != Some("active");
-                let traffic_limit = plan.traffic_limit_bytes.filter(|&v| v > 0);
+                let held = tx
+                    .query_one(
+                        &format!(
+                            "SELECT {SUBSCRIPTION_COLUMNS} FROM user_subscriptions WHERE user_id = ?1"
+                        ),
+                        &[SqlValue::from(user_id)],
+                    )?
+                    .map(row_to_subscription)
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+                let activation = terms::purchase(held.as_ref(), plan, term, now);
+                let (reset_kind, reset_value) = activation.reset.columns();
 
                 tx.execute(
                     "INSERT INTO user_subscriptions (
                         user_id, plan_id, status, sub_token, proxy_uuid, proxy_password,
                         ss2022_key_16, ss2022_key_32, traffic_limit_bytes, used_up, used_down,
-                        speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at
-                     ) VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9, ?10, ?11, ?12, ?11, ?11)
+                        speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at,
+                        reset_kind, reset_value, next_reset_at
+                     ) VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9, ?10, ?11, ?12, ?11, ?11,
+                        ?14, ?15, ?16)
                      ON CONFLICT(user_id) DO UPDATE SET
                         plan_id = excluded.plan_id,
                         status = 'active',
@@ -774,6 +772,9 @@ impl SubscriptionRepository {
                         used_down = CASE WHEN ?13 = 1 THEN 0 ELSE user_subscriptions.used_down END,
                         started_at = excluded.started_at,
                         expires_at = excluded.expires_at,
+                        reset_kind = excluded.reset_kind,
+                        reset_value = excluded.reset_value,
+                        next_reset_at = excluded.next_reset_at,
                         updated_at = excluded.updated_at",
                     &[
                         SqlValue::from(user_id),
@@ -783,12 +784,15 @@ impl SubscriptionRepository {
                         SqlValue::from(fallback_proxy_password),
                         SqlValue::from(fallback_ss16),
                         SqlValue::from(fallback_ss32),
-                        SqlValue::from(traffic_limit),
+                        SqlValue::from(activation.traffic_limit),
                         SqlValue::from(plan.speed_limit_bps),
                         SqlValue::from(plan.device_limit),
                         SqlValue::from(now),
-                        SqlValue::from(expires_at),
-                        SqlValue::from(should_reset),
+                        SqlValue::from(activation.expires_at),
+                        SqlValue::from(activation.clear_usage),
+                        SqlValue::from(reset_kind),
+                        SqlValue::from(reset_value),
+                        SqlValue::from(activation.next_reset_at),
                     ],
                 )?;
                 Ok(user_id)
@@ -892,6 +896,38 @@ impl SubscriptionRepository {
             )
             .map_err(AppError::internal)?;
         Ok(changes)
+    }
+
+    /// Starts the traffic of every subscription whose reset is due over, and turns those that
+    /// had run out back on. Returns how many were reset.
+    pub fn reset_due_traffic(&self) -> AppResult<usize> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .transaction(|tx| {
+                let due = tx.query(
+                    "SELECT user_id, reset_kind, reset_value, next_reset_at FROM user_subscriptions
+                     WHERE next_reset_at IS NOT NULL AND next_reset_at <= ?1
+                       AND status IN ('active', 'quota_exceeded')
+                       AND (expires_at IS NULL OR expires_at > ?1)",
+                    &[SqlValue::from(now)],
+                )?;
+                for row in &due {
+                    let rule = TrafficReset::from_columns(&row.get_string(1)?, row.get_i64(2)?);
+                    tx.execute(
+                        "UPDATE user_subscriptions
+                         SET used_up = 0, used_down = 0, status = 'active',
+                             next_reset_at = ?1, updated_at = ?2
+                         WHERE user_id = ?3",
+                        &[
+                            SqlValue::from(rule.next_after(row.get_i64(3)?, now)),
+                            SqlValue::from(now),
+                            SqlValue::from(row.get_i64(0)?),
+                        ],
+                    )?;
+                }
+                Ok(due.len())
+            })
+            .map_err(AppError::internal)
     }
 
     // ---- Orders ----
@@ -1031,8 +1067,8 @@ impl SubscriptionRepository {
                     "INSERT INTO sub_orders (
                         order_no, user_id, plan_id, amount_cents, currency,
                         payment_provider, status, metadata_json, created_at, updated_at,
-                        coupon_id, coupon_code, discount_cents
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?8, ?9, ?10, ?11)",
+                        coupon_id, coupon_code, discount_cents, months
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?8, ?9, ?10, ?11, ?12)",
                     &[
                         SqlValue::from(order.order_no),
                         SqlValue::from(user_id),
@@ -1045,6 +1081,7 @@ impl SubscriptionRepository {
                         SqlValue::from(coupon_id),
                         SqlValue::from(coupon_code),
                         SqlValue::from(discount),
+                        SqlValue::from(order.months),
                     ],
                 )?;
                 Ok(())
@@ -1388,8 +1425,14 @@ fn row_to_plan(r: SqlRow) -> AppResult<SubPlanEntity> {
         sort_order: r.get_i64(13).map_err(AppError::internal)?,
         created_at: r.get_i64(14).map_err(AppError::internal)?,
         updated_at: r.get_i64(15).map_err(AppError::internal)?,
+        billing_json: r.get_string(16).map_err(AppError::internal)?,
     })
 }
+
+const SUBSCRIPTION_COLUMNS: &str = "id, user_id, plan_id, status, sub_token, proxy_uuid,
+    proxy_password, ss2022_key_16, ss2022_key_32, traffic_limit_bytes, used_up, used_down,
+    speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at,
+    reset_kind, reset_value, next_reset_at";
 
 fn row_to_subscription(r: SqlRow) -> AppResult<UserSubscriptionEntity> {
     Ok(UserSubscriptionEntity {
@@ -1411,6 +1454,9 @@ fn row_to_subscription(r: SqlRow) -> AppResult<UserSubscriptionEntity> {
         expires_at: r.get_opt_i64(15).map_err(AppError::internal)?,
         created_at: r.get_i64(16).map_err(AppError::internal)?,
         updated_at: r.get_i64(17).map_err(AppError::internal)?,
+        reset_kind: r.get_string(18).map_err(AppError::internal)?,
+        reset_value: r.get_i64(19).map_err(AppError::internal)?,
+        next_reset_at: r.get_opt_i64(20).map_err(AppError::internal)?,
     })
 }
 
@@ -1478,7 +1524,7 @@ fn row_to_coupon(r: SqlRow) -> AppResult<CouponEntity> {
 
 const ORDER_COLUMNS: &str = "id, order_no, user_id, plan_id, amount_cents, currency,
     payment_provider, provider_trade_no, status, paid_at, metadata_json, created_at, updated_at,
-    coupon_code, discount_cents";
+    coupon_code, discount_cents, months";
 
 fn row_to_order(r: SqlRow) -> AppResult<SubOrderEntity> {
     Ok(SubOrderEntity {
@@ -1497,6 +1543,7 @@ fn row_to_order(r: SqlRow) -> AppResult<SubOrderEntity> {
         updated_at: r.get_i64(12).map_err(AppError::internal)?,
         coupon_code: r.get_opt_string(13).map_err(AppError::internal)?,
         discount_cents: r.get_i64(14).map_err(AppError::internal)?,
+        months: r.get_i64(15).map_err(AppError::internal)?,
     })
 }
 

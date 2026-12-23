@@ -52,7 +52,7 @@ export function useAnnouncements(scope: 'public' | 'portal') {
 
     /** 页面上已经有别的弹窗（例如正在付款）时先不打断，下次再弹 */
     function popUp() {
-        if (shown.value || document.querySelector('[role="dialog"]')) return
+        if (shown.value || document.querySelector('[role="dialog"], [role="alertdialog"]')) return
         const popups = unread.value.filter((a) => a.display === 'popup')
         if (popups.length) open(popups)
     }

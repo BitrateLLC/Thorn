@@ -21,6 +21,7 @@ pub async fn update_plan(state: &AppState, id: i64, req: UpsertPlanReq) -> AppRe
         v.visible,
         v.enabled,
         v.sort_order,
+        &v.billing_json,
     )?;
     state.sync.changed("plan updated");
     Ok(to_plan_view(plan))

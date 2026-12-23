@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { subscriptionUrl } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import type { PortalSubscriptionView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
@@ -17,6 +18,7 @@ const emit = defineEmits<{
 }>()
 
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 const { t, tn, locale } = useI18n()
 
 const sub = computed(() => props.view?.subscription ?? null)
@@ -52,16 +54,19 @@ const barClass = computed(() => {
     return v >= 90 ? 'bg-error' : v >= 75 ? 'bg-warning' : 'bg-primary'
 })
 
+const formatDate = (at: number) =>
+    new Date(at * 1000).toLocaleDateString(locale.value === 'zh' ? 'zh-CN' : 'en-US', {
+        year: 'numeric',
+        month: locale.value === 'zh' ? 'numeric' : 'short',
+        day: 'numeric',
+    })
+
 const expiry = computed(() => {
     const at = sub.value?.expires_at
     if (!at) return { main: t('portal.sub.forever'), hint: '' }
     const days = Math.ceil((at - Date.now() / 1000) / 86400)
     return {
-        main: new Date(at * 1000).toLocaleDateString(locale.value === 'zh' ? 'zh-CN' : 'en-US', {
-            year: 'numeric',
-            month: locale.value === 'zh' ? 'numeric' : 'short',
-            day: 'numeric',
-        }),
+        main: formatDate(at),
         hint: days > 0 ? tn('portal.sub.daysLeft', days) : t('portal.sub.expired'),
     }
 })
@@ -112,8 +117,13 @@ async function copyUrl(path: string, label: string) {
 }
 
 async function handleResetToken(rotateCreds: boolean) {
-    const msg = t(rotateCreds ? 'portal.link.resetAllConfirm' : 'portal.link.resetConfirm')
-    if (!window.confirm(msg)) return
+    const ok = await confirm({
+        title: t(rotateCreds ? 'portal.link.resetAllConfirm' : 'portal.link.resetConfirm'),
+        body: t(rotateCreds ? 'portal.link.resetAllNote' : 'portal.link.resetNote'),
+        action: t('portal.link.resetAction'),
+        danger: true,
+    })
+    if (!ok) return
     resetting.value = true
     try {
         await subscriptionApi.resetMyToken(rotateCreds)
@@ -178,6 +188,9 @@ async function handleResetToken(rotateCreds: boolean) {
                     </div>
                     <div v-if="usedPct !== null" class="mt-2.5 h-1.5 overflow-hidden rounded-full bg-base-content/8">
                         <div class="h-full rounded-full" :class="barClass" :style="{ width: `${usedPct}%` }" />
+                    </div>
+                    <div v-if="sub.next_reset_at" class="num mt-2 text-[13px] text-base-content/55">
+                        {{ t('portal.sub.resetsOn', { date: formatDate(sub.next_reset_at) }) }}
                     </div>
                 </div>
                 <div>

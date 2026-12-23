@@ -15,7 +15,7 @@ import { locale, localized, useI18n } from '../i18n'
 import type { PublicFaqView, PublicPlanView, PublicRegionView } from '../shared/api/models'
 import { faqApi } from '../shared/api/modules/faqs'
 import { subscriptionApi } from '../shared/api/modules/subscriptions'
-import { formatBytes } from '../shared/utils/format'
+import { planPerks, pricePeriod } from '../shared/utils/plan'
 import { formatPrice } from '../shared/utils/price'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
@@ -108,11 +108,7 @@ const trimZeros = (text: string) => text.replace(/\.00(?=\D|$)/, '')
 
 function planLines(p: PublicPlanView): string[] {
     return [
-        t('portal.plan.traffic', {
-            n: p.traffic_limit_bytes ? trimZeros(formatBytes(p.traffic_limit_bytes)) : t('common.unlimited'),
-        }),
-        tn('portal.plan.routes', p.endpoint_count),
-        p.device_limit ? tn('portal.plan.devices', p.device_limit) : t('portal.plan.anyDevices'),
+        ...planPerks(p).map(trimZeros),
         ...(p.speed_limit_bps
             ? [t('home.pricing.speed', { n: Number(((p.speed_limit_bps * 8) / 1_000_000).toFixed(2)) })]
             : []),
@@ -622,12 +618,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
                                 {{ trimZeros(formatPrice(plan.price_cents, plan.currency)) }}
                             </span>
                             <span class="text-[12px] text-base-content/45">
-                                /
-                                {{
-                                    plan.duration_days === 0
-                                        ? t('portal.plan.forever')
-                                        : tn('portal.plan.days', plan.duration_days)
-                                }}
+                                / {{ pricePeriod(plan) }}
                             </span>
                         </div>
                         <ul class="mt-5 mb-6 flex flex-col gap-2 text-[12.5px] text-base-content/65">

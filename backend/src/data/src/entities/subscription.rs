@@ -46,6 +46,8 @@ pub struct SubPlanEntity {
     pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// How it is sold and when its traffic resets; `{}` = sold once, never reset.
+    pub billing_json: String,
 }
 
 #[derive(Debug, Clone)]
@@ -68,6 +70,10 @@ pub struct UserSubscriptionEntity {
     pub expires_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Traffic reset rule copied from the plan: `none`, `month_day` or `days`.
+    pub reset_kind: String,
+    pub reset_value: i64,
+    pub next_reset_at: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -88,6 +94,8 @@ pub struct SubOrderEntity {
     /// Code of the coupon used (kept when the coupon is deleted) and how much it took off.
     pub coupon_code: Option<String>,
     pub discount_cents: i64,
+    /// Months bought; 0 for a plan sold for a fixed term.
+    pub months: i64,
 }
 
 #[derive(Debug, Clone)]

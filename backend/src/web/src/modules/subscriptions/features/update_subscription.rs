@@ -1,6 +1,7 @@
 use super::common::{to_sub_view, validate_opt_traffic_limit};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{UpdateSubscriptionReq, UserSubscriptionView};
+use crate::modules::subscriptions::terms::{Activation, PlanBilling, TrafficReset};
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
 
@@ -31,6 +32,19 @@ pub async fn update_subscription(
     let speed_limit_bps = req.speed_limit_bps.filter(|&v| v > 0);
     let device_limit = req.device_limit.filter(|&v| v > 0);
 
+    // Another plan brings its own reset rule; otherwise the running one goes on.
+    let now = Utc::now().timestamp();
+    let (reset, next_reset_at) = match &plan {
+        Some(p) if existing.plan_id != Some(p.id) => {
+            let reset = PlanBilling::of(p).reset;
+            (reset, reset.first_after(now))
+        }
+        _ => (
+            TrafficReset::from_columns(&existing.reset_kind, existing.reset_value),
+            existing.next_reset_at,
+        ),
+    };
+
     let sub = state.subscriptions.upsert_subscription(
         user_id,
         req.plan_id,
@@ -40,15 +54,18 @@ pub async fn update_subscription(
         &existing.proxy_password,
         &existing.ss2022_key_16,
         &existing.ss2022_key_32,
-        traffic_limit_bytes,
         speed_limit_bps,
         device_limit,
         existing.started_at,
-        req.expires_at.filter(|&v| v > 0),
-        req.reset_usage,
+        &Activation {
+            expires_at: req.expires_at.filter(|&v| v > 0),
+            traffic_limit: traffic_limit_bytes,
+            clear_usage: req.reset_usage,
+            reset,
+            next_reset_at,
+        },
     )?;
     state.sync.changed("subscription updated");
-    let now = Utc::now().timestamp();
     Ok(to_sub_view(
         sub,
         Some(&user.username),

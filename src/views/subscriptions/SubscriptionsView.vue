@@ -4,11 +4,13 @@ import { useRoute, useRouter } from 'vue-router'
 import ModalShell from '../../components/layout/ModalShell.vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import CouponsPanel from '../../components/subscriptions/CouponsPanel.vue'
+import PlanDialog from '../../components/subscriptions/PlanDialog.vue'
 import Switch from '../../components/ui/Switch.vue'
 import RowActions from '../../components/ui/RowActions.vue'
 import FormField from '../../components/ui/FormField.vue'
 import EditorSection from '../../components/nodes/EditorSection.vue'
 import { subscriptionUrl, useAuth } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import { findModule } from '../../shared/constants/modules'
 import { useI18n } from '../../i18n'
@@ -28,15 +30,15 @@ import { machineApi } from '../../shared/api/modules/machines'
 import { nodeApi } from '../../shared/api/modules/nodes'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { formatBytes, formatTimeAgo } from '../../shared/utils/format'
+import { MAX_MONTHS, discountText, orderTitle, pricePeriod, resetText, trafficText } from '../../shared/utils/plan'
 import Select from '../../components/ui/Select.vue'
-
-const GIB = 1024 * 1024 * 1024
 
 const route = useRoute()
 const router = useRouter()
 const { hasPermission } = useAuth()
 const { t } = useI18n()
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const activeTab = computed(() => String(route.meta.child || 'endpoints'))
 /** 订单管理里的两个视图：订单流水与用户订阅，放在地址栏（?view=subscriptions） */
@@ -347,7 +349,12 @@ async function saveEndpoint() {
 }
 
 async function removeEndpoint(ep: SubEndpointView) {
-    if (!window.confirm(`确定删除线路「${ep.name}」？`)) return
+    const ok = await confirm({
+        title: `删除线路「${ep.name}」？`,
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await subscriptionApi.deleteEndpoint(ep.id)
         pushToast('info', `已删除线路「${ep.name}」`)
@@ -360,146 +367,28 @@ async function removeEndpoint(ep: SubEndpointView) {
 // ---- Plan Editor ----
 const planModalOpen = ref(false)
 const editingPlan = ref<SubPlanView | null>(null)
-const savingPlan = ref(false)
-const planSlug = ref('')
-const planName = ref('')
-const planDesc = ref('')
-const planPriceYuan = ref<string | number>(0)
-const planCurrency = ref('CNY')
-const planDays = ref<string | number>(30)
-const planTrafficGb = ref<string | number>('')
-const planSpeedMbps = ref<string | number>('')
-const planDeviceLimit = ref<string | number>('')
-const planEndpointIds = ref<number[]>([])
-const planVisible = ref(true)
-const planEnabled = ref(true)
-const planSort = ref<string | number>(0)
-
 function openCreatePlan() {
     editingPlan.value = null
-    planSlug.value = ''
-    planName.value = ''
-    planDesc.value = ''
-    planPriceYuan.value = 0
-    planCurrency.value = 'CNY'
-    planDays.value = 30
-    planTrafficGb.value = 100
-    planSpeedMbps.value = ''
-    planDeviceLimit.value = 3
-    planEndpointIds.value = endpoints.value.filter((e) => e.enabled).map((e) => e.id)
-    planVisible.value = true
-    planEnabled.value = true
-    planSort.value = plans.value.length + 1
     planModalOpen.value = true
 }
 
 function openEditPlan(p: SubPlanView) {
     editingPlan.value = p
-    planSlug.value = p.slug
-    planName.value = p.name
-    planDesc.value = p.description
-    planPriceYuan.value = Number((p.price_cents / 100).toFixed(2))
-    planCurrency.value = p.currency
-    planDays.value = p.duration_days
-    planTrafficGb.value = p.traffic_limit_bytes ? Number((p.traffic_limit_bytes / GIB).toFixed(4)) : ''
-    planSpeedMbps.value = p.speed_limit_bps ? Number(((p.speed_limit_bps * 8) / 1_000_000).toFixed(2)) : ''
-    planDeviceLimit.value = p.device_limit ?? ''
-    const existingEndpointIds = new Set(endpoints.value.map((e) => e.id))
-    planEndpointIds.value = p.endpoint_ids.filter((id) => existingEndpointIds.has(id))
-    planVisible.value = p.visible
-    planEnabled.value = p.enabled
-    planSort.value = p.sort_order
     planModalOpen.value = true
 }
 
-function togglePlanEndpoint(id: number) {
-    if (planEndpointIds.value.includes(id)) {
-        planEndpointIds.value = planEndpointIds.value.filter((x) => x !== id)
-    } else {
-        planEndpointIds.value = [...planEndpointIds.value, id]
-    }
-}
-
-/** 还没有任何线路以它为出口的节点：不发布成线路就进不了套餐 */
-const unpublishedNodes = computed(() => {
-    const exits = new Set(endpoints.value.map((e) => e.chain_node_ids.at(-1) ?? e.node_id))
-    return proxyNodes.value.filter((n) => n.enabled && !exits.has(n.id))
-})
-const publishingNodeId = ref<number | null>(null)
-
-async function publishNodeToPlan(node: NodeView) {
-    publishingNodeId.value = node.id
-    try {
-        const ep = await subscriptionApi.createEndpoint({
-            name: node.name,
-            mode: 'direct',
-            node_id: node.id,
-            chain_node_ids: [node.id],
-            host_override: null,
-            port_override: null,
-            sni_override: null,
-            fingerprint: null,
-            skip_cert_verify: false,
-            rate_multiplier: 1,
-            sort_order: endpoints.value.length + 1,
-            enabled: true,
-            client_overrides: {},
-            remark: '',
-        })
-        endpoints.value = [...endpoints.value, ep]
-        planEndpointIds.value = [...planEndpointIds.value, ep.id]
-        pushToast('success', `已新增线路「${ep.name}」，保存套餐后生效`)
-    } catch (err) {
-        pushToast('error', err instanceof Error ? err.message : String(err))
-    } finally {
-        publishingNodeId.value = null
-    }
-}
-
-async function savePlan() {
-    const rawTraffic = String(planTrafficGb.value ?? '').trim()
-    const trafficBytes = rawTraffic && Number(rawTraffic) > 0 ? Math.round(Number(rawTraffic) * GIB) : null
-    const rawSpeed = String(planSpeedMbps.value ?? '').trim()
-    const speedBps = rawSpeed && Number(rawSpeed) > 0 ? Math.round((Number(rawSpeed) * 1_000_000) / 8) : null
-    const rawDev = String(planDeviceLimit.value ?? '').trim()
-    const devLimit = rawDev && Number(rawDev) > 0 ? Math.round(Number(rawDev)) : null
-
-    const payload = {
-        slug: planSlug.value.trim(),
-        name: planName.value.trim(),
-        description: planDesc.value.trim(),
-        price_cents: Math.max(0, Math.round((Number(planPriceYuan.value) || 0) * 100)),
-        currency: planCurrency.value.trim() || 'CNY',
-        duration_days: Math.max(0, Math.round(Number(planDays.value) || 0)),
-        traffic_limit_bytes: trafficBytes,
-        speed_limit_bps: speedBps,
-        device_limit: devLimit,
-        endpoint_ids: planEndpointIds.value,
-        visible: planVisible.value,
-        enabled: planEnabled.value,
-        sort_order: Number(planSort.value) || 0,
-    }
-
-    savingPlan.value = true
-    try {
-        if (editingPlan.value) {
-            await subscriptionApi.updatePlan(editingPlan.value.id, payload)
-            pushToast('success', `已更新套餐「${payload.name}」`)
-        } else {
-            await subscriptionApi.createPlan(payload)
-            pushToast('success', `已创建套餐「${payload.name}」`)
-        }
-        planModalOpen.value = false
-        await refreshAll()
-    } catch (err) {
-        pushToast('error', err instanceof Error ? err.message : String(err))
-    } finally {
-        savingPlan.value = false
-    }
+function planSaved() {
+    planModalOpen.value = false
+    void refreshAll()
 }
 
 async function removePlan(p: SubPlanView) {
-    if (!window.confirm(`确定删除套餐「${p.name}」？`)) return
+    const ok = await confirm({
+        title: `删除套餐「${p.name}」？`,
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await subscriptionApi.deletePlan(p.id)
         pushToast('info', `已删除套餐「${p.name}」`)
@@ -514,13 +403,18 @@ const grantModalOpen = ref(false)
 const savingGrant = ref(false)
 const grantUserId = ref<number | ''>('')
 const grantPlanId = ref<number | ''>('')
-const grantDurationDays = ref<string | number>('')
+const grantDuration = ref<string | number>('')
+/** 按月付费的套餐按月数发放，其余按天数 */
+const grantMonthly = computed(
+    () => plans.value.find((p) => p.id === Number(grantPlanId.value))?.billing.mode === 'monthly',
+)
+watch(grantMonthly, () => (grantDuration.value = ''))
 const grantResetUsage = ref(true)
 
 function openGrantModal() {
     grantUserId.value = allUsers.value[0]?.id ?? ''
     grantPlanId.value = plans.value[0]?.id ?? ''
-    grantDurationDays.value = ''
+    grantDuration.value = ''
     grantResetUsage.value = true
     grantModalOpen.value = true
 }
@@ -532,11 +426,13 @@ async function submitGrant() {
     }
     savingGrant.value = true
     try {
-        const rawDays = String(grantDurationDays.value ?? '').trim()
+        const raw = String(grantDuration.value ?? '').trim()
+        const duration = raw !== '' ? Number(raw) : null
         await subscriptionApi.grantSubscription({
             user_id: Number(grantUserId.value),
             plan_id: Number(grantPlanId.value),
-            duration_days: rawDays !== '' ? Number(rawDays) : null,
+            duration_days: grantMonthly.value ? null : duration,
+            months: grantMonthly.value ? duration : null,
             reset_usage: grantResetUsage.value,
         })
         pushToast('success', '已开通/续期订阅并自动同步至在线节点')
@@ -550,10 +446,15 @@ async function submitGrant() {
 }
 
 async function resetSubToken(sub: UserSubscriptionView, rotateCreds: boolean) {
-    const tip = rotateCreds
-        ? `确定重置 ${sub.username} 的订阅链接并更换代理 UUID/密码？（旧客户端配置将立即失效）`
-        : `确定仅重置 ${sub.username} 的订阅拉取链接？`
-    if (!window.confirm(tip)) return
+    const ok = await confirm({
+        title: rotateCreds ? `重置 ${sub.username} 的订阅链接和密钥？` : `重置 ${sub.username} 的订阅链接？`,
+        body: rotateCreds
+            ? '旧链接和旧的客户端配置都会立即失效，用户需要重新导入订阅。'
+            : '旧链接会立即失效，用户需要重新导入订阅。',
+        action: '重置',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await subscriptionApi.resetUserToken(sub.user_id, rotateCreds)
         pushToast('success', rotateCreds ? '已重置订阅链接与代理凭据并热推至节点' : '已重置订阅链接')
@@ -586,7 +487,13 @@ async function toggleSubSuspend(sub: UserSubscriptionView) {
 }
 
 async function removeSubscription(sub: UserSubscriptionView) {
-    if (!window.confirm(`确定删除 ${sub.username} 的订阅记录？删除后将立即从节点移除其凭据。`)) return
+    const ok = await confirm({
+        title: `删除 ${sub.username} 的订阅？`,
+        body: '连接凭据会立即从节点上移除。',
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await subscriptionApi.deleteSubscription(sub.user_id)
         pushToast('info', `已移除 ${sub.username} 的订阅`)
@@ -669,13 +576,17 @@ function buildSubUrl(token: string, target?: string, mode: 'full' | 'provider' =
 
 // ---- Orders ----
 async function confirmOrderPaid(order: SubOrderView) {
-    if (
-        !window.confirm(
-            `确认订单 ${order.order_no} 已收款，并立即为用户 ${order.username} 开通「${order.plan_name}」？`,
-        )
-    ) {
-        return
-    }
+    const ok = await confirm({
+        title: '确认已收款并开通套餐？',
+        details: [
+            { label: '订单号', value: order.order_no },
+            { label: '用户', value: order.username },
+            { label: '套餐', value: orderTitle(order.plan_name, order.months) },
+            { label: '金额', value: formatPrice(order.amount_cents, order.currency) },
+        ],
+        action: '确认收款并开通',
+    })
+    if (!ok) return
     try {
         await subscriptionApi.confirmOrder(order.order_no)
         pushToast('success', `订单 ${order.order_no} 已确认收款并激活订阅`)
@@ -686,7 +597,19 @@ async function confirmOrderPaid(order: SubOrderView) {
 }
 
 async function cancelOrderAdmin(order: SubOrderView) {
-    if (!window.confirm(`确定取消订单 ${order.order_no}？`)) return
+    const ok = await confirm({
+        title: '取消这个订单？',
+        details: [
+            { label: '订单号', value: order.order_no },
+            { label: '用户', value: order.username },
+            { label: '套餐', value: orderTitle(order.plan_name, order.months) },
+            { label: '金额', value: formatPrice(order.amount_cents, order.currency) },
+        ],
+        action: '取消订单',
+        cancel: '返回',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await subscriptionApi.cancelOrder(order.order_no)
         pushToast('info', `已取消订单 ${order.order_no}`)
@@ -700,6 +623,14 @@ function formatPrice(cents: number, currency: string): string {
     if (cents <= 0) return '免费'
     const symbol = currency === 'CNY' ? '¥' : currency === 'USD' ? '$' : `${currency} `
     return `${symbol}${(cents / 100).toFixed(2)}`
+}
+
+/** 套餐卡片上的计费规则：重置时间和长期折扣 */
+function planTags(p: SubPlanView): string[] {
+    return [
+        resetText(p.billing.reset),
+        ...p.billing.discounts.map((d) => `满 ${d.months} 个月 ${discountText(d.percent_off)}`),
+    ].filter(Boolean)
 }
 
 function formatExpiry(ts: number | null): string {
@@ -766,7 +697,7 @@ const grantUserOptions = computed(() =>
 const grantPlanOptions = computed(() =>
     plans.value.map((p) => ({
         value: p.id,
-        label: `${p.name}（${formatPrice(p.price_cents, p.currency)} / ${p.duration_days ? `${p.duration_days} 天` : '永久'}）`,
+        label: `${p.name}（${formatPrice(p.price_cents, p.currency)} / ${pricePeriod(p)}）`,
     })),
 )
 </script>
@@ -994,7 +925,7 @@ const grantPlanOptions = computed(() =>
                             <div class="readout text-[18px] font-semibold text-primary">
                                 {{ formatPrice(p.price_cents, p.currency) }}
                             </div>
-                            <div class="sub num">{{ p.duration_days === 0 ? '永久' : `${p.duration_days} 天` }}</div>
+                            <div class="sub num">/ {{ pricePeriod(p) }}</div>
                         </div>
                     </div>
 
@@ -1002,7 +933,7 @@ const grantPlanOptions = computed(() =>
                         <div>
                             <div class="text-base-content/55">流量上限</div>
                             <div class="num font-medium">
-                                {{ p.traffic_limit_bytes ? formatBytes(p.traffic_limit_bytes) : '不限' }}
+                                {{ trafficText(p) }}
                             </div>
                         </div>
                         <div>
@@ -1015,6 +946,15 @@ const grantPlanOptions = computed(() =>
                             <div class="text-base-content/55">设备上限</div>
                             <div class="num font-medium">{{ p.device_limit ?? '不限' }}</div>
                         </div>
+                    </div>
+
+                    <div v-if="planTags(p).length" class="flex flex-wrap gap-1.5">
+                        <span
+                            v-for="tag in planTags(p)"
+                            :key="tag"
+                            class="num rounded-md bg-primary/10 px-2 py-0.5 text-[11.5px] text-primary">
+                            {{ tag }}
+                        </span>
                     </div>
 
                     <div
@@ -1108,6 +1048,9 @@ const grantPlanOptions = computed(() =>
                                 <td class="num text-[11.5px]">
                                     {{ formatBytes(s.used_up + s.used_down) }} /
                                     {{ s.traffic_limit_bytes ? formatBytes(s.traffic_limit_bytes) : '不限' }}
+                                    <div v-if="s.next_reset_at" class="sub num text-[10.5px]">
+                                        {{ formatExpiry(s.next_reset_at) }} 重置
+                                    </div>
                                 </td>
                                 <td class="num text-[11.5px]">{{ formatExpiry(s.expires_at) }}</td>
                                 <td>
@@ -1172,7 +1115,7 @@ const grantPlanOptions = computed(() =>
                                 <td class="num font-medium">{{ o.order_no }}</td>
                                 <td>
                                     <div>{{ o.username }}</div>
-                                    <div class="sub text-[12px]">{{ o.plan_name }}</div>
+                                    <div class="sub text-[12px]">{{ orderTitle(o.plan_name, o.months) }}</div>
                                 </td>
                                 <td>
                                     <div class="num font-medium">{{ formatPrice(o.amount_cents, o.currency) }}</div>
@@ -1563,158 +1506,15 @@ const grantPlanOptions = computed(() =>
             </template>
         </ModalShell>
 
-        <!-- Modal: 编辑/创建套餐 -->
-        <ModalShell
+        <PlanDialog
             :open="planModalOpen"
-            :title="editingPlan ? `编辑套餐「${editingPlan.name}」` : '新增订阅套餐'"
-            subtitle="配置套餐价格、时长、流量/限速/设备策略及包含的线路"
-            width="max-w-2xl"
-            @close="planModalOpen = false">
-            <div class="flex flex-col gap-3.5">
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                        <label class="field-label">套餐标识 (slug)</label>
-                        <input
-                            v-model="planSlug"
-                            type="text"
-                            class="input input-sm num w-full"
-                            placeholder="pro-monthly" />
-                    </div>
-                    <div>
-                        <label class="field-label">套餐名称</label>
-                        <input v-model="planName" type="text" class="input input-sm w-full" placeholder="Pro 月付" />
-                    </div>
-                </div>
-
-                <div>
-                    <label class="field-label">套餐简介</label>
-                    <input
-                        v-model="planDesc"
-                        type="text"
-                        class="input input-sm w-full"
-                        placeholder="高速中转 + 落地线路" />
-                </div>
-
-                <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div>
-                        <label class="field-label">价格（元，0=免费）</label>
-                        <input
-                            v-model="planPriceYuan"
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            class="input input-sm num w-full" />
-                    </div>
-                    <div>
-                        <label class="field-label">有效天数（0=永久）</label>
-                        <input v-model="planDays" type="number" min="0" class="input input-sm num w-full" />
-                    </div>
-                    <div>
-                        <label class="field-label">流量上限 (GiB)</label>
-                        <input
-                            v-model="planTrafficGb"
-                            type="number"
-                            min="0"
-                            step="any"
-                            class="input input-sm num w-full"
-                            placeholder="留空不限" />
-                    </div>
-                    <div>
-                        <label class="field-label">同时在线设备数</label>
-                        <input
-                            v-model="planDeviceLimit"
-                            type="number"
-                            min="0"
-                            class="input input-sm num w-full"
-                            placeholder="留空不限" />
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <div>
-                        <label class="field-label">单用户限速 (Mbps，留空不限)</label>
-                        <input
-                            v-model="planSpeedMbps"
-                            type="number"
-                            min="0"
-                            step="any"
-                            class="input input-sm num w-full"
-                            placeholder="例如 200" />
-                    </div>
-                    <div class="flex items-end gap-4 pb-1.5">
-                        <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
-                            <input v-model="planVisible" type="checkbox" class="checkbox checkbox-xs" />
-                            前台商店展示
-                        </label>
-                        <label class="flex cursor-pointer items-center gap-1.5 text-[12px]">
-                            <Switch v-model="planEnabled" size="xs" />
-                            启用
-                        </label>
-                    </div>
-                </div>
-
-                <div>
-                    <label class="field-label">包含的线路（已选 {{ planEndpointIds.length }} 条）</label>
-                    <div
-                        v-if="endpoints.length > 0"
-                        class="grid max-h-48 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-base-300/60 bg-base-200/35 p-2.5 sm:grid-cols-2">
-                        <label
-                            v-for="ep in endpoints"
-                            :key="ep.id"
-                            class="flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-[12px] hover:bg-base-200/70">
-                            <input
-                                type="checkbox"
-                                class="checkbox checkbox-xs"
-                                :checked="planEndpointIds.includes(ep.id)"
-                                @change="togglePlanEndpoint(ep.id)" />
-                            <span class="truncate">{{ ep.name }}</span>
-                            <span class="chip ml-auto text-[9.5px]">
-                                {{ ep.mode === 'chain' ? 'Relay' : ep.mode === 'forward' ? '中转' : '直连' }}
-                            </span>
-                        </label>
-                    </div>
-                    <p v-else-if="unpublishedNodes.length === 0" class="text-[12px] text-base-content/60">
-                        还没有节点。请先到「节点管理」创建节点。
-                    </p>
-                    <div v-if="unpublishedNodes.length > 0" class="mt-2.5">
-                        <p class="text-[12px] text-base-content/60">下面的节点还没有发布成线路，用户拿不到它们：</p>
-                        <ul class="mt-1.5 flex max-h-40 flex-col gap-1 overflow-y-auto">
-                            <li
-                                v-for="n in unpublishedNodes"
-                                :key="n.id"
-                                class="flex items-center gap-2 rounded-lg bg-base-200/50 py-1 pr-1 pl-3 text-[12.5px]">
-                                <span class="truncate">{{ n.name }}</span>
-                                <span class="num text-[11.5px] text-base-content/55">{{ n.protocol }}</span>
-                                <button
-                                    type="button"
-                                    class="act ml-auto shrink-0 text-primary"
-                                    :disabled="publishingNodeId !== null"
-                                    @click="publishNodeToPlan(n)">
-                                    发布并加入
-                                </button>
-                            </li>
-                        </ul>
-                    </div>
-                    <p v-if="planEndpointIds.length === 0" class="mt-2 text-[12px] text-error">
-                        没有选择线路，购买这个套餐的用户拿到的订阅是空的。
-                    </p>
-                </div>
-            </div>
-
-            <template #footer>
-                <button type="button" class="btn btn-ghost btn-sm h-8 min-h-8" @click="planModalOpen = false">
-                    取消
-                </button>
-                <button
-                    type="button"
-                    class="btn btn-primary btn-sm h-8 min-h-8"
-                    :disabled="savingPlan"
-                    @click="savePlan">
-                    <span v-if="savingPlan" class="loading loading-spinner loading-xs" />
-                    保存套餐
-                </button>
-            </template>
-        </ModalShell>
+            :plan="editingPlan"
+            :endpoints="endpoints"
+            :nodes="proxyNodes"
+            :next-sort="plans.length + 1"
+            @close="planModalOpen = false"
+            @saved="planSaved"
+            @published="(ep) => (endpoints = [...endpoints, ep])" />
 
         <!-- Modal: 发放/续期订阅 -->
         <ModalShell
@@ -1733,13 +1533,14 @@ const grantPlanOptions = computed(() =>
                     <Select v-model="grantPlanId" :options="grantPlanOptions" placeholder="选择套餐" class="w-full" />
                 </div>
                 <div>
-                    <label class="field-label">自定义有效天数（留空按套餐默认）</label>
+                    <label class="field-label">{{ grantMonthly ? '开通几个月' : '有效天数（0 为永久）' }}</label>
                     <input
-                        v-model="grantDurationDays"
+                        v-model="grantDuration"
                         type="number"
-                        min="0"
+                        :min="grantMonthly ? 1 : 0"
+                        :max="grantMonthly ? MAX_MONTHS : 36500"
                         class="input input-sm num w-full"
-                        placeholder="留空按套餐默认" />
+                        :placeholder="grantMonthly ? '1' : '留空按套餐默认'" />
                 </div>
                 <label class="flex cursor-pointer items-center gap-2 text-[12px]">
                     <input v-model="grantResetUsage" type="checkbox" class="checkbox checkbox-xs" />

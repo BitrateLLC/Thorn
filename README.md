@@ -217,6 +217,7 @@ Once connected, any node created, edited, toggled, or deleted in Thorn is automa
 | `THORN_LOG_DIR`         | _(unset)_                                        | Optional directory for non-blocking daily rolling log files                    |
 | `THORN_LOG_FILE_PREFIX` | `thorn.log`                                      | Rolling log filename prefix when `THORN_LOG_DIR` is set                        |
 | `THORN_ALLOW_REGISTER`  | `false`                                          | Public sign-up until 系统设置 is saved once; the switch there decides from then |
+| `TZ`                    | _(system, UTC in the container)_                 | Panel time zone, such as `Asia/Shanghai`, for monthly terms and traffic resets |
 | `RUST_LOG`              | `thorn_web=info,thorn_data=info,tower_http=warn` | Tracing log level filter                                                       |
 
 ---

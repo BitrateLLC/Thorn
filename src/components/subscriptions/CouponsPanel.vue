@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useAuth } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import type { CouponView, SaveCouponReq, SubPlanView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
@@ -16,6 +17,7 @@ const props = defineProps<{ plans: SubPlanView[] }>()
 
 const { hasPermission: can } = useAuth()
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const coupons = ref<CouponView[]>([])
 const loading = ref(false)
@@ -203,7 +205,13 @@ async function toggleEnabled(c: CouponView) {
 }
 
 async function remove(c: CouponView) {
-    if (!window.confirm(`确定删除优惠码「${c.code}」？用过它的订单会保留优惠记录。`)) return
+    const ok = await confirm({
+        title: `删除优惠码「${c.code}」？`,
+        body: '用过它的订单会保留优惠记录。',
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await subscriptionApi.deleteCoupon(c.id)
         pushToast('info', `已删除优惠码 ${c.code}`)

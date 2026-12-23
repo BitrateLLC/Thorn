@@ -361,6 +361,9 @@ mod tests {
             expires_at: None,
             created_at: 0,
             updated_at: 0,
+            reset_kind: "none".into(),
+            reset_value: 0,
+            next_reset_at: None,
         }
     }
 

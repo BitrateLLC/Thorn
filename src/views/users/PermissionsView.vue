@@ -7,6 +7,7 @@ import PermissionCreateModal from '../../components/users/PermissionCreateModal.
 import Select from '../../components/ui/Select.vue'
 import RowActions from '../../components/ui/RowActions.vue'
 import { useAuth } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
 import type {
@@ -32,6 +33,7 @@ const router = useRouter()
 const { user: currentUser, hasPermission, ensureAuthLoaded } = useAuth()
 const { t } = useI18n()
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const subPages = computed(() =>
     (findModule('system')?.children ?? []).filter((c) => !c.permission || hasPermission(c.permission)),
@@ -335,8 +337,13 @@ function handleUpdateGroup(id: number, payload: UpdateGroupReq) {
 }
 
 async function handleDeleteGroup(g: PermissionGroupView) {
-    const note = g.slug === 'members' ? '\n\n新注册的用户默认加入这个组，删除后会改为加入其他前台用户组。' : ''
-    if (!window.confirm(`确定删除权限组「${g.name} (${g.slug})」？${note}`)) return
+    const ok = await confirm({
+        title: `删除权限组「${g.name}」？`,
+        body: g.slug === 'members' ? '新注册的用户默认加入这个组，删除后会改为加入其他前台用户组。' : undefined,
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await iamApi.deleteGroup(g.id)
         pushToast('info', `已删除权限组 ${g.name}`)
@@ -357,7 +364,12 @@ function handleCreatePermission(payload: CreatePermissionReq) {
 }
 
 async function handleDeletePermission(p: PermissionView) {
-    if (!window.confirm(`确定删除自定义权限「${p.code}」？`)) return
+    const ok = await confirm({
+        title: `删除自定义权限「${p.code}」？`,
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await iamApi.deletePermission(p.id)
         pushToast('info', `已删除权限 ${p.code}`)

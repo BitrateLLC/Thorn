@@ -5,6 +5,7 @@ import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import { useI18n } from '../../i18n'
 import UserEditorModal from '../../components/users/UserEditorModal.vue'
 import { useAuth } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import Select from '../../components/ui/Select.vue'
 import RowActions from '../../components/ui/RowActions.vue'
@@ -19,6 +20,7 @@ const router = useRouter()
 const { user: currentUser, hasPermission, ensureAuthLoaded } = useAuth()
 const { t } = useI18n()
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 
 const children = computed(() =>
     (findModule('users')?.children ?? []).filter((c) => !c.permission || hasPermission(c.permission)),
@@ -131,7 +133,13 @@ async function handleUpdateUser(id: number, payload: UpdateUserReq) {
 }
 
 async function handleDeleteUser(u: UserView) {
-    if (!window.confirm(`确定删除用户「${u.display_name} (${u.username})」？`)) return
+    const ok = await confirm({
+        title: `删除用户「${u.display_name}」？`,
+        details: [{ label: '用户名', value: u.username }],
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await iamApi.deleteUser(u.id)
         pushToast('info', `已删除用户 ${u.username}`)
@@ -143,8 +151,14 @@ async function handleDeleteUser(u: UserView) {
 
 /** 用户的手机和恢复码都丢了时，由管理员关掉这个账户的两步验证 */
 async function handleResetTotp(u: UserView) {
-    const msg = `确定关闭「${u.display_name} (${u.username})」的两步验证？\n关闭后只用密码就能登录，之后可以重新开启。`
-    if (!window.confirm(msg)) return
+    const ok = await confirm({
+        title: `关闭「${u.display_name}」的两步验证？`,
+        body: '关闭后只用密码就能登录，之后可以重新开启。',
+        details: [{ label: '用户名', value: u.username }],
+        action: '关闭两步验证',
+        danger: true,
+    })
+    if (!ok) return
     try {
         await signinApi.resetUserTotp(u.id)
         pushToast('info', `已关闭 ${u.username} 的两步验证`)

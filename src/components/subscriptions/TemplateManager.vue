@@ -3,10 +3,12 @@ import { computed, onMounted, ref } from 'vue'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import type { SubTemplateView } from '../../shared/api/models'
 import { useAuth } from '../../composables/useAuth'
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import CodeEditor from '../ui/CodeEditor.vue'
 
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 const { hasPermission } = useAuth()
 const canWrite = hasPermission('system:update')
 
@@ -78,7 +80,13 @@ async function save() {
 
 async function reset() {
     if (!selectedType.value) return
-    if (!window.confirm(`确定将 ${label(selectedType.value)} 模板恢复为内置默认？`)) return
+    const ok = await confirm({
+        title: `将 ${label(selectedType.value)} 模板恢复为内置默认？`,
+        body: '现在的内容会被覆盖。',
+        action: '恢复默认',
+        danger: true,
+    })
+    if (!ok) return
     saving.value = true
     try {
         const updated = await subscriptionApi.resetTemplate(selectedType.value)

@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import type { SubOrderView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { useI18n } from '../../i18n'
 import { errorText, serverText } from '../../i18n/server'
 import { formatClock, formatDay } from '../../shared/utils/format'
+import { orderTitle } from '../../shared/utils/plan'
 import { formatPrice } from '../../shared/utils/price'
 
 defineProps<{ orders: SubOrderView[] }>()
@@ -14,6 +16,7 @@ const emit = defineEmits<{
 }>()
 
 const { pushToast } = useToast()
+const { confirm } = useConfirm()
 const { t } = useI18n()
 
 const STATUS_TONE: Record<string, string> = {
@@ -28,7 +31,18 @@ const statusOf = (s: string) => ({
 })
 
 async function cancel(order: SubOrderView) {
-    if (!window.confirm(t('portal.order.cancelConfirm', { no: order.order_no }))) return
+    const ok = await confirm({
+        title: t('portal.order.cancelConfirm'),
+        details: [
+            { label: t('portal.order.no'), value: order.order_no },
+            { label: t('portal.order.plan'), value: orderTitle(order.plan_name, order.months) },
+            { label: t('portal.order.amount'), value: formatPrice(order.amount_cents, order.currency) },
+        ],
+        action: t('portal.order.cancel'),
+        cancel: t('common.back'),
+        danger: true,
+    })
+    if (!ok) return
     try {
         await subscriptionApi.cancelMyOrder(order.order_no)
         pushToast('info', t('portal.order.cancelDone', { no: order.order_no }))
@@ -52,7 +66,7 @@ async function cancel(order: SubOrderView) {
         <li v-for="o in orders" :key="o.id" class="flex flex-wrap items-center gap-x-5 gap-y-2 px-6 py-4.5">
             <div class="min-w-0 flex-1 basis-60">
                 <div class="flex items-center gap-2.5">
-                    <span class="truncate text-[15px] font-medium">{{ o.plan_name }}</span>
+                    <span class="truncate text-[15px] font-medium">{{ orderTitle(o.plan_name, o.months) }}</span>
                     <span
                         class="shrink-0 rounded-full px-2.5 py-0.5 text-[12.5px] font-medium"
                         :class="statusOf(o.status).tone">

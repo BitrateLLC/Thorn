@@ -12,6 +12,7 @@ use crate::modules::subscriptions::renderer::{
     is_legacy_singbox, notice_endpoint, render_subscription, resolve_endpoint,
     unsupported_protocol,
 };
+use crate::modules::subscriptions::terms::{self, PlanBilling, Term, TrafficReset};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{
     generate_base64_bytes, generate_random_password, generate_sub_token, generate_uuid_v4,
@@ -27,6 +28,7 @@ use thorn_data::entities::{
 
 pub(super) const VALID_TEMPLATE_CLIENTS: &[&str] = &["mihomo", "singbox", "surge"];
 pub(super) const MAX_PENDING_ORDERS_PER_USER: usize = 5;
+const MAX_PRICE_CENTS: i64 = 10_000_000_000;
 
 pub(super) fn validate_opt_traffic_limit(raw: Option<u64>) -> AppResult<Option<u64>> {
     match raw {
@@ -362,6 +364,7 @@ pub(super) struct ValidatedPlan {
     pub visible: bool,
     pub enabled: bool,
     pub sort_order: i64,
+    pub billing_json: String,
 }
 
 pub(super) fn validate_plan_req(state: &AppState, req: UpsertPlanReq) -> AppResult<ValidatedPlan> {
@@ -383,10 +386,16 @@ pub(super) fn validate_plan_req(state: &AppState, req: UpsertPlanReq) -> AppResu
     if req.price_cents < 0 {
         return Err(AppError::bad_request("价格不能为负数"));
     }
+    if req.price_cents > MAX_PRICE_CENTS {
+        return Err(AppError::bad_request("价格超出允许范围"));
+    }
     let duration_days = validate_duration_days(req.duration_days)?;
     let traffic_limit_bytes = validate_opt_traffic_limit(req.traffic_limit_bytes)?;
     let speed_limit_bps = req.speed_limit_bps.filter(|&v| v > 0);
     let device_limit = req.device_limit.filter(|&v| v > 0);
+    let billing = req
+        .billing
+        .validated(req.price_cents, traffic_limit_bytes)?;
 
     let mut clean_eps = Vec::new();
     let mut seen = HashSet::new();
@@ -417,12 +426,15 @@ pub(super) fn validate_plan_req(state: &AppState, req: UpsertPlanReq) -> AppResu
         visible: req.visible,
         enabled: req.enabled,
         sort_order: req.sort_order,
+        billing_json: serde_json::to_string(&billing)
+            .map_err(|e| AppError::internal(e.to_string()))?,
     })
 }
 
 pub(super) fn to_plan_view(p: SubPlanEntity) -> SubPlanView {
     let endpoint_ids = plan_endpoint_ids(&p);
     let endpoint_count = endpoint_ids.len();
+    let billing = PlanBilling::of(&p);
     SubPlanView {
         id: p.id,
         slug: p.slug,
@@ -439,8 +451,18 @@ pub(super) fn to_plan_view(p: SubPlanEntity) -> SubPlanView {
         visible: p.visible,
         enabled: p.enabled,
         sort_order: p.sort_order,
+        billing,
         created_at: p.created_at,
         updated_at: p.updated_at,
+    }
+}
+
+/// A plan as payment pages and notifications name it, with the months bought.
+pub(super) fn order_title(plan_name: &str, months: i64) -> String {
+    if months > 0 {
+        format!("{plan_name} · {months} 个月")
+    } else {
+        plan_name.to_string()
     }
 }
 
@@ -448,24 +470,12 @@ pub(super) fn activate_plan_for_user(
     state: &AppState,
     user_id: i64,
     plan: &SubPlanEntity,
-    duration_override: Option<i64>,
+    term: Term,
     traffic_override: Option<u64>,
     reset_usage: bool,
 ) -> AppResult<UserSubscriptionEntity> {
     let now = Utc::now().timestamp();
     let existing = state.subscriptions.get_subscription_by_user(user_id)?;
-    let duration_days = duration_override.unwrap_or(plan.duration_days).max(0);
-    let expires_at = if duration_days == 0 {
-        None
-    } else {
-        let base = existing
-            .as_ref()
-            .filter(|e| e.plan_id == Some(plan.id) && e.expires_at.is_some_and(|exp| exp > now))
-            .and_then(|e| e.expires_at)
-            .unwrap_or(now);
-        Some(base.saturating_add(duration_days * 86_400))
-    };
-
     let sub_token = existing
         .as_ref()
         .map(|e| e.sub_token.clone())
@@ -487,13 +497,14 @@ pub(super) fn activate_plan_for_user(
         .map(|e| e.ss2022_key_32.clone())
         .unwrap_or_else(|| generate_base64_bytes(32));
 
-    let traffic_limit = traffic_override
-        .or(plan.traffic_limit_bytes)
-        .filter(|&v| v > 0);
-    let should_reset = reset_usage
-        || existing
-            .as_ref()
-            .is_some_and(|e| e.plan_id != Some(plan.id) || e.status != "active");
+    let activation = terms::grant(
+        existing.as_ref(),
+        plan,
+        term,
+        traffic_override,
+        reset_usage,
+        now,
+    );
 
     let sub = state.subscriptions.upsert_subscription(
         user_id,
@@ -504,12 +515,10 @@ pub(super) fn activate_plan_for_user(
         &proxy_password,
         &ss16,
         &ss32,
-        traffic_limit,
         plan.speed_limit_bps,
         plan.device_limit,
         now,
-        expires_at,
-        should_reset,
+        &activation,
     )?;
 
     state.sync.changed("subscription activated");
@@ -542,6 +551,8 @@ pub(super) fn to_sub_view(
         device_limit: s.device_limit,
         started_at: s.started_at,
         expires_at: s.expires_at,
+        reset: TrafficReset::from_columns(&s.reset_kind, s.reset_value),
+        next_reset_at: s.next_reset_at,
         endpoint_count: plan.map(|p| plan_endpoint_ids(p).len()).unwrap_or(0),
         created_at: s.created_at,
         updated_at: s.updated_at,
@@ -581,6 +592,7 @@ pub(super) fn to_order_view(
         updated_at: o.updated_at,
         coupon_code: o.coupon_code,
         discount_cents: o.discount_cents,
+        months: o.months,
     }
 }
 

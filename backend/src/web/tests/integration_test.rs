@@ -2,7 +2,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 use thorn_data::migrations::migrations_for;
-use thorn_data::{Database, run_migrations};
+use thorn_data::{Database, SqlValue, run_migrations};
 use thorn_web::modules::machines::contracts::CreateMachineReq;
 use thorn_web::modules::machines::features as machine_features;
 use thorn_web::modules::nodes::contracts::CreateNodeReq;
@@ -57,7 +57,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 23);
+    assert_eq!(first.last().unwrap().version, 24);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());
@@ -1681,6 +1681,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             visible: true,
             enabled: true,
             sort_order: 1,
+            billing: Default::default(),
         },
     )
     .await
@@ -1691,6 +1692,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         buyer_id,
         CreateOrderReq {
             plan_id: plan.id,
+            months: None,
             payment_provider: "manual".into(),
             coupon_code: None,
         },
@@ -2007,6 +2009,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             visible: true,
             enabled: true,
             sort_order: 2,
+            billing: Default::default(),
         },
     )
     .await
@@ -2017,6 +2020,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             buyer_id,
             CreateOrderReq {
                 plan_id: free_plan.id,
+                months: None,
                 payment_provider: "manual".into(),
                 coupon_code: None,
             },
@@ -2197,6 +2201,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             visible: true,
             enabled: true,
             sort_order: 1,
+            billing: Default::default(),
         },
     )
     .await
@@ -2615,6 +2620,7 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
             visible: true,
             enabled: true,
             sort_order: 0,
+            billing: Default::default(),
         },
     )
     .await
@@ -2626,6 +2632,7 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
             buyer,
             CreateOrderReq {
                 plan_id: plan.id,
+                months: None,
                 payment_provider: "manual".into(),
                 coupon_code: None,
             },
@@ -4566,6 +4573,7 @@ async fn routes_choose_their_plans_from_the_route_form() {
         visible: true,
         enabled: true,
         sort_order: 0,
+        billing: Default::default(),
     };
     let basic = sub_features::create_plan(&state, plan("basic"))
         .await
@@ -4698,6 +4706,7 @@ async fn a_sqlite_panel_copies_into_postgres() {
         visible: true,
         enabled: true,
         sort_order: 0,
+        billing: Default::default(),
     };
     let basic = sub_features::create_plan(&state, plan("basic"))
         .await
@@ -5691,4 +5700,158 @@ async fn node_tags_are_generated_and_kept() {
         .unwrap()
         .node;
     assert_eq!(other_machine.tag, "socks-1080");
+}
+
+#[tokio::test]
+async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn.clone(), false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    let plan = |slug: &str, days: i64, billing: Value| {
+        json!({
+            "slug": slug, "name": slug, "price_cents": 1000, "currency": "CNY",
+            "duration_days": days, "traffic_limit_bytes": 1000, "billing": billing
+        })
+    };
+    let plans = "/api/v1/subscriptions/plans";
+    let (status, monthly) = authed_call(&app, "POST", plans, &admin, plan("monthly", 30, json!({
+        "mode": "monthly", "month_options": [12, 1, 6], "custom_months": true,
+        "discounts": [{ "months": 12, "percent_off": 20 }, { "months": 6, "percent_off": 10 }],
+        "reset": { "kind": "month_day", "value": 1 }
+    }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{monthly}");
+    assert_eq!(monthly["billing"]["month_options"], json!([1, 6, 12]));
+    let (_, package) =
+        authed_call(&app, "POST", plans, &admin, plan("package", 0, json!({}))).await;
+    assert_eq!(package["billing"]["mode"], "fixed");
+    assert_eq!(package["billing"]["reset"]["kind"], "none");
+    let bad = plan("bad", 30, json!({ "mode": "monthly", "month_options": [] }));
+    let (status, _) = authed_call(&app, "POST", plans, &admin, bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (_, coupon) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/coupons",
+        &admin,
+        json!({ "code": "HALF", "kind": "percent", "value": 50 }),
+    )
+    .await;
+    assert_eq!(coupon["code"], "HALF");
+
+    let (alice_id, alice) = register_user(&app, "alice").await;
+    let order =
+        async |body: Value| authed_call(&app, "POST", "/api/v1/portal/orders", &alice, body).await;
+    let pay = async |no: &Value| {
+        let path = format!(
+            "/api/v1/subscriptions/orders/{}/confirm",
+            no.as_str().unwrap()
+        );
+        let (status, body) = authed_call(&app, "POST", &path, &admin, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    };
+    let sub = || {
+        state
+            .subscriptions
+            .get_subscription_by_user(alice_id)
+            .unwrap()
+            .unwrap()
+    };
+
+    // 8 months reach the 6-month discount; the coupon comes off the discounted price.
+    let (status, _) = order(json!({ "plan_id": monthly["id"] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "the months are required");
+    let (_, quote) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/coupons/quote",
+        &alice,
+        json!({ "code": "half", "plan_id": monthly["id"], "months": 8 }),
+    )
+    .await;
+    assert_eq!(quote["original_cents"], 7200, "{quote}");
+    assert_eq!(quote["amount_cents"], 3600);
+    let (status, bought) = order(json!({
+        "plan_id": monthly["id"], "months": 8, "coupon_code": "HALF"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{bought}");
+    assert_eq!(bought["amount_cents"], 3600);
+    assert_eq!(bought["months"], 8);
+    pay(&bought["order_no"]).await;
+    let now = chrono::Utc::now().timestamp();
+    let first = sub();
+    let days = (first.expires_at.unwrap() - now) / 86_400;
+    assert!((240..=246).contains(&days), "8 months are {days} days");
+    assert_eq!(first.traffic_limit_bytes, Some(1000));
+    let reset_at = first.next_reset_at.unwrap();
+    assert!(reset_at > now && reset_at <= now + 31 * 86_400);
+
+    // Renewing adds time and leaves the usage and the schedule alone.
+    state
+        .subscriptions
+        .record_user_usage(&[(alice_id, 300, 100)])
+        .unwrap();
+    let (_, renewal) = order(json!({ "plan_id": monthly["id"], "months": 1 })).await;
+    pay(&renewal["order_no"]).await;
+    let renewed = sub();
+    assert!(renewed.expires_at > first.expires_at);
+    assert_eq!(renewed.used_up + renewed.used_down, 400);
+    assert_eq!(renewed.next_reset_at, Some(reset_at));
+
+    // Out of traffic, then the reset turns it back on; it is not due twice.
+    state
+        .subscriptions
+        .record_user_usage(&[(alice_id, 700, 0)])
+        .unwrap();
+    assert_eq!(sub().status, "quota_exceeded");
+    assert_eq!(state.subscriptions.reset_due_traffic().unwrap(), 0);
+    let make_due = |status: &str| {
+        conn.execute(
+            "UPDATE user_subscriptions SET next_reset_at = ?1, status = ?2 WHERE user_id = ?3",
+            &[
+                SqlValue::from(now - 60),
+                SqlValue::from(status),
+                SqlValue::from(alice_id),
+            ],
+        )
+        .unwrap();
+    };
+    make_due("suspended");
+    assert_eq!(state.subscriptions.reset_due_traffic().unwrap(), 0);
+    make_due("quota_exceeded");
+    assert_eq!(state.subscriptions.reset_due_traffic().unwrap(), 1);
+    let fresh = sub();
+    assert_eq!(
+        (fresh.used_up + fresh.used_down, fresh.status.as_str()),
+        (0, "active")
+    );
+    assert_eq!(fresh.next_reset_at, Some(reset_at));
+    assert_eq!(state.subscriptions.reset_due_traffic().unwrap(), 0);
+
+    // A package without an end: buying it again adds its traffic to what is left.
+    let (_, first_package) = order(json!({ "plan_id": package["id"] })).await;
+    pay(&first_package["order_no"]).await;
+    let s = sub();
+    assert_eq!((s.expires_at, s.next_reset_at), (None, None));
+    state
+        .subscriptions
+        .record_user_usage(&[(alice_id, 300, 0)])
+        .unwrap();
+    let (_, again) = order(json!({ "plan_id": package["id"] })).await;
+    assert_eq!(again["months"], 0);
+    pay(&again["order_no"]).await;
+    assert_eq!(sub().traffic_limit_bytes, Some(1700));
+
+    // Once the plan is sold by the month, an endless subscription has nothing to renew.
+    let path = format!("{plans}/{}", package["id"]);
+    let by_month = json!({ "mode": "monthly", "month_options": [1] });
+    let (status, _) = authed_call(&app, "PUT", &path, &admin, plan("package", 0, by_month)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = order(json!({ "plan_id": package["id"], "months": 1 })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
 }
