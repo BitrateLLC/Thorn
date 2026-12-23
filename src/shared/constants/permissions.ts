@@ -82,6 +82,8 @@ export const RESOURCE_LABELS: Record<string, string> = {
     users: '用户',
     groups: '权限组',
     system: '系统设置',
+    faqs: '问题管理',
+    announcements: '公告管理',
     machines: '机器',
     nodes: '节点',
     logs: '下发日志',

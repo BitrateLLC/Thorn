@@ -226,7 +226,6 @@ export interface UpdateMachineReq {
 export interface CreateNodeReq {
     machine_id: string
     name: string
-    tag?: string
     protocol: string
     listen: string
     port: number
@@ -237,7 +236,6 @@ export interface CreateNodeReq {
 
 export interface UpdateNodeReq {
     name: string
-    tag: string
     protocol: string
     listen: string
     port: number
@@ -531,6 +529,27 @@ export interface SubPlanView {
     sort_order: number
     created_at: number
     updated_at: number
+}
+
+/** 首页展示的在售套餐（不需要登录） */
+export type PublicPlanView = Pick<
+    SubPlanView,
+    | 'id'
+    | 'name'
+    | 'description'
+    | 'price_cents'
+    | 'currency'
+    | 'duration_days'
+    | 'traffic_limit_bytes'
+    | 'speed_limit_bps'
+    | 'device_limit'
+    | 'endpoint_count'
+>
+
+/** 在售套餐里线路的出口地区 */
+export interface PublicRegionView {
+    code: string
+    line_count: number
 }
 
 export interface UpsertPlanReq {
@@ -841,4 +860,51 @@ export interface NotificationSettingsReq {
     mail: MailSettings
     telegram: TelegramSettings
     events: NotifyEvents
+}
+
+// ---- 常见问题与公告 ----
+
+/** *_en 是英文界面用的文字，留空时显示中文 */
+export interface PublicFaqView {
+    id: number
+    question: string
+    answer: string
+    question_en: string
+    answer_en: string
+}
+
+export interface FaqView extends PublicFaqView {
+    enabled: boolean
+    updated_at: number
+}
+
+export type SaveFaqReq = Omit<FaqView, 'id' | 'updated_at'>
+
+/** all：所有人，包括首页访客；users：登录后的用户 */
+export type AnnouncementAudience = 'all' | 'users'
+/** 没读过的人怎么看到它；三种都会出现在公告列表里 */
+export type AnnouncementDisplay = 'popup' | 'banner' | 'list'
+
+export interface PublishedAnnouncementView {
+    id: number
+    title: string
+    body: string
+    title_en: string
+    body_en: string
+    display: AnnouncementDisplay
+    /** 重新发布后会变，读过的人也会重新看到 */
+    published_at: number
+}
+
+export interface AnnouncementView extends Omit<PublishedAnnouncementView, 'published_at'> {
+    audience: AnnouncementAudience
+    enabled: boolean
+    /** 从未发布过时为 null */
+    published_at: number | null
+    updated_at: number
+}
+
+export type SaveAnnouncementReq = Omit<AnnouncementView, 'id' | 'published_at' | 'updated_at'> & {
+    /** 修改时让读过的人重新看到 */
+    republish?: boolean
 }

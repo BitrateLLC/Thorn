@@ -247,52 +247,16 @@ const needsUrl = computed(() => !savedPublicUrl.value && channels.value.some((c)
             </div>
 
             <ul class="divide-y divide-base-300/60">
-                <li
-                    v-for="(ch, i) in channels"
-                    :key="ch.code"
-                    class="flex flex-wrap items-start gap-x-4 gap-y-2 px-5 py-4">
-                    <div class="flex shrink-0 flex-col" :class="{ invisible: !canUpdate || channels.length < 2 }">
-                        <button
-                            type="button"
-                            class="flex h-5 w-5 items-center justify-center rounded text-base-content/45 hover:bg-base-content/[0.07] hover:text-base-content disabled:opacity-30"
-                            :disabled="i === 0 || busy"
-                            aria-label="上移"
-                            @click="move(i, -1)">
-                            <svg
-                                viewBox="0 0 24 24"
-                                class="h-3.5 w-3.5"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="2"
-                                aria-hidden="true">
-                                <path d="m6 15 6-6 6 6" />
-                            </svg>
-                        </button>
-                        <button
-                            type="button"
-                            class="flex h-5 w-5 items-center justify-center rounded text-base-content/45 hover:bg-base-content/[0.07] hover:text-base-content disabled:opacity-30"
-                            :disabled="i === channels.length - 1 || busy"
-                            aria-label="下移"
-                            @click="move(i, 1)">
-                            <svg
-                                viewBox="0 0 24 24"
-                                class="h-3.5 w-3.5"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="2"
-                                aria-hidden="true">
-                                <path d="m6 9 6 6 6-6" />
-                            </svg>
-                        </button>
-                    </div>
-
-                    <div class="min-w-0 flex-1 basis-64">
-                        <div class="flex flex-wrap items-center gap-2">
-                            <span class="text-[14px] font-medium">{{ ch.name }}</span>
-                            <span class="rounded bg-base-content/[0.07] px-1.5 py-0.5 text-[11px] text-base-content/65">
+                <li v-for="(ch, i) in channels" :key="ch.code" class="flex items-center justify-between gap-4 px-5 py-4">
+                    <div class="min-w-0">
+                        <div class="flex min-w-0 items-center gap-2">
+                            <span class="truncate text-[14px] font-medium">{{ ch.name }}</span>
+                            <!-- 名称就是平台名时不重复显示 -->
+                            <span
+                                v-if="gatewayOf(ch.kind)?.label !== ch.name"
+                                class="shrink-0 rounded bg-base-content/[0.07] px-1.5 py-0.5 text-[11px] text-base-content/65">
                                 {{ gatewayOf(ch.kind)?.label ?? ch.kind }}
                             </span>
-                            <span class="num text-[11.5px] text-base-content/45">{{ ch.code }}</span>
                         </div>
                         <p v-if="ch.description" class="sub mt-1 !text-[12px]">{{ ch.description }}</p>
                         <div v-if="ch.webhook_url" class="mt-1.5 flex min-w-0 items-center gap-1.5 text-[11.5px]">
@@ -316,6 +280,18 @@ const needsUrl = computed(() => !savedPublicUrl.value && channels.value.some((c)
                         <RowActions
                             :items="[
                                 { label: '配置', hidden: !canUpdate, onSelect: () => openEdit(ch) },
+                                {
+                                    label: '上移',
+                                    hidden: !canUpdate || channels.length < 2,
+                                    disabled: i === 0 || busy,
+                                    onSelect: () => move(i, -1),
+                                },
+                                {
+                                    label: '下移',
+                                    hidden: !canUpdate || channels.length < 2,
+                                    disabled: i === channels.length - 1 || busy,
+                                    onSelect: () => move(i, 1),
+                                },
                                 { label: '删除', danger: true, hidden: !canUpdate, onSelect: () => remove(ch) },
                             ]" />
                     </div>

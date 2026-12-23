@@ -22,7 +22,7 @@ export const ROSE_PROTOCOLS: ProtocolMeta[] = [
         integratedQuic: false,
         requiresTls: false,
         userKind: 'vless',
-        description: '支持 XTLS-Vision、TLS 1.3、REALITY 与多种传输层',
+        description: '支持 XTLS-Vision、TLS 1.3、REALITY 与多种传输方式',
     },
     {
         value: 'vmess',
@@ -177,7 +177,7 @@ export const ROSE_PROTOCOLS: ProtocolMeta[] = [
 ]
 
 export const ROSE_TRANSPORTS = [
-    { value: 'tcp', label: 'TCP (直连)' },
+    { value: 'tcp', label: 'TCP' },
     { value: 'ws', label: 'WebSocket (ws)' },
     { value: 'grpc', label: 'gRPC (grpc)' },
     { value: 'xhttp', label: 'XHTTP / SplitHTTP (xhttp)' },

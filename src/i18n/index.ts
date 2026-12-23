@@ -42,7 +42,9 @@ const zh: Dict = {
     'nav.dashboard': '仪表盘',
     'nav.dashboard.hint': '全局运行概览与关键指标',
     'nav.system': '系统管理',
-    'nav.system.hint': '系统设置、权限组与 PBAC 策略',
+    'nav.system.hint': '系统设置、常见问题、公告与权限',
+    'nav.faqs': '问题管理',
+    'nav.announcements': '公告管理',
     'nav.customers': '用户管理',
     'nav.customers.hint': '用户账户与工单',
     'nav.tickets': '工单管理',
@@ -85,6 +87,12 @@ const zh: Dict = {
     'topbar.portal': '前台门户',
     'topbar.logout': '退出登录',
     'topbar.loggedOut': '已退出登录',
+
+    // ── 公告 ──
+    'notice.title': '公告',
+    'notice.unread': '公告，有未读',
+    'notice.view': '查看',
+    'notice.ok': '知道了',
 
     // ── 仪表盘 ──
     'dashboard.title': '仪表盘',
@@ -140,7 +148,9 @@ const en: Dict = {
     'nav.dashboard': 'Dashboard',
     'nav.dashboard.hint': 'Global overview and key metrics',
     'nav.system': 'System',
-    'nav.system.hint': 'Settings, permission groups and PBAC policies',
+    'nav.system.hint': 'Settings, FAQ, announcements and permissions',
+    'nav.faqs': 'FAQ',
+    'nav.announcements': 'Announcements',
     'nav.customers': 'Users',
     'nav.customers.hint': 'User accounts and tickets',
     'nav.tickets': 'Tickets',
@@ -183,6 +193,12 @@ const en: Dict = {
     'topbar.portal': 'Portal',
     'topbar.logout': 'Sign out',
     'topbar.loggedOut': 'Signed out',
+
+    // ── Announcements ──
+    'notice.title': 'Announcements',
+    'notice.unread': 'Announcements, unread',
+    'notice.view': 'View',
+    'notice.ok': 'Got it',
 
     // ── Dashboard ──
     'dashboard.title': 'Dashboard',
@@ -253,6 +269,11 @@ export function t(key: string, params?: Record<string, string | number>): string
 export function tn(key: string, n: number): string {
     const one = `${key}.one`
     return t(n === 1 && one in messages[locale.value] ? one : key, { n })
+}
+
+/** 后台填写的双语内容：英文界面优先用英文，没填时用中文 */
+export function localized(zhText: string, enText: string): string {
+    return locale.value === 'en' && enText ? enText : zhText
 }
 
 export function useI18n() {

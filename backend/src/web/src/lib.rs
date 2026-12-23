@@ -3,6 +3,8 @@ pub mod shared;
 
 use axum::Router;
 use axum::http::HeaderValue;
+use modules::announcements::repositories::AnnouncementRepository;
+use modules::faqs::repositories::FaqRepository;
 use modules::iam::repositories::IamRepository;
 use modules::machines::repositories::MachineRepository;
 use modules::nodes::repositories::NodeRepository;
@@ -44,6 +46,8 @@ pub struct AppState {
     pub iam: IamRepository,
     pub subscriptions: SubscriptionRepository,
     pub tickets: TicketRepository,
+    pub faqs: FaqRepository,
+    pub announcements: AnnouncementRepository,
     pub payments: Payments,
     pub hub: AgentHub,
     /// Changes that agents have yet to hear about; see [`modules::delivery`].
@@ -81,6 +85,8 @@ impl AppState {
             iam: IamRepository::new(conn.clone()),
             subscriptions: SubscriptionRepository::new(conn.clone()),
             tickets: TicketRepository::new(conn.clone()),
+            faqs: FaqRepository::new(conn.clone()),
+            announcements: AnnouncementRepository::new(conn.clone()),
             payments: Payments {
                 gateways: PaymentGateways::new(modules::payments::providers::builtin()),
                 settings: PaymentRepository::new(conn.clone()),
@@ -126,6 +132,8 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::notify::controller::routes())
         .merge(modules::payments::controller::routes())
         .merge(modules::tickets::controller::routes())
+        .merge(modules::faqs::controller::routes())
+        .merge(modules::announcements::controller::routes())
         .merge(modules::upgrades::controller::routes())
         .with_state(state);
 

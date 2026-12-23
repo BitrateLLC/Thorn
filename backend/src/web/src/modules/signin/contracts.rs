@@ -82,9 +82,9 @@ pub struct PublicProvider {
     pub kind: String,
     pub name: String,
     pub flow: Flow,
-    /// The bot's username, for the Telegram widget.
+    /// The bot's numeric id, for Telegram's sign-in window.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub telegram_bot: Option<String>,
+    pub telegram_bot_id: Option<String>,
 }
 
 /// Which ways of signing in the login pages should offer.

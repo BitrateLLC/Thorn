@@ -37,13 +37,16 @@ pub const TABLES: &[&str] = &[
     "user_identities",
     "user_passkeys",
     "user_totp",
+    "faqs",
+    "announcements",
 ];
 
-/// Filled by the PostgreSQL baseline itself; the source's own rows replace them.
+/// Filled by the PostgreSQL migrations themselves; the source's own rows replace them.
 const SEEDED: &[&str] = &[
     "permissions",
     "permission_groups",
     "permission_group_permissions",
+    "faqs",
 ];
 
 /// Upper bound on rows per INSERT; scaled down for wide tables to stay below PostgreSQL's

@@ -159,7 +159,7 @@ pub fn public_provider(state: &AppState, p: &ProviderConfig) -> Option<PublicPro
         kind: p.kind.clone(),
         name: p.name.clone(),
         flow: provider.meta().flow,
-        telegram_bot: provider.public_hint(p),
+        telegram_bot_id: provider.public_hint(p),
     })
 }
 

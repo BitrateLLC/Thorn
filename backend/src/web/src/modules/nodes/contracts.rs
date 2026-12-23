@@ -95,6 +95,8 @@ pub struct CreateNodeReq {
 #[derive(Debug, Deserialize)]
 pub struct UpdateNodeReq {
     pub name: String,
+    /// Empty keeps the current tag.
+    #[serde(default)]
     pub tag: String,
     pub protocol: String,
     #[serde(default = "default_listen")]

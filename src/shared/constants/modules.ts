@@ -31,6 +31,11 @@ const ICONS = {
     ],
     box: ['M12 3 20 7.5v9L12 21l-8-4.5v-9Z', 'm4 7.5 8 4.5 8-4.5M12 12v9'],
     tag: ['M3.5 11.8V4.5a1 1 0 0 1 1-1h7.3l8.7 8.7-8.3 8.3Z', 'M8 8h.01'],
+    question: [
+        'M12 3.5a8.5 8.5 0 1 0 0 17 8.5 8.5 0 0 0 0-17Z',
+        'M9.6 9.6a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2.9-1.2 1.7M12 16.4h.01',
+    ],
+    megaphone: ['M4.5 10v4h3l8.5 4.5v-13L7.5 10Z', 'M8.5 14.5 10 20h2.5l-1.2-4M19 9.5a3.5 3.5 0 0 1 0 5'],
     receipt: ['M6 3.5h12v17l-2-1.3-2 1.3-2-1.3-2 1.3-2-1.3-2 1.3Z', 'M9 8h6M9 11.5h6M9 15h3.5'],
 }
 
@@ -187,6 +192,20 @@ export const MODULES: ModuleMeta[] = [
                 path: '/admin/system/settings',
                 permission: 'system:read',
                 icon: ICONS.settings,
+            },
+            {
+                id: 'faqs',
+                label: 'nav.faqs',
+                path: '/admin/system/faqs',
+                permission: 'faqs:read',
+                icon: ICONS.question,
+            },
+            {
+                id: 'announcements',
+                label: 'nav.announcements',
+                path: '/admin/system/announcements',
+                permission: 'announcements:read',
+                icon: ICONS.megaphone,
             },
             {
                 id: 'permissions',

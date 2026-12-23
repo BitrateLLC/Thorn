@@ -135,6 +135,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0022_signin_methods",
         sql: include_str!("../../../migrations/0022_signin_methods.sql"),
     },
+    Migration {
+        version: 23,
+        name: "0023_faqs_and_announcements",
+        sql: include_str!("../../../migrations/0023_faqs_and_announcements.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -147,6 +152,11 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 22,
         name: "0022_signin_methods",
         sql: include_str!("../../../migrations/postgres/0022_signin_methods.sql"),
+    },
+    Migration {
+        version: 23,
+        name: "0023_faqs_and_announcements",
+        sql: include_str!("../../../migrations/postgres/0023_faqs_and_announcements.sql"),
     },
 ];
 

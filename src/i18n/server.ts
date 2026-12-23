@@ -23,6 +23,7 @@ const EXACT: Record<string, string> = {
     '登录已过期，请返回重新开始': 'Sign-in timed out. Please start over',
     '登录结果已过期，请重新登录': 'Sign-in timed out. Please sign in again',
     '登录必须在发起它的浏览器里完成，请返回重新开始': 'Finish signing in in the browser where you started it',
+    '无法连接 Telegram，请检查网络后重试': 'Cannot reach Telegram. Check your network and try again',
     已取消授权: 'Authorization was cancelled',
     本站没有开启邮箱验证码登录: 'Email code sign-in is not enabled on this site',
     '本站没有开启 Passkey 登录': 'Passkeys are not enabled on this site',

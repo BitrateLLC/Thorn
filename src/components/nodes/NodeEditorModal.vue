@@ -40,12 +40,11 @@ const showIssues = ref(false)
 const advancedOpen = ref(false)
 const copied = ref(false)
 
-type SectionId = 'protocol' | 'basic' | 'transport' | 'security' | 'users' | 'advanced'
-const activeSection = ref<SectionId>('protocol')
+type SectionId = 'basic' | 'protocol' | 'users' | 'transport' | 'security' | 'listen' | 'advanced'
+const activeSection = ref<SectionId>('basic')
 
 const machineId = ref('')
 const name = ref('')
-const tag = ref('')
 const protocol = ref('vless')
 const listen = ref('0.0.0.0')
 const port = ref(443)
@@ -264,12 +263,11 @@ function resetFormForCreate() {
     activeTab.value = 'form'
     showIssues.value = false
     advancedOpen.value = false
-    activeSection.value = 'protocol'
+    activeSection.value = 'basic'
     machineId.value = props.defaultMachineId ?? props.machines[0]?.machine_id ?? ''
     protocol.value = 'vless'
     name.value = 'VLESS 节点'
     port.value = 443
-    tag.value = 'vless-443'
     listen.value = '0.0.0.0'
     enabled.value = true
 
@@ -357,7 +355,6 @@ function hydrateFromEditing(node: NodeView) {
     realityShortIds.value = ''
     machineId.value = node.machine_id
     name.value = node.name
-    tag.value = node.tag
     protocol.value = node.protocol
     listen.value = node.listen
     port.value = node.port
@@ -515,12 +512,12 @@ watch(
     { immediate: true },
 )
 
-function onProtocolChange() {
+function onProtocolChange(before: ReturnType<typeof getProtocolMeta>) {
     const meta = getProtocolMeta(protocol.value)
     if (!props.editing) {
-        port.value = meta.defaultPort
-        tag.value = `${meta.value}-${meta.defaultPort}`
-        name.value = `${meta.label} 节点`
+        // 只替换默认值，手填过的端口和名称不动
+        if (!port.value || port.value === before.defaultPort) port.value = meta.defaultPort
+        if (!name.value.trim() || name.value === `${before.label} 节点`) name.value = `${meta.label} 节点`
         if (protocol.value === 'shadowsocks') {
             const bytes = ss2022KeyBytes(ssMethod.value)
             ssPassword.value = bytes ? randomBase64Bytes(bytes) : randomSecret(20)
@@ -703,7 +700,7 @@ const previewNodeSpec = computed(() => {
         return JSON.stringify(
             {
                 node_id: props.editing?.id ?? '<auto>',
-                tag: tag.value.trim() || `${protocol.value}-${port.value}`,
+                tag: props.editing?.tag ?? '<auto>',
                 type: protocol.value,
                 listen: listen.value.trim() || '0.0.0.0',
                 port: Number(port.value),
@@ -758,20 +755,36 @@ const PARAM_PROTOCOLS = new Set([
     'trojan',
 ])
 
-const TRANSPORT_CHOICES = [
-    { value: 'tcp', label: 'TCP', hint: '直连，可配 Vision' },
-    { value: 'ws', label: 'WebSocket', hint: '可走 CDN' },
-    { value: 'grpc', label: 'gRPC', hint: 'HTTP/2 多路复用' },
-    { value: 'xhttp', label: 'XHTTP', hint: 'SplitHTTP，可走 CDN' },
-    { value: 'httpupgrade', label: 'HTTPUpgrade', hint: '轻量 WS' },
-    { value: 'h2', label: 'HTTP/2', hint: 'h2 流' },
-    { value: 'quic', label: 'QUIC', hint: '必须启用 TLS' },
-    { value: 'mkcp', label: 'mKCP', hint: 'UDP 传输' },
-    { value: 'obfs', label: 'Simple-obfs', hint: 'HTTP/TLS 伪装' },
-    { value: 'shadowtls', label: 'ShadowTLS', hint: '借真实站点握手' },
+const TRANSPORT_GROUPS = [
+    {
+        label: '基于 TCP',
+        items: [
+            { value: 'tcp', label: 'TCP' },
+            { value: 'ws', label: 'WebSocket' },
+            { value: 'httpupgrade', label: 'HTTPUpgrade' },
+            { value: 'xhttp', label: 'XHTTP' },
+            { value: 'h2', label: 'HTTP/2' },
+            { value: 'grpc', label: 'gRPC' },
+        ],
+    },
+    {
+        label: '基于 UDP',
+        items: [
+            { value: 'quic', label: 'QUIC' },
+            { value: 'mkcp', label: 'mKCP' },
+        ],
+    },
+    {
+        label: 'TCP 伪装',
+        items: [
+            { value: 'obfs', label: 'Simple-obfs' },
+            { value: 'shadowtls', label: 'ShadowTLS' },
+        ],
+    },
 ]
+const TRANSPORT_CHOICES = TRANSPORT_GROUPS.flatMap((g) => g.items)
 
-/** 这些传输层自带伪装，Rose 不允许再叠加顶层 tls / reality。 */
+/** 这些传输方式自带伪装，Rose 不允许再叠加顶层 tls / reality。 */
 const OUTERLESS_TRANSPORTS = new Set(['mkcp', 'obfs', 'shadowtls'])
 
 const MKCP_HEADERS = ['none', 'srtp', 'utp', 'wechat-video', 'dtls', 'wireguard', 'dns'].map((v) => ({
@@ -811,7 +824,7 @@ const securityOptions = computed(() => {
             value: 'tls' as const,
             label: 'TLS',
             disabled: outerless,
-            title: outerless ? '该传输层不能叠加 TLS' : undefined,
+            title: outerless ? '该传输方式不能叠加 TLS' : undefined,
         },
         {
             value: 'reality' as const,
@@ -821,13 +834,13 @@ const securityOptions = computed(() => {
                 meta.integratedQuic || quicTransport
                     ? 'QUIC 不支持 REALITY'
                     : outerless
-                      ? '该传输层不能叠加 REALITY'
+                      ? '该传输方式不能叠加 REALITY'
                       : undefined,
         },
     ]
 })
 
-// 传输层 / 协议变化后，如果当前安全层已不可用，自动切到第一个可用项。
+// 传输方式 / 协议变化后，如果当前加密层已不可用，自动切到第一个可用项。
 watch([protocol, transportType], () => {
     const opts = securityOptions.value
     if (opts.find((o) => o.value === securityMode.value)?.disabled) {
@@ -835,11 +848,16 @@ watch([protocol, transportType], () => {
     }
 })
 
-const transportDisplay = computed(() =>
-    protoMeta.value.integratedQuic
-        ? 'QUIC'
-        : (TRANSPORT_CHOICES.find((t) => t.value === transportType.value)?.label ?? transportType.value),
-)
+const transportDisplay = computed(() => {
+    if (protoMeta.value.integratedQuic) return 'QUIC'
+    return TRANSPORT_CHOICES.find((t) => t.value === transportType.value)?.label ?? transportType.value
+})
+
+/** 节点端口实际监听的传输层协议 */
+const listenNetwork = computed(() => {
+    if (protoMeta.value.integratedQuic || ['quic', 'mkcp'].includes(transportType.value)) return 'UDP'
+    return ['shadowsocks', 'dokodemo'].includes(protocol.value) && udpEnabled.value ? 'TCP + UDP' : 'TCP'
+})
 
 const securityDisplay = computed(
     () => ({ none: '明文', tls: 'TLS', reality: 'REALITY' })[securityMode.value] ?? securityMode.value,
@@ -861,22 +879,27 @@ const summaryLine = computed(() => {
     return parts.join(' · ')
 })
 
+/** 按报文封装的顺序由内到外：协议 → 传输 → 加密 → 监听端口 */
 const sections = computed(() => {
     const list: { id: SectionId; label: string; count?: number }[] = [
+        { id: 'basic', label: '基本信息' },
         { id: 'protocol', label: '协议' },
-        { id: 'basic', label: '基础与监听' },
     ]
-    if (!protoMeta.value.integratedQuic) list.push({ id: 'transport', label: '传输层' })
-    list.push({ id: 'security', label: '安全层' })
     if (protoMeta.value.userKind !== 'none') list.push({ id: 'users', label: '用户', count: users.value.length })
-    list.push({ id: 'advanced', label: '高级' })
+    if (!protoMeta.value.integratedQuic) list.push({ id: 'transport', label: '传输方式' })
+    list.push(
+        { id: 'security', label: '加密层' },
+        { id: 'listen', label: '监听' },
+        { id: 'advanced', label: '高级' },
+    )
     return list
 })
 
 function selectProtocol(value: string) {
     if (protocol.value === value) return
+    const before = protoMeta.value
     protocol.value = value
-    onProtocolChange()
+    onProtocolChange(before)
 }
 
 function setSsMethod(value: string | number | undefined) {
@@ -1075,10 +1098,10 @@ const issues = computed<Issue[]>(() => {
     if (!machineId.value) add('basic', 'machine', '请选择目标 Rose Agent 机器')
     if (!name.value.trim()) add('basic', 'name', '请输入节点名称')
     if (!port.value || port.value < 1 || port.value > 65535 || !Number.isInteger(Number(port.value))) {
-        add('basic', 'port', '端口范围必须是 1 ~ 65535')
+        add('listen', 'port', '端口范围必须是 1 ~ 65535')
     }
 
-    // 传输层
+    // 传输方式
     if (!meta.integratedQuic) {
         if (transportType.value === 'shadowtls' && !isEndpoint(shadowTlsHandshake.value)) {
             add('transport', 'shadowTlsHandshake', 'ShadowTLS 握手目标格式应为 host:port，例如 www.bing.com:443')
@@ -1110,7 +1133,7 @@ const issues = computed<Issue[]>(() => {
         }
     }
 
-    // 安全层
+    // 加密层
     if (securityMode.value === 'tls') {
         if (tlsInputMode.value === 'path') {
             if (!tlsCertPath.value.trim()) add('security', 'tlsCert', '请填写证书路径 cert_path')
@@ -1216,7 +1239,8 @@ const issues = computed<Issue[]>(() => {
 
     // 高级
     if (!extraParsed.value.ok) add('advanced', 'extraJson', extraParsed.value.message)
-    return out
+    const order = sections.value.map((sec) => sec.id)
+    return out.sort((a, b) => order.indexOf(a.section) - order.indexOf(b.section))
 })
 
 const issueByField = computed(() => {
@@ -1423,12 +1447,10 @@ function submit() {
     }
 
     const finalUsers = cleanUsers()
-    const finalTag = tag.value.trim() || `${protocol.value}-${port.value}`
 
     if (props.editing) {
         emit('update', props.editing.id, {
             name: name.value.trim(),
-            tag: finalTag,
             protocol: protocol.value,
             listen: listen.value.trim() || '0.0.0.0',
             port: Number(port.value),
@@ -1440,7 +1462,6 @@ function submit() {
         emit('create', {
             machine_id: machineId.value,
             name: name.value.trim(),
-            tag: finalTag,
             protocol: protocol.value,
             listen: listen.value.trim() || '0.0.0.0',
             port: Number(port.value),
@@ -1547,12 +1568,33 @@ function submit() {
                 class="flex min-w-0 flex-col gap-3 p-4"
                 novalidate
                 @submit.prevent="submit">
-                <!-- ① 协议 -->
-                <EditorSection id="protocol" title="协议" :issues="sectionIssues('protocol')">
-                    <template #aside>
-                        <span class="chip">{{ protoMeta.integratedQuic ? 'QUIC' : 'TCP' }}</span>
-                    </template>
+                <!-- ① 基本信息 -->
+                <EditorSection id="basic" title="基本信息" :issues="sectionIssues('basic')">
+                    <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                        <FormField label="目标机器" required :error="fe('machine')">
+                            <Select
+                                :model-value="machineId || undefined"
+                                :options="machineOptions"
+                                placeholder="选择 Rose Agent 机器"
+                                :disabled="Boolean(editing)"
+                                class="w-full"
+                                :class="fe('machine') && 'border-error/70'"
+                                @update:model-value="machineId = String($event ?? '')" />
+                        </FormField>
+                        <FormField label="节点名称" for="node-name" required :error="fe('name')">
+                            <input
+                                id="node-name"
+                                v-model="name"
+                                type="text"
+                                :class="[INPUT, fe('name') && 'border-error/70']"
+                                placeholder="例如：香港 VLESS" />
+                        </FormField>
+                        <ToggleRow v-model="enabled" class="sm:col-span-2" label="启用节点" />
+                    </div>
+                </EditorSection>
 
+                <!-- ② 协议 -->
+                <EditorSection id="protocol" title="协议" :issues="sectionIssues('protocol')">
                     <div class="flex flex-col gap-2.5">
                         <div
                             v-for="g in PROTOCOL_GROUPS"
@@ -1829,79 +1871,172 @@ function submit() {
                     </div>
                 </EditorSection>
 
-                <!-- ② 基础与监听 -->
-                <EditorSection id="basic" title="基础与监听" :issues="sectionIssues('basic')">
-                    <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-4">
-                        <FormField class="sm:col-span-2" label="目标机器" required :error="fe('machine')">
-                            <Select
-                                :model-value="machineId || undefined"
-                                :options="machineOptions"
-                                placeholder="选择 Rose Agent 机器"
-                                :disabled="Boolean(editing)"
-                                class="w-full"
-                                :class="fe('machine') && 'border-error/70'"
-                                @update:model-value="machineId = String($event ?? '')" />
-                        </FormField>
-                        <FormField class="sm:col-span-2" label="节点名称" for="node-name" required :error="fe('name')">
-                            <input
-                                id="node-name"
-                                v-model="name"
-                                type="text"
-                                :class="[INPUT, fe('name') && 'border-error/70']"
-                                placeholder="例如：香港 VLESS" />
-                        </FormField>
-                        <FormField class="sm:col-span-2" label="监听地址" for="node-listen">
-                            <input id="node-listen" v-model="listen" type="text" :class="MONO" placeholder="0.0.0.0" />
-                        </FormField>
-                        <FormField label="端口" for="node-port" required :error="fe('port')">
-                            <input
-                                id="node-port"
-                                v-model.number="port"
-                                type="number"
-                                min="1"
-                                max="65535"
-                                :class="[INPUT, 'num', fe('port') && 'border-error/70']" />
-                        </FormField>
-                        <FormField label="Inbound Tag" for="node-tag">
-                            <input
-                                id="node-tag"
-                                v-model="tag"
-                                type="text"
-                                :class="MONO"
-                                :placeholder="`${protocol}-${port || 443}`" />
-                        </FormField>
-                        <ToggleRow v-model="enabled" class="sm:col-span-4" label="启用节点" />
+                <!-- ③ 用户 -->
+                <EditorSection
+                    v-if="protoMeta.userKind !== 'none'"
+                    id="users"
+                    title="用户"
+                    :issues="sectionIssues('users')">
+                    <template #aside>
+                        <button
+                            type="button"
+                            class="btn btn-sm h-7 min-h-7 border-base-300 bg-transparent px-2.5 text-[11.5px] font-normal hover:border-primary/60 hover:bg-primary/10"
+                            @click="addUser">
+                            <svg
+                                viewBox="0 0 24 24"
+                                class="h-3.5 w-3.5"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                aria-hidden="true">
+                                <path d="M12 5v14M5 12h14" />
+                            </svg>
+                            添加用户
+                        </button>
+                    </template>
+
+                    <p v-if="fe('users')" class="mb-2 text-[11.5px] text-error">{{ fe('users') }}</p>
+
+                    <div
+                        v-if="users.length === 0"
+                        class="flex flex-col items-center rounded-md border border-dashed border-base-300 px-4 py-6 text-center">
+                        <p class="text-[12px] text-base-content/70">还没有用户</p>
+                        <p v-if="protoMeta.userKind === 'userpass'" class="mt-1 text-[11.5px] text-warning">
+                            免认证，任何人都能连接
+                        </p>
+                    </div>
+
+                    <div v-else class="overflow-hidden rounded-md border border-base-300/80">
+                        <!-- 列头（中屏以上） -->
+                        <div class="hidden items-center gap-2 bg-base-content/[0.035] px-2.5 py-1.5 md:flex">
+                            <div class="grid flex-1 grid-cols-12 gap-2">
+                                <span
+                                    v-for="col in userColumns"
+                                    :key="col.key"
+                                    class="text-[11px] font-medium text-base-content/55"
+                                    :class="col.span">
+                                    {{ col.label }}
+                                    <span v-if="col.required" class="ml-0.5 text-error/70">*</span>
+                                </span>
+                            </div>
+                            <span class="w-7 shrink-0" />
+                        </div>
+
+                        <div
+                            v-for="(u, idx) in users"
+                            :key="idx"
+                            class="border-t border-base-300/60 px-2.5 py-2 first:border-t-0 md:first:border-t">
+                            <div class="flex items-start gap-2">
+                                <div class="grid flex-1 grid-cols-1 gap-2 md:grid-cols-12">
+                                    <div v-for="col in userColumns" :key="col.key" class="min-w-0" :class="col.span">
+                                        <span class="mb-1 block text-[11px] text-base-content/55 md:hidden">
+                                            {{ col.label }}
+                                        </span>
+                                        <Select
+                                            v-if="col.type === 'flow'"
+                                            :model-value="typeof u.flow === 'string' && u.flow ? u.flow : FLOW_NONE"
+                                            :options="flowOptions(u.flow)"
+                                            class="w-full"
+                                            :class="fe(`user:${idx}:flow`) ? '!border-error/70' : ''"
+                                            @update:model-value="
+                                                setFlow(u, $event === FLOW_NONE ? '' : String($event))
+                                            " />
+                                        <input
+                                            v-else-if="col.type === 'number'"
+                                            v-model.number="u[col.key]"
+                                            type="number"
+                                            min="0"
+                                            class="input input-sm num w-full text-[12px]"
+                                            :placeholder="col.placeholder" />
+                                        <div v-else class="relative">
+                                            <input
+                                                v-model="u[col.key]"
+                                                type="text"
+                                                spellcheck="false"
+                                                class="input input-sm w-full"
+                                                :class="[
+                                                    col.mono ? 'font-mono text-[11.5px]' : 'text-[12.5px]',
+                                                    col.gen && 'pr-8',
+                                                    fe(`user:${idx}:${col.key}`) && 'border-error/70',
+                                                ]"
+                                                :placeholder="col.placeholder" />
+                                            <button
+                                                v-if="col.gen"
+                                                type="button"
+                                                class="absolute top-1/2 right-1 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-base-content/45 transition-colors hover:bg-base-content/[0.08] hover:text-primary"
+                                                :title="`随机生成${col.label}`"
+                                                :aria-label="`随机生成${col.label}`"
+                                                @click="u[col.key] = col.gen()">
+                                                <svg
+                                                    viewBox="0 0 24 24"
+                                                    class="h-3.5 w-3.5"
+                                                    fill="none"
+                                                    stroke="currentColor"
+                                                    stroke-width="1.8"
+                                                    stroke-linecap="round"
+                                                    stroke-linejoin="round"
+                                                    aria-hidden="true">
+                                                    <path d="M20 11a8 8 0 0 0-14.9-3.9M4 4v4h4" />
+                                                    <path d="M4 13a8 8 0 0 0 14.9 3.9M20 20v-4h-4" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-error/10 hover:text-error max-md:mt-5"
+                                    :aria-label="`移除第 ${idx + 1} 个用户`"
+                                    :title="`移除第 ${idx + 1} 个用户`"
+                                    @click="removeUser(idx)">
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        class="h-3.5 w-3.5"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="1.7"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        aria-hidden="true">
+                                        <path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6" />
+                                    </svg>
+                                </button>
+                            </div>
+                            <p v-if="rowIssue(idx)" class="mt-1 text-[11px] text-error">{{ rowIssue(idx) }}</p>
+                        </div>
                     </div>
                 </EditorSection>
 
-                <!-- ③ 传输层 -->
+                <!-- ④ 传输方式 -->
                 <EditorSection
                     v-if="!protoMeta.integratedQuic"
                     id="transport"
-                    title="传输层"
+                    title="传输方式"
                     :issues="sectionIssues('transport')">
-                    <div class="grid grid-cols-2 gap-1.5 sm:grid-cols-5">
-                        <button
-                            v-for="t in TRANSPORT_CHOICES"
-                            :key="t.value"
-                            type="button"
-                            :aria-pressed="transportType === t.value"
-                            class="rounded-md border px-2.5 py-1.5 text-left transition-colors"
-                            :class="
-                                transportType === t.value
-                                    ? 'border-primary/70 bg-primary/10'
-                                    : 'border-base-300 hover:border-base-content/30'
-                            "
-                            @click="transportType = t.value">
-                            <span
-                                class="block text-[12px]"
-                                :class="
-                                    transportType === t.value ? 'font-medium text-primary' : 'text-base-content/85'
-                                ">
-                                {{ t.label }}
-                            </span>
-                            <span class="mt-0.5 block truncate text-[10.5px] text-base-content/50">{{ t.hint }}</span>
-                        </button>
+                    <div class="flex flex-col gap-2.5">
+                        <div
+                            v-for="g in TRANSPORT_GROUPS"
+                            :key="g.label"
+                            class="flex flex-col gap-1.5 sm:flex-row sm:items-start sm:gap-3">
+                            <span class="shrink-0 pt-1 text-[11px] text-base-content/50 sm:w-16">{{ g.label }}</span>
+                            <div class="flex flex-wrap gap-1.5">
+                                <button
+                                    v-for="t in g.items"
+                                    :key="t.value"
+                                    type="button"
+                                    :aria-pressed="transportType === t.value"
+                                    class="rounded-md border px-2.5 py-1 text-[12px] transition-colors"
+                                    :class="
+                                        transportType === t.value
+                                            ? 'border-primary/70 bg-primary/12 font-medium text-primary'
+                                            : 'border-base-300 text-base-content/75 hover:border-base-content/30 hover:text-base-content'
+                                    "
+                                    @click="transportType = t.value">
+                                    {{ t.label }}
+                                </button>
+                            </div>
+                        </div>
                     </div>
 
                     <div
@@ -2108,9 +2243,9 @@ function submit() {
                     </div>
                 </EditorSection>
 
-                <!-- ④ 安全层 -->
-                <EditorSection id="security" title="安全层" :issues="sectionIssues('security')">
-                    <Segmented v-model="securityMode" :options="securityOptions" block label="安全层" />
+                <!-- ⑤ 加密层 -->
+                <EditorSection id="security" title="加密层" :issues="sectionIssues('security')">
+                    <Segmented v-model="securityMode" :options="securityOptions" block label="加密层" />
 
                     <p
                         v-if="securityMode === 'none' && ['trojan', 'anytls', 'naive'].includes(protocol)"
@@ -2286,144 +2421,29 @@ function submit() {
                     </div>
                 </EditorSection>
 
-                <!-- ⑤ 用户 -->
-                <EditorSection
-                    v-if="protoMeta.userKind !== 'none'"
-                    id="users"
-                    title="用户"
-                    :issues="sectionIssues('users')">
+                <!-- ⑥ 监听 -->
+                <EditorSection id="listen" title="监听" :issues="sectionIssues('listen')">
                     <template #aside>
-                        <button
-                            type="button"
-                            class="btn btn-sm h-7 min-h-7 border-base-300 bg-transparent px-2.5 text-[11.5px] font-normal hover:border-primary/60 hover:bg-primary/10"
-                            @click="addUser">
-                            <svg
-                                viewBox="0 0 24 24"
-                                class="h-3.5 w-3.5"
-                                fill="none"
-                                stroke="currentColor"
-                                stroke-width="2"
-                                stroke-linecap="round"
-                                aria-hidden="true">
-                                <path d="M12 5v14M5 12h14" />
-                            </svg>
-                            添加用户
-                        </button>
+                        <span class="chip">{{ listenNetwork }}</span>
                     </template>
 
-                    <p v-if="fe('users')" class="mb-2 text-[11.5px] text-error">{{ fe('users') }}</p>
-
-                    <div
-                        v-if="users.length === 0"
-                        class="flex flex-col items-center rounded-md border border-dashed border-base-300 px-4 py-6 text-center">
-                        <p class="text-[12px] text-base-content/70">还没有用户</p>
-                        <p v-if="protoMeta.userKind === 'userpass'" class="mt-1 text-[11.5px] text-warning">
-                            免认证，任何人都能连接
-                        </p>
-                    </div>
-
-                    <div v-else class="overflow-hidden rounded-md border border-base-300/80">
-                        <!-- 列头（中屏以上） -->
-                        <div class="hidden items-center gap-2 bg-base-content/[0.035] px-2.5 py-1.5 md:flex">
-                            <div class="grid flex-1 grid-cols-12 gap-2">
-                                <span
-                                    v-for="col in userColumns"
-                                    :key="col.key"
-                                    class="text-[11px] font-medium text-base-content/55"
-                                    :class="col.span">
-                                    {{ col.label }}
-                                    <span v-if="col.required" class="ml-0.5 text-error/70">*</span>
-                                </span>
-                            </div>
-                            <span class="w-7 shrink-0" />
-                        </div>
-
-                        <div
-                            v-for="(u, idx) in users"
-                            :key="idx"
-                            class="border-t border-base-300/60 px-2.5 py-2 first:border-t-0 md:first:border-t">
-                            <div class="flex items-start gap-2">
-                                <div class="grid flex-1 grid-cols-1 gap-2 md:grid-cols-12">
-                                    <div v-for="col in userColumns" :key="col.key" class="min-w-0" :class="col.span">
-                                        <span class="mb-1 block text-[11px] text-base-content/55 md:hidden">
-                                            {{ col.label }}
-                                        </span>
-                                        <Select
-                                            v-if="col.type === 'flow'"
-                                            :model-value="typeof u.flow === 'string' && u.flow ? u.flow : FLOW_NONE"
-                                            :options="flowOptions(u.flow)"
-                                            class="w-full"
-                                            :class="fe(`user:${idx}:flow`) ? '!border-error/70' : ''"
-                                            @update:model-value="
-                                                setFlow(u, $event === FLOW_NONE ? '' : String($event))
-                                            " />
-                                        <input
-                                            v-else-if="col.type === 'number'"
-                                            v-model.number="u[col.key]"
-                                            type="number"
-                                            min="0"
-                                            class="input input-sm num w-full text-[12px]"
-                                            :placeholder="col.placeholder" />
-                                        <div v-else class="relative">
-                                            <input
-                                                v-model="u[col.key]"
-                                                type="text"
-                                                spellcheck="false"
-                                                class="input input-sm w-full"
-                                                :class="[
-                                                    col.mono ? 'font-mono text-[11.5px]' : 'text-[12.5px]',
-                                                    col.gen && 'pr-8',
-                                                    fe(`user:${idx}:${col.key}`) && 'border-error/70',
-                                                ]"
-                                                :placeholder="col.placeholder" />
-                                            <button
-                                                v-if="col.gen"
-                                                type="button"
-                                                class="absolute top-1/2 right-1 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-base-content/45 transition-colors hover:bg-base-content/[0.08] hover:text-primary"
-                                                :title="`随机生成${col.label}`"
-                                                :aria-label="`随机生成${col.label}`"
-                                                @click="u[col.key] = col.gen()">
-                                                <svg
-                                                    viewBox="0 0 24 24"
-                                                    class="h-3.5 w-3.5"
-                                                    fill="none"
-                                                    stroke="currentColor"
-                                                    stroke-width="1.8"
-                                                    stroke-linecap="round"
-                                                    stroke-linejoin="round"
-                                                    aria-hidden="true">
-                                                    <path d="M20 11a8 8 0 0 0-14.9-3.9M4 4v4h4" />
-                                                    <path d="M4 13a8 8 0 0 0 14.9 3.9M20 20v-4h-4" />
-                                                </svg>
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                                <button
-                                    type="button"
-                                    class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-error/10 hover:text-error max-md:mt-5"
-                                    :aria-label="`移除第 ${idx + 1} 个用户`"
-                                    :title="`移除第 ${idx + 1} 个用户`"
-                                    @click="removeUser(idx)">
-                                    <svg
-                                        viewBox="0 0 24 24"
-                                        class="h-3.5 w-3.5"
-                                        fill="none"
-                                        stroke="currentColor"
-                                        stroke-width="1.7"
-                                        stroke-linecap="round"
-                                        stroke-linejoin="round"
-                                        aria-hidden="true">
-                                        <path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13M10 11v6M14 11v6" />
-                                    </svg>
-                                </button>
-                            </div>
-                            <p v-if="rowIssue(idx)" class="mt-1 text-[11px] text-error">{{ rowIssue(idx) }}</p>
-                        </div>
+                    <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                        <FormField label="监听地址" for="node-listen">
+                            <input id="node-listen" v-model="listen" type="text" :class="MONO" placeholder="0.0.0.0" />
+                        </FormField>
+                        <FormField label="端口" for="node-port" required :error="fe('port')">
+                            <input
+                                id="node-port"
+                                v-model.number="port"
+                                type="number"
+                                min="1"
+                                max="65535"
+                                :class="[INPUT, 'num', fe('port') && 'border-error/70']" />
+                        </FormField>
                     </div>
                 </EditorSection>
 
-                <!-- ⑥ 高级 -->
+                <!-- ⑦ 高级 -->
                 <EditorSection
                     id="advanced"
                     title="高级"

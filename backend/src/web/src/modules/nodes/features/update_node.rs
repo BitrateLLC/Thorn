@@ -16,10 +16,10 @@ pub async fn update_node(
     forward::ensure_not_managed(state, existing.id)?;
     let protocol = req.protocol.trim().to_ascii_lowercase();
     let listen = normalize_listen(&req.listen);
-    let tag = req.tag.trim().to_string();
-    if tag.is_empty() {
-        return Err(AppError::bad_request("node tag must not be empty"));
-    }
+    let tag = match req.tag.trim() {
+        "" => existing.tag.clone(),
+        tag => tag.to_string(),
+    };
     validate_node_fields(
         &req.name,
         &protocol,

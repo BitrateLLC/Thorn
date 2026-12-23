@@ -1,8 +1,9 @@
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::modules::subscriptions::contracts::{
-    ConfirmOrderReq, CreateOrderReq, GrantSubscriptionReq, QuoteCouponReq, SaveCouponReq,
-    UpdateSubscriptionReq, UpdateTemplateReq, UpsertEndpointReq, UpsertPlanReq,
+    ConfirmOrderReq, CreateOrderReq, GrantSubscriptionReq, PublicPlanView, PublicRegionView,
+    QuoteCouponReq, SaveCouponReq, UpdateSubscriptionReq, UpdateTemplateReq, UpsertEndpointReq,
+    UpsertPlanReq,
 };
 use crate::modules::subscriptions::features;
 use crate::shared::errors::{AppError, AppResult};
@@ -19,6 +20,9 @@ pub fn routes() -> Router<AppState> {
         // Public subscription pull URLs (token-authenticated for proxy clients)
         .route("/sub/{token}", get(pull_subscription))
         .route("/api/v1/sub/{token}", get(pull_subscription))
+        // Plans on sale and where their lines exit, for the home page (no sign-in)
+        .route("/api/v1/public/plans", get(public_plans))
+        .route("/api/v1/public/regions", get(public_regions))
         // Portal user subscription & store APIs
         .route("/api/v1/portal/subscription", get(portal_subscription))
         .route(
@@ -224,6 +228,15 @@ async fn portal_reset_token(
     let view =
         features::reset_subscription_token(&state, principal.user.id, q.rotate_credentials).await?;
     Ok(Json(view))
+}
+
+async fn public_plans(State(state): State<AppState>) -> AppResult<Json<Vec<PublicPlanView>>> {
+    let plans = features::list_plans(&state, true)?;
+    Ok(Json(plans.into_iter().map(Into::into).collect()))
+}
+
+async fn public_regions(State(state): State<AppState>) -> AppResult<Json<Vec<PublicRegionView>>> {
+    Ok(Json(features::list_public_regions(&state)?))
 }
 
 async fn portal_plans(

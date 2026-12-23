@@ -57,7 +57,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 22);
+    assert_eq!(first.last().unwrap().version, 23);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());
@@ -5497,4 +5497,197 @@ async fn only_admins_who_may_edit_a_machine_see_its_token() {
         assert_eq!(status, StatusCode::OK, "{one}");
         assert_eq!(one["token"], expected);
     }
+}
+
+#[tokio::test]
+async fn the_home_page_lists_only_plans_on_sale() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    for (slug, visible, enabled, order) in [
+        ("second", true, true, 2),
+        ("hidden", false, true, 0),
+        ("off", true, false, 0),
+        ("first", true, true, 1),
+    ] {
+        let (status, plan) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/subscriptions/plans",
+            &admin,
+            json!({
+                "slug": slug, "name": slug, "description": "", "price_cents": 1500,
+                "currency": "CNY", "duration_days": 30, "endpoint_ids": [],
+                "visible": visible, "enabled": enabled, "sort_order": order
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{plan}");
+    }
+    let (status, plans) = json_call(&app, "GET", "/api/v1/public/plans", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{plans}");
+    let plans = plans.as_array().unwrap();
+    let names: Vec<&str> = plans.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["first", "second"]);
+    assert_eq!(plans[0]["price_cents"], 1500);
+    assert!(plans[0].get("endpoint_ids").is_none() && plans[0].get("slug").is_none());
+}
+
+#[tokio::test]
+async fn the_home_page_lists_the_exit_regions_of_lines_on_sale() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+
+    // One node per machine; every line exits from its last hop.
+    let mut nodes = std::collections::HashMap::new();
+    for (id, region) in [
+        ("us", Some("US")),
+        ("jp", Some("JP")),
+        ("hk", Some("HK")),
+        ("tw", Some("TW")),
+        ("nowhere", None),
+    ] {
+        let (status, m) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/machines",
+            &admin,
+            json!({ "machine_id": id, "name": id, "region": region }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{m}");
+        let (status, n) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/nodes",
+            &admin,
+            json!({
+                "machine_id": id, "name": id, "protocol": "socks", "listen": "::",
+                "port": 1080, "enabled": true, "config": {}, "users": []
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{n}");
+        nodes.insert(id, n["node"]["id"].as_i64().unwrap());
+    }
+    let mut lines = Vec::new();
+    for (name, hops, enabled) in [
+        ("us", vec!["us"], true),
+        ("jp-1", vec!["jp"], true),
+        ("jp via hk", vec!["hk", "jp"], true),
+        ("off", vec!["tw"], false),
+        ("nowhere", vec!["nowhere"], true),
+        ("private", vec!["hk"], true),
+    ] {
+        let hops: Vec<i64> = hops.iter().map(|h| nodes[h]).collect();
+        let mode = if hops.len() > 1 { "chain" } else { "direct" };
+        let (status, ep) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/subscriptions/endpoints",
+            &admin,
+            json!({ "name": name, "mode": mode, "chain_node_ids": hops, "enabled": enabled }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{ep}");
+        lines.push(ep["id"].as_i64().unwrap());
+    }
+    let private = lines.pop().unwrap();
+    for (slug, ids, visible) in [("shop", lines, true), ("friends", vec![private], false)] {
+        let (status, plan) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/subscriptions/plans",
+            &admin,
+            json!({
+                "slug": slug, "name": slug, "description": "", "price_cents": 1500,
+                "currency": "CNY", "duration_days": 30, "endpoint_ids": ids,
+                "visible": visible, "enabled": true, "sort_order": 0
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{plan}");
+    }
+
+    let (status, regions) = json_call(&app, "GET", "/api/v1/public/regions", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{regions}");
+    assert_eq!(
+        regions,
+        json!([{ "code": "JP", "line_count": 2 }, { "code": "US", "line_count": 1 }])
+    );
+}
+
+#[tokio::test]
+async fn node_tags_are_generated_and_kept() {
+    use thorn_web::modules::nodes::contracts::UpdateNodeReq;
+
+    let conn = test_db();
+    run_migrations(&conn).unwrap();
+    let state = AppState::with_options(conn, false, true);
+    for id in ["tag-a", "tag-b"] {
+        machine_features::create_machine(
+            &state,
+            CreateMachineReq {
+                machine_id: id.into(),
+                name: id.into(),
+                token: None,
+                remark: String::new(),
+                region: None,
+                public_host: None,
+                traffic_limit_bytes: None,
+                expires_at: None,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let create = |machine: &str| CreateNodeReq {
+        machine_id: machine.into(),
+        name: "Socks".into(),
+        tag: None,
+        protocol: "socks".into(),
+        listen: "0.0.0.0".into(),
+        port: 1080,
+        enabled: true,
+        config: json!({}),
+        users: vec![],
+    };
+
+    let first = node_features::create_node(&state, create("tag-a"))
+        .await
+        .unwrap()
+        .node;
+    assert_eq!(first.tag, "socks-1080");
+
+    // Moving to another port without sending a tag keeps the old one.
+    let moved: UpdateNodeReq = serde_json::from_value(json!({
+        "name": "Socks", "protocol": "socks", "port": 1081, "enabled": true
+    }))
+    .unwrap();
+    let moved = node_features::update_node(&state, first.id, moved)
+        .await
+        .unwrap()
+        .node;
+    assert_eq!((moved.tag.as_str(), moved.port), ("socks-1080", 1081));
+
+    // Its old port is free again, but its tag is not.
+    let second = node_features::create_node(&state, create("tag-a"))
+        .await
+        .unwrap()
+        .node;
+    assert_eq!(second.tag, "socks-1080-2");
+
+    let other_machine = node_features::create_node(&state, create("tag-b"))
+        .await
+        .unwrap()
+        .node;
+    assert_eq!(other_machine.tag, "socks-1080");
 }

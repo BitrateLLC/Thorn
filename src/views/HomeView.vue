@@ -1,13 +1,22 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
+import AnnouncementBanner from '../components/common/AnnouncementBanner.vue'
+import AnnouncementBell from '../components/common/AnnouncementBell.vue'
+import LinkedText from '../components/common/LinkedText.vue'
 import LocaleMenu from '../components/common/LocaleMenu.vue'
 import SiteFooter from '../components/common/SiteFooter.vue'
 import RegionFlag from '../components/machines/RegionFlag.vue'
+import { useAnnouncements } from '../composables/useAnnouncements'
 import { useAuth } from '../composables/useAuth'
 import { siteName } from '../composables/useSite'
 import { useTheme } from '../composables/useTheme'
-import { locale, useI18n } from '../i18n'
+import { locale, localized, useI18n } from '../i18n'
+import type { PublicFaqView, PublicPlanView, PublicRegionView } from '../shared/api/models'
+import { faqApi } from '../shared/api/modules/faqs'
+import { subscriptionApi } from '../shared/api/modules/subscriptions'
+import { formatBytes } from '../shared/utils/format'
+import { formatPrice } from '../shared/utils/price'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 
@@ -15,19 +24,8 @@ gsap.registerPlugin(ScrollTrigger)
 
 const { theme, themes, setTheme } = useTheme()
 const { user } = useAuth()
-const { t } = useI18n()
-
-/** 悬浮卡片里展示的线路（延迟值会周期性抖动，模拟真实） */
-const previewNodes = ref([
-    { code: 'HK', proto: 'hysteria2', ping: 24, base: 24, online: true },
-    { code: 'JP', proto: 'vless', ping: 38, base: 38, online: true },
-    { code: 'SG', proto: 'trojan', ping: 52, base: 52, online: true },
-    { code: 'US', proto: 'vless', ping: 128, base: 128, online: true },
-    { code: 'DE', proto: 'hysteria2', ping: 186, base: 186, online: false },
-    { code: 'KR', proto: 'shadowsocks', ping: 44, base: 44, online: true },
-])
-
-const regions = ['HK', 'JP', 'SG', 'KR', 'TW', 'US', 'CA', 'DE', 'NL', 'GB', 'FR', 'AU']
+const { t, tn } = useI18n()
+const notices = useAnnouncements('public')
 
 const features = [
     {
@@ -52,18 +50,88 @@ const features = [
     },
 ]
 
-const plans = [
-    { key: 'starter', price: '¥15', days: 30, traffic: '100 GB', lines: 3, devices: 3 },
-    { key: 'pro', price: '¥35', days: 30, traffic: '500 GB', lines: 6, devices: 5, hot: true },
-    { key: 'max', price: '¥68', days: 90, traffic: '2 TB', lines: 9, devices: 10 },
-]
+/** 后台上架的套餐、这些套餐里线路的出口地区、常见问题；没有时对应的区块和导航入口都不显示 */
+const plans = ref<PublicPlanView[]>([])
+const regions = ref<PublicRegionView[]>([])
+const faqs = ref<PublicFaqView[]>([])
+const lineTotal = computed(() => regions.value.reduce((sum, r) => sum + r.line_count, 0))
+/** 地区多到一行放不下时才滚动，否则直接排开 */
+const marquee = ref(false)
 
-const faqs = ['share', 'clients', 'quota', 'leak']
+const regionNames = computed(
+    () => new Intl.DisplayNames(locale.value === 'en' ? 'en' : 'zh-CN', { type: 'region', style: 'short' }),
+)
+function regionName(code: string): string {
+    const key = `home.region.${code}`
+    const known = t(key)
+    if (known !== key) return known
+    try {
+        return regionNames.value.of(code) ?? code
+    } catch {
+        return code // 自定义的地区码，不是标准国家代码
+    }
+}
+
+async function loadShowcase() {
+    const [p, r, f] = await Promise.allSettled([
+        subscriptionApi.listPublicPlans(),
+        subscriptionApi.listPublicRegions(),
+        faqApi.listPublic(),
+    ])
+    if (p.status === 'fulfilled') plans.value = p.value
+    if (r.status === 'fulfilled') regions.value = r.value
+    if (f.status === 'fulfilled') faqs.value = f.value
+    await nextTick()
+    const track = document.querySelector<HTMLElement>('.marquee-track')
+    if (track) {
+        const chips = [...track.children] as HTMLElement[]
+        const width = chips.reduce((sum, el) => sum + el.offsetWidth + 12, 0)
+        marquee.value = width > (track.parentElement?.clientWidth ?? 0)
+        await nextTick()
+    }
+    // 这些内容是后来才出现的：补上入场动画，并让下方区块重新计算触发位置
+    gsapCtx?.add(() => {
+        for (const id of ['regions', 'pricing', 'faq']) {
+            const section = document.getElementById(id)
+            if (section) setupReveal(section)
+        }
+        if (regions.value.length) {
+            gsap.fromTo('.preview-row', { x: 22, opacity: 0 }, { x: 0, opacity: 1, duration: 0.5, stagger: 0.06 })
+        }
+        if (track && marquee.value) gsap.to(track, { xPercent: -50, duration: 34, ease: 'none', repeat: -1 })
+    })
+    ScrollTrigger.refresh()
+}
+
+/** 价格和流量是整数时不带小数 */
+const trimZeros = (text: string) => text.replace(/\.00(?=\D|$)/, '')
+
+function planLines(p: PublicPlanView): string[] {
+    return [
+        t('portal.plan.traffic', {
+            n: p.traffic_limit_bytes ? trimZeros(formatBytes(p.traffic_limit_bytes)) : t('common.unlimited'),
+        }),
+        tn('portal.plan.routes', p.endpoint_count),
+        p.device_limit ? tn('portal.plan.devices', p.device_limit) : t('portal.plan.anyDevices'),
+        ...(p.speed_limit_bps
+            ? [t('home.pricing.speed', { n: Number(((p.speed_limit_bps * 8) / 1_000_000).toFixed(2)) })]
+            : []),
+    ]
+}
+
+/** 套餐不足三个时居中，避免一侧留空 */
+const planGrid = computed(
+    () =>
+        ({
+            1: 'mx-auto max-w-sm',
+            2: 'mx-auto max-w-3xl sm:grid-cols-2',
+            4: 'sm:grid-cols-2 lg:grid-cols-4',
+        })[plans.value.length] ?? 'sm:grid-cols-2 lg:grid-cols-3',
+)
 
 const rootEl = ref<HTMLElement | null>(null)
 
 let gsapCtx: gsap.Context | null = null
-let pingTimer: number | undefined
 
 /** 把标题拆成 span 做逐字入场；英文按单词拆，避免在单词中间换行 */
 function splitTitleChars(): HTMLElement[] {
@@ -96,6 +164,48 @@ function splitTitleChars(): HTMLElement[] {
     return gsap.utils.toArray<HTMLElement>('.hero-char')
 }
 
+/** 区块进入视口时的入场动画 */
+function setupReveal(root: ParentNode) {
+    const enter = (trigger: Element, start: string) => ({
+        trigger,
+        start,
+        toggleActions: 'play none none none',
+    })
+
+    root.querySelectorAll('[data-anim="up"]').forEach((el) => {
+        gsap.fromTo(
+            el,
+            { y: 42, opacity: 0 },
+            { y: 0, opacity: 1, duration: 1, ease: 'power3.out', scrollTrigger: enter(el, 'top 94%') },
+        )
+    })
+
+    root.querySelectorAll('[data-anim="group"]').forEach((group) => {
+        const items = group.querySelectorAll('[data-anim-item]')
+        gsap.fromTo(
+            items,
+            { y: 36, opacity: 0, scale: 0.97 },
+            {
+                y: 0,
+                opacity: 1,
+                scale: 1,
+                duration: 0.85,
+                stagger: 0.1,
+                ease: 'power3.out',
+                scrollTrigger: enter(group, 'top 92%'),
+            },
+        )
+    })
+
+    root.querySelectorAll('[data-anim="scale"]').forEach((el) => {
+        gsap.fromTo(
+            el,
+            { y: 30, scale: 0.96, opacity: 0 },
+            { y: 0, scale: 1, opacity: 1, duration: 1, ease: 'power3.out', scrollTrigger: enter(el, 'top 90%') },
+        )
+    })
+}
+
 function setupHeroAnimation() {
     const chars = splitTitleChars()
     const tl = gsap.timeline({ defaults: { ease: 'power3.out' } })
@@ -116,9 +226,8 @@ function setupHeroAnimation() {
             { y: 0, opacity: 1, scale: 1, rotate: 0, duration: 0.9 },
             '-=0.55',
         )
-        .fromTo('.preview-row', { x: 22, opacity: 0 }, { x: 0, opacity: 1, duration: 0.5, stagger: 0.06 }, '-=0.4')
 
-    // 卡片轻微悬浮 + 延迟数字周期跳动
+    // 卡片轻微悬浮
     gsap.to('.preview-wrap', { y: 9, duration: 4, repeat: -1, yoyo: true, ease: 'sine.inOut' })
 
     // 滚动时：Hero 内容轻微上移淡出，卡片反向视差
@@ -134,66 +243,17 @@ function setupHeroAnimation() {
         scrollTrigger: { trigger: '.landing-hero', start: 'top top', end: 'bottom top', scrub: true },
     })
 
-    // 区块进入视口
-    const enter = (trigger: Element, start: string) => ({
-        trigger,
-        start,
-        toggleActions: 'play none none none',
-    })
-
-    gsap.utils.toArray<HTMLElement>('[data-anim="up"]').forEach((el) => {
-        gsap.fromTo(
-            el,
-            { y: 42, opacity: 0 },
-            { y: 0, opacity: 1, duration: 1, ease: 'power3.out', scrollTrigger: enter(el, 'top 94%') },
-        )
-    })
-
-    gsap.utils.toArray<HTMLElement>('[data-anim="group"]').forEach((group) => {
-        const items = group.querySelectorAll('[data-anim-item]')
-        gsap.fromTo(
-            items,
-            { y: 36, opacity: 0, scale: 0.97 },
-            {
-                y: 0,
-                opacity: 1,
-                scale: 1,
-                duration: 0.85,
-                stagger: 0.1,
-                ease: 'power3.out',
-                scrollTrigger: enter(group, 'top 92%'),
-            },
-        )
-    })
-
-    gsap.utils.toArray<HTMLElement>('[data-anim="scale"]').forEach((el) => {
-        gsap.fromTo(
-            el,
-            { y: 30, scale: 0.96, opacity: 0 },
-            { y: 0, scale: 1, opacity: 1, duration: 1, ease: 'power3.out', scrollTrigger: enter(el, 'top 90%') },
-        )
-    })
-
-    // 地区滚动带
-    const track = document.querySelector('.marquee-track')
-    if (track) {
-        gsap.to(track, { xPercent: -50, duration: 34, ease: 'none', repeat: -1 })
-    }
+    setupReveal(document)
 }
 
 onMounted(() => {
     gsapCtx = gsap.context(() => {
         setupHeroAnimation()
     }, rootEl.value ?? undefined)
-    pingTimer = window.setInterval(() => {
-        previewNodes.value.forEach((n) => {
-            n.ping = Math.max(12, Math.round(n.base + (Math.random() * 10 - 5)))
-        })
-    }, 2400)
+    void loadShowcase()
 })
 
 onBeforeUnmount(() => {
-    if (pingTimer !== undefined) window.clearInterval(pingTimer)
     gsapCtx?.revert()
     gsapCtx = null
 })
@@ -214,6 +274,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
 
             <!-- 导航 -->
             <header class="relative z-20">
+                <AnnouncementBanner :notices="notices" />
                 <div class="front-container relative flex h-[72px] items-center">
                     <RouterLink to="/" class="flex items-center gap-2.5">
                         <svg viewBox="0 0 24 24" class="h-8 w-8 shrink-0" aria-hidden="true">
@@ -237,12 +298,17 @@ const isLoggedIn = computed(() => Boolean(user.value))
 
                     <nav class="absolute left-1/2 hidden -translate-x-1/2 items-center gap-1.5 md:flex">
                         <a href="#features" class="landing-nav-link">{{ t('home.nav.features') }}</a>
-                        <a href="#regions" class="landing-nav-link">{{ t('home.nav.regions') }}</a>
-                        <a href="#pricing" class="landing-nav-link">{{ t('home.nav.pricing') }}</a>
-                        <a href="#faq" class="landing-nav-link">{{ t('home.nav.faq') }}</a>
+                        <a v-if="regions.length" href="#regions" class="landing-nav-link">
+                            {{ t('home.nav.regions') }}
+                        </a>
+                        <a v-if="plans.length" href="#pricing" class="landing-nav-link">
+                            {{ t('home.nav.pricing') }}
+                        </a>
+                        <a v-if="faqs.length" href="#faq" class="landing-nav-link">{{ t('home.nav.faq') }}</a>
                     </nav>
 
                     <div class="ml-auto flex items-center gap-2">
+                        <AnnouncementBell :notices="notices" />
                         <button
                             type="button"
                             class="flex h-10 w-10 items-center justify-center rounded-xl text-base-content/60 transition-colors hover:bg-base-content/[0.06] hover:text-base-content"
@@ -282,13 +348,14 @@ const isLoggedIn = computed(() => Boolean(user.value))
                                 class="hidden h-10 items-center rounded-xl px-4 text-[14.5px] font-medium text-base-content/75 transition-colors hover:bg-base-content/[0.06] hover:text-base-content sm:inline-flex">
                                 {{ t('home.login') }}
                             </RouterLink>
+                            <!-- 窄屏放不下，正下方就有同样的按钮 -->
                             <RouterLink
                                 to="/login?mode=register"
-                                class="inline-flex h-10 items-center gap-1.5 rounded-xl bg-primary px-3.5 text-[14.5px] whitespace-nowrap sm:px-5 font-medium text-primary-content shadow-[0_10px_30px_-14px_rgba(59,130,246,0.8)] transition-opacity hover:opacity-90">
+                                class="hidden h-10 items-center gap-1.5 rounded-xl bg-primary px-5 text-[14.5px] whitespace-nowrap font-medium text-primary-content shadow-[0_10px_30px_-14px_rgba(59,130,246,0.8)] transition-opacity hover:opacity-90 sm:inline-flex">
                                 {{ t('home.register') }}
                                 <svg
                                     viewBox="0 0 24 24"
-                                    class="hidden h-3.5 w-3.5 sm:block"
+                                    class="h-3.5 w-3.5"
                                     fill="none"
                                     stroke="currentColor"
                                     stroke-width="2"
@@ -308,13 +375,14 @@ const isLoggedIn = computed(() => Boolean(user.value))
                 class="landing-hero-body front-container relative z-10 flex flex-1 flex-col items-center justify-center gap-12 py-10 lg:flex-row lg:items-center lg:justify-between lg:gap-14">
                 <div class="max-w-xl text-center lg:text-left">
                     <span
-                        class="hero-badge inline-flex items-center gap-2 rounded-full border border-base-300/80 bg-base-100/70 px-3.5 py-1.5 text-[12.5px] font-medium text-base-content/70 backdrop-blur">
+                        class="hero-badge inline-flex items-center gap-2 rounded-full border border-base-300/80 bg-base-100/70 px-3.5 py-1.5 text-[12.5px] font-medium text-base-content/70 backdrop-blur"
+                        :class="{ invisible: !regions.length }">
                         <span class="relative flex h-1.5 w-1.5">
                             <span
                                 class="absolute inline-flex h-full w-full animate-ping rounded-full bg-success opacity-70" />
                             <span class="relative inline-flex h-1.5 w-1.5 rounded-full bg-success" />
                         </span>
-                        {{ t('home.badge') }}
+                        {{ tn('home.badge', regions.length) }}
                     </span>
 
                     <h1
@@ -384,7 +452,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
                                 <span class="text-[12.5px] font-medium">{{ t('home.card.status') }}</span>
                             </div>
                             <span class="rounded bg-primary/10 px-2 py-0.5 text-[10.5px] font-medium text-primary">
-                                {{ t('home.plan.pro') }}
+                                {{ t('home.card.plan') }}
                             </span>
                         </div>
 
@@ -398,29 +466,23 @@ const isLoggedIn = computed(() => Boolean(user.value))
                             </div>
                         </div>
 
-                        <div class="mt-3.5 flex flex-col gap-1.5">
+                        <div v-if="regions.length" class="mt-3.5 flex flex-col gap-1.5">
                             <div
-                                v-for="n in previewNodes"
-                                :key="n.code"
-                                class="preview-row flex items-center gap-2.5 rounded-lg border border-base-300/70 bg-base-100 px-3 py-2">
-                                <RegionFlag :code="n.code" />
-                                <div class="min-w-0 flex-1">
-                                    <div class="truncate text-[12px] font-medium">{{ t(`home.city.${n.code}`) }}</div>
-                                    <div class="text-[10.5px] tracking-wide text-base-content/45 uppercase">
-                                        {{ n.proto }}
-                                    </div>
-                                </div>
-                                <span
-                                    class="num text-[11px] font-medium"
-                                    :class="n.online ? 'text-success' : 'text-error'">
-                                    {{ n.ping }} ms
+                                v-for="r in regions.slice(0, 6)"
+                                :key="r.code"
+                                class="preview-row flex items-center gap-2.5 rounded-lg border border-base-300/70 bg-base-100 px-3 py-2.5">
+                                <RegionFlag :code="r.code" />
+                                <span class="min-w-0 flex-1 truncate text-[12px] font-medium">
+                                    {{ regionName(r.code) }}
                                 </span>
-                                <span class="h-1.5 w-1.5 rounded-full" :class="n.online ? 'bg-success' : 'bg-error'" />
+                                <span class="num text-[11px] text-base-content/55">
+                                    {{ tn('home.card.lines', r.line_count) }}
+                                </span>
                             </div>
                         </div>
 
                         <div class="mt-3.5 flex items-center justify-between text-[11px] text-base-content/50">
-                            <span>{{ t('home.card.summary') }}</span>
+                            <span>{{ regions.length ? tn('home.card.lines', lineTotal) : '' }}</span>
                             <span class="inline-flex items-center gap-1 font-medium text-primary">
                                 {{ t('home.card.copy') }}
                                 <svg
@@ -502,13 +564,13 @@ const isLoggedIn = computed(() => Boolean(user.value))
         </section>
 
         <!-- 地区滚动带 -->
-        <section id="regions" class="landing-section scroll-mt-16 py-0!">
+        <section v-if="regions.length" id="regions" class="landing-section scroll-mt-16 py-0!">
             <div class="front-container py-10">
                 <div data-anim="up" class="flex flex-wrap items-end justify-between gap-3">
                     <div>
                         <p class="landing-eyebrow">{{ t('home.regions.eyebrow') }}</p>
                         <h2 class="mt-2 text-[22px] font-semibold tracking-tight sm:text-[26px]">
-                            {{ t('home.regions.title') }}
+                            {{ tn('home.regions.title', regions.length) }}
                         </h2>
                     </div>
                     <p class="text-[12px] text-base-content/45">
@@ -518,15 +580,15 @@ const isLoggedIn = computed(() => Boolean(user.value))
             </div>
 
             <div class="front-container pb-10">
-                <div class="marquee-mask relative overflow-hidden">
-                    <div class="marquee-track flex w-max items-center gap-3">
-                        <template v-for="round in 2" :key="round">
+                <div class="relative overflow-hidden" :class="{ 'marquee-mask': marquee }">
+                    <div class="marquee-track flex items-center gap-3" :class="marquee ? 'w-max' : 'flex-wrap'">
+                        <template v-for="round in marquee ? 2 : 1" :key="round">
                             <div
                                 v-for="r in regions"
-                                :key="`${round}-${r}`"
+                                :key="`${round}-${r.code}`"
                                 class="flex shrink-0 items-center gap-2 rounded-full border border-base-300 bg-base-100 px-3.5 py-2">
-                                <RegionFlag :code="r" />
-                                <span class="text-[12.5px] text-base-content/75">{{ t(`home.region.${r}`) }}</span>
+                                <RegionFlag :code="r.code" />
+                                <span class="text-[12.5px] text-base-content/75">{{ regionName(r.code) }}</span>
                             </div>
                         </template>
                     </div>
@@ -535,7 +597,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
         </section>
 
         <!-- 套餐 -->
-        <section id="pricing" class="landing-section scroll-mt-16">
+        <section v-if="plans.length" id="pricing" class="landing-section scroll-mt-16">
             <div class="front-container">
                 <div data-anim="up" class="text-center">
                     <p class="landing-eyebrow">{{ t('home.pricing.eyebrow') }}</p>
@@ -545,35 +607,31 @@ const isLoggedIn = computed(() => Boolean(user.value))
                     <p class="mt-2.5 text-[13.5px] text-base-content/55">{{ t('home.pricing.sub') }}</p>
                 </div>
 
-                <div data-anim="group" class="mt-9 grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div data-anim="group" class="mt-9 grid grid-cols-1 gap-4" :class="planGrid">
                     <div
                         v-for="plan in plans"
-                        :key="plan.key"
+                        :key="plan.id"
                         data-anim-item
-                        class="relative flex flex-col rounded-2xl border p-6 transition-all hover:-translate-y-1"
-                        :class="
-                            plan.hot
-                                ? 'border-primary/40 bg-[color-mix(in_oklab,var(--color-primary)_5%,var(--color-base-100))] shadow-[0_24px_60px_-40px_rgba(59,130,246,0.55)]'
-                                : 'border-base-300 bg-base-100'
-                        ">
-                        <span
-                            v-if="plan.hot"
-                            class="absolute -top-2.5 left-6 rounded-full bg-primary px-2.5 py-0.5 text-[10.5px] font-medium text-primary-content">
-                            {{ t('home.pricing.hot') }}
-                        </span>
-                        <div class="flex items-baseline justify-between">
-                            <h3 class="text-[15px] font-semibold">{{ t(`home.plan.${plan.key}`) }}</h3>
-                            <span class="text-[11.5px] text-base-content/45">
-                                {{ t('home.plan.days', { n: plan.days }) }}
+                        class="flex min-w-0 flex-col rounded-2xl border border-base-300 bg-base-100 p-6 transition-all hover:-translate-y-1">
+                        <h3 class="truncate text-[15px] font-semibold">{{ plan.name }}</h3>
+                        <p class="mt-1 line-clamp-2 text-[12px] leading-relaxed text-base-content/50">
+                            {{ plan.description || t('portal.plan.defaultDesc') }}
+                        </p>
+                        <div class="mt-5 flex flex-wrap items-baseline gap-1">
+                            <span class="text-[32px] leading-none font-semibold tracking-tight">
+                                {{ trimZeros(formatPrice(plan.price_cents, plan.currency)) }}
+                            </span>
+                            <span class="text-[12px] text-base-content/45">
+                                /
+                                {{
+                                    plan.duration_days === 0
+                                        ? t('portal.plan.forever')
+                                        : tn('portal.plan.days', plan.duration_days)
+                                }}
                             </span>
                         </div>
-                        <p class="mt-1 text-[12px] text-base-content/50">{{ t(`home.plan.${plan.key}.desc`) }}</p>
-                        <div class="mt-5 flex items-baseline gap-1">
-                            <span class="text-[32px] leading-none font-semibold tracking-tight">{{ plan.price }}</span>
-                            <span class="text-[12px] text-base-content/45">{{ t('home.pricing.per') }}</span>
-                        </div>
-                        <ul class="mt-5 flex flex-col gap-2 text-[12.5px] text-base-content/65">
-                            <li class="flex items-center gap-2">
+                        <ul class="mt-5 mb-6 flex flex-col gap-2 text-[12.5px] text-base-content/65">
+                            <li v-for="line in planLines(plan)" :key="line" class="flex items-center gap-2">
                                 <svg
                                     viewBox="0 0 24 24"
                                     class="h-4 w-4 shrink-0 text-success"
@@ -585,45 +643,16 @@ const isLoggedIn = computed(() => Boolean(user.value))
                                     aria-hidden="true">
                                     <path d="m5 12.5 4.5 4.5L19 7.5" />
                                 </svg>
-                                {{ t('home.plan.traffic', { n: plan.traffic }) }}
-                            </li>
-                            <li class="flex items-center gap-2">
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    class="h-4 w-4 shrink-0 text-success"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    aria-hidden="true">
-                                    <path d="m5 12.5 4.5 4.5L19 7.5" />
-                                </svg>
-                                {{ t('home.plan.lines', { n: plan.lines }) }}
-                            </li>
-                            <li class="flex items-center gap-2">
-                                <svg
-                                    viewBox="0 0 24 24"
-                                    class="h-4 w-4 shrink-0 text-success"
-                                    fill="none"
-                                    stroke="currentColor"
-                                    stroke-width="2"
-                                    stroke-linecap="round"
-                                    stroke-linejoin="round"
-                                    aria-hidden="true">
-                                    <path d="m5 12.5 4.5 4.5L19 7.5" />
-                                </svg>
-                                {{ t('home.plan.devices', { n: plan.devices }) }}
+                                {{ line }}
                             </li>
                         </ul>
                         <RouterLink
-                            to="/login?mode=register"
-                            class="mt-6 inline-flex h-10 items-center justify-center rounded-xl text-[13px] font-medium transition-colors"
-                            :class="
-                                plan.hot
-                                    ? 'bg-primary text-primary-content hover:opacity-90'
-                                    : 'border border-base-300 text-base-content/75 hover:border-primary/40 hover:text-primary'
-                            ">
+                            :to="
+                                isLoggedIn
+                                    ? '/portal?tab=plans'
+                                    : { path: '/login', query: { mode: 'register', redirect: '/portal?tab=plans' } }
+                            "
+                            class="mt-auto inline-flex h-10 items-center justify-center rounded-xl bg-primary text-[13px] font-medium text-primary-content transition-opacity hover:opacity-90">
                             {{ t('home.pricing.start') }}
                         </RouterLink>
                     </div>
@@ -632,7 +661,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
         </section>
 
         <!-- FAQ -->
-        <section id="faq" class="landing-section scroll-mt-16">
+        <section v-if="faqs.length" id="faq" class="landing-section scroll-mt-16">
             <div class="front-container">
                 <div data-anim="up" class="text-center">
                     <p class="landing-eyebrow">{{ t('home.nav.faq') }}</p>
@@ -644,12 +673,12 @@ const isLoggedIn = computed(() => Boolean(user.value))
                 <div data-anim="group" class="mt-8 flex flex-col gap-2.5">
                     <details
                         v-for="item in faqs"
-                        :key="item"
+                        :key="item.id"
                         data-anim-item
                         class="faq-item group rounded-xl border border-base-300 bg-base-100 px-4 py-3.5">
                         <summary
                             class="flex cursor-pointer items-center justify-between gap-3 text-[13.5px] font-medium select-none">
-                            {{ t(`home.faq.${item}`) }}
+                            {{ localized(item.question, item.question_en) }}
                             <svg
                                 viewBox="0 0 24 24"
                                 class="faq-chevron h-4 w-4 shrink-0 text-base-content/35"
@@ -663,7 +692,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
                             </svg>
                         </summary>
                         <p class="mt-2.5 text-[12.5px] leading-relaxed text-base-content/55">
-                            {{ t(`home.faq.${item}.a`) }}
+                            <LinkedText :text="localized(item.answer, item.answer_en)" />
                         </p>
                     </details>
                 </div>

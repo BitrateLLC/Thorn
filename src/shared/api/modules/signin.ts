@@ -21,7 +21,8 @@ export interface PublicProvider {
     kind: string
     name: string
     flow: 'redirect' | 'widget'
-    telegram_bot?: string
+    /** 机器人的数字 ID，Telegram 登录用 */
+    telegram_bot_id?: string
 }
 
 export interface SigninMethodsView {

@@ -56,7 +56,6 @@ export const signinZh: Record<string, string> = {
     'security.identities.unlink': '解绑',
     'security.identities.confirmUnlink': '解绑 {name}？解绑后不能再用它登录，请确认你还能用密码或其他方式登录。',
     'security.identities.unlinked': '已解绑',
-    'security.identities.none': '未绑定',
     'security.identities.removedProvider': '已删除的登录方式',
 }
 
@@ -117,6 +116,5 @@ export const signinEn: Record<string, string> = {
     'security.identities.unlink': 'Unlink',
     'security.identities.confirmUnlink': 'Unlink {name}? Make sure you can still sign in another way.',
     'security.identities.unlinked': 'Unlinked',
-    'security.identities.none': 'Not linked',
     'security.identities.removedProvider': 'Removed sign-in method',
 }

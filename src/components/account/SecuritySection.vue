@@ -39,9 +39,7 @@ defineProps<{
                 <slot name="actions" />
             </div>
         </div>
-        <ul
-            v-if="$slots.default"
-            class="mt-4 divide-y divide-base-300/60 rounded-xl border border-base-300/80 sm:ml-14">
+        <ul v-if="$slots.default" class="mt-3 -mb-2 sm:ml-14">
             <slot />
         </ul>
     </section>

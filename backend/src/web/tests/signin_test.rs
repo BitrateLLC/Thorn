@@ -152,11 +152,12 @@ async fn two_step_verification_guards_password_logins() {
     )
     .await;
     assert_eq!(wrong.status, StatusCode::BAD_REQUEST);
+    let enable_code = app_code(&secret, 0);
     let on = post(
         &app,
         "/api/v1/auth/security/totp/enable",
         Some(&user),
-        json!({ "setup_id": setup_id, "code": app_code(&secret, 0) }),
+        json!({ "setup_id": setup_id, "code": enable_code }),
     )
     .await;
     assert_eq!(on.status, StatusCode::OK, "{}", on.body);
@@ -189,10 +190,7 @@ async fn two_step_verification_guards_password_logins() {
     };
     assert_eq!(step("123456".into()).await.status, StatusCode::UNAUTHORIZED);
     // The code used to turn it on cannot be used again.
-    assert_eq!(
-        step(app_code(&secret, 0)).await.status,
-        StatusCode::UNAUTHORIZED
-    );
+    assert_eq!(step(enable_code).await.status, StatusCode::UNAUTHORIZED);
     let done = step(app_code(&secret, 1)).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     assert!(done.body["token"].as_str().is_some());
@@ -911,12 +909,16 @@ async fn telegram_widget_data_must_be_signed_with_the_bot_token() {
         &admin,
         json!({ "providers": [{
         "code": "tg", "kind": "telegram", "name": "Telegram", "enabled": true,
-        "config": { "bot_username": "@thorn_bot", "bot_token": "123:abc" } }] }),
+        "config": { "bot_username": "from-an-older-version", "bot_token": "123:abc" } }] }),
     )
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let methods = call(&app, "GET", "/api/v1/auth/methods", None, None, Value::Null).await;
-    assert_eq!(methods.body["providers"][0]["telegram_bot"], "thorn_bot");
+    assert_eq!(methods.body["providers"][0]["telegram_bot_id"], "123");
+    assert!(
+        !methods.body.to_string().contains("abc"),
+        "the secret half stays here"
+    );
     assert_eq!(methods.body["providers"][0]["flow"], "widget");
 
     let sign = |token: &str, id: &str| {

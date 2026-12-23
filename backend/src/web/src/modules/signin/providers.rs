@@ -62,7 +62,7 @@ pub trait IdentityProvider: Send + Sync {
     /// Checks what came back and says whose account it is.
     fn finish<'a>(&'a self, req: CallbackRequest<'a>) -> BoxFuture<'a, AppResult<ExternalAccount>>;
 
-    /// What the login page needs besides the name (the Telegram bot, say).
+    /// What the login page needs besides the name (the Telegram bot's id, say).
     fn public_hint(&self, _config: &ProviderConfig) -> Option<String> {
         None
     }

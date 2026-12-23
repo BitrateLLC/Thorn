@@ -6,6 +6,8 @@ import type {
     SaveCouponReq,
     PaymentProviderInfo,
     PortalSubscriptionView,
+    PublicPlanView,
+    PublicRegionView,
     SubEndpointView,
     SubOrderView,
     SubPlanView,
@@ -36,6 +38,10 @@ function delJson<T>(url: string): Promise<T> {
 }
 
 export const subscriptionApi = {
+    /** 首页的在售套餐，不需要登录 */
+    listPublicPlans: () => httpRequest<PublicPlanView[]>('/api/v1/public/plans', { skipAuth: true }),
+    listPublicRegions: () => httpRequest<PublicRegionView[]>('/api/v1/public/regions', { skipAuth: true }),
+
     // ---- Portal ----
     getMySubscription: () => httpRequest<PortalSubscriptionView>('/api/v1/portal/subscription'),
     resetMyToken: (rotateCredentials = false) =>

@@ -29,6 +29,25 @@ pub(super) fn normalize_listen(listen: &str) -> String {
     }
 }
 
+/// Tags are unique per machine, and a node keeps its tag when its port changes, so
+/// `protocol-port` may already be taken.
+pub(super) fn unused_tag(
+    state: &AppState,
+    machine_id: &str,
+    protocol: &str,
+    port: u16,
+) -> AppResult<String> {
+    let nodes = state.nodes.list(Some(machine_id))?;
+    let base = format!("{protocol}-{port}");
+    let mut tag = base.clone();
+    let mut n = 2;
+    while nodes.iter().any(|node| node.tag == tag) {
+        tag = format!("{base}-{n}");
+        n += 1;
+    }
+    Ok(tag)
+}
+
 fn transport_layers(protocol: &str, config: &Value) -> (bool, bool) {
     if is_integrated_quic_protocol(protocol) {
         return (false, true);
@@ -81,7 +100,7 @@ pub(crate) fn check_listen_conflict(
         if (new_tcp && peer_tcp) || (new_udp && peer_udp) {
             return Err(AppError::conflict(format!(
                 "listen conflict on {listen}:{port} with enabled node '{}' (#{}, {}:{})",
-                peer.tag, peer.id, peer.listen, peer.port
+                peer.name, peer.id, peer.listen, peer.port
             )));
         }
     }

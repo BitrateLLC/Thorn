@@ -4,16 +4,16 @@ import { useToast } from '../../composables/useToast'
 import type { Signin } from '../../composables/useSignin'
 import { useI18n } from '../../i18n'
 import { errorText } from '../../i18n/server'
-import { type SigninMethodsView, signinApi } from '../../shared/api/modules/signin'
+import { type PublicProvider, type SigninMethodsView, signinApi } from '../../shared/api/modules/signin'
+import { loadTelegram, telegramAuth } from '../../shared/telegramLogin'
 import { passkeysSupported } from '../../shared/webauthn'
 import ProviderIcon from './ProviderIcon.vue'
-import TelegramLogin from './TelegramLogin.vue'
 
 /**
  * 登录页密码表单下方的其他登录方式：Passkey、邮箱验证码和管理员配置的第三方登录。
  * 站点一个都没开时整块不显示。
  */
-defineProps<{
+const props = defineProps<{
     signin: Signin
     /** 登录成功后要去的页面（登录页的 ?redirect=） */
     redirectPath?: string
@@ -22,7 +22,7 @@ defineProps<{
 const emit = defineEmits<{ (e: 'email-code'): void }>()
 
 const { pushToast } = useToast()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
 const methods = ref<SigninMethodsView | null>(null)
 onMounted(async () => {
@@ -31,20 +31,14 @@ onMounted(async () => {
     } catch {
         methods.value = null
     }
+    if (providers.value.some((p) => p.telegram_bot_id)) loadTelegram().catch(() => {})
 })
 
 const passkey = computed(() => Boolean(methods.value?.passkey) && passkeysSupported())
-const redirectProviders = computed(() => methods.value?.providers.filter((p) => p.flow === 'redirect') ?? [])
-const widgetProviders = computed(
-    () => methods.value?.providers.filter((p) => p.flow === 'widget' && p.telegram_bot) ?? [],
+const providers = computed(
+    () => methods.value?.providers.filter((p) => p.flow === 'redirect' || p.telegram_bot_id) ?? [],
 )
-const any = computed(
-    () =>
-        passkey.value ||
-        methods.value?.email_code ||
-        redirectProviders.value.length > 0 ||
-        widgetProviders.value.length > 0,
-)
+const any = computed(() => passkey.value || methods.value?.email_code || providers.value.length > 0)
 
 async function attempt(fn: () => Promise<void>) {
     try {
@@ -52,6 +46,12 @@ async function attempt(fn: () => Promise<void>) {
     } catch (err) {
         pushToast('error', errorText(err))
     }
+}
+
+async function external(p: PublicProvider) {
+    if (!p.telegram_bot_id) return props.signin.redirect(p, props.redirectPath)
+    const data = await telegramAuth(p.telegram_bot_id, locale.value)
+    if (data) await props.signin.widget(p, data)
 }
 </script>
 
@@ -101,19 +101,14 @@ async function attempt(fn: () => Promise<void>) {
             {{ t('signin.emailCode') }}
         </button>
         <button
-            v-for="p in redirectProviders"
+            v-for="p in providers"
             :key="p.code"
             type="button"
             class="btn h-11 min-h-11 w-full rounded-xl border-base-300 bg-base-100 text-[14px] font-normal shadow-none"
             :disabled="signin.busy.value"
-            @click="attempt(() => signin.redirect(p, redirectPath))">
+            @click="attempt(() => external(p))">
             <ProviderIcon :kind="p.kind" />
             {{ t('signin.with', { name: p.name }) }}
         </button>
-        <TelegramLogin
-            v-for="p in widgetProviders"
-            :key="p.code"
-            :bot="p.telegram_bot!"
-            @auth="(data) => attempt(() => signin.widget(p, data))" />
     </div>
 </template>

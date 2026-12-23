@@ -1,5 +1,5 @@
 use super::common::{
-    check_listen_conflict, normalize_listen, project_node_view, validate_node_fields,
+    check_listen_conflict, normalize_listen, project_node_view, unused_tag, validate_node_fields,
 };
 use crate::AppState;
 use crate::modules::delivery;
@@ -32,11 +32,10 @@ pub async fn create_node(state: &AppState, req: CreateNodeReq) -> AppResult<Node
         )?;
     }
 
-    let tag = req
-        .tag
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| format!("{}-{}", protocol, req.port));
+    let tag = match req.tag.as_deref().map(str::trim) {
+        Some(tag) if !tag.is_empty() => tag.to_string(),
+        _ => unused_tag(state, &machine_id, &protocol, req.port)?,
+    };
     let config_json =
         serde_json::to_string(&req.config).map_err(|e| AppError::bad_request(e.to_string()))?;
     let users_json =

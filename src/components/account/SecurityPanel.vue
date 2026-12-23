@@ -12,10 +12,10 @@ import {
     type TotpSetupView,
     signinApi,
 } from '../../shared/api/modules/signin'
+import { loadTelegram, telegramAuth } from '../../shared/telegramLogin'
 import { formatTimeAgo } from '../../shared/utils/format'
 import { createPasskey, isCancelled, passkeysSupported } from '../../shared/webauthn'
 import ProviderIcon from '../auth/ProviderIcon.vue'
-import TelegramLogin from '../auth/TelegramLogin.vue'
 import ModalShell from '../layout/ModalShell.vue'
 import FormField from '../ui/FormField.vue'
 import SecuritySection from './SecuritySection.vue'
@@ -23,7 +23,7 @@ import SecuritySection from './SecuritySection.vue'
 /** 个人资料里的「登录与安全」：Passkey、两步验证、绑定的第三方账户。用户中心和后台共用。 */
 const { user } = useAuth()
 const { pushToast } = useToast()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const route = useRoute()
 
 const view = ref<SecurityView | null>(null)
@@ -32,6 +32,7 @@ const busy = ref(false)
 async function load() {
     try {
         view.value = await signinApi.security()
+        if (view.value.linkable.some((p) => p.telegram_bot_id)) loadTelegram().catch(() => {})
     } catch (err) {
         pushToast('error', errorText(err))
     }
@@ -161,11 +162,24 @@ async function linkRedirect(p: PublicProvider) {
     })
 }
 
-async function linkWidget(p: PublicProvider, data: Record<string, unknown>) {
+async function linkTelegram(p: PublicProvider, botId: string) {
+    let data: Record<string, unknown> | null
+    try {
+        data = await telegramAuth(botId, locale.value)
+    } catch (err) {
+        pushToast('error', errorText(err))
+        return
+    }
+    if (!data) return
+    const signed = data
     await run(async () => {
         const start = await signinApi.linkStart(p.code)
-        await signinApi.externalWidget(p.code, start.state, data)
+        await signinApi.externalWidget(p.code, start.state, signed)
     }, t('signin.linked', { name: p.name }))
+}
+
+function link(p: PublicProvider) {
+    void (p.telegram_bot_id ? linkTelegram(p, p.telegram_bot_id) : linkRedirect(p))
 }
 
 function unlink(id: number, name: string) {
@@ -191,9 +205,9 @@ const timeOrNever = (ts: number | null) =>
             </template>
             <template v-if="view?.passkeys.length" #default>
                 <li v-for="p in view.passkeys" :key="p.id" class="security-row">
-                    <div class="min-w-0 flex-1">
-                        <div class="truncate text-[14px] font-medium">{{ p.name }}</div>
-                        <div class="mt-0.5 text-[12.5px] text-base-content/55">{{ timeOrNever(p.last_used_at) }}</div>
+                    <div class="security-row-text">
+                        <span class="truncate">{{ p.name }}</span>
+                        <small>{{ timeOrNever(p.last_used_at) }}</small>
                     </div>
                     <button type="button" class="security-remove" :disabled="busy" @click="removePasskey(p.id, p.name)">
                         {{ t('security.passkeys.remove') }}
@@ -236,13 +250,9 @@ const timeOrNever = (ts: number | null) =>
             </template>
             <li v-for="i in view.identities" :key="i.id" class="security-row">
                 <ProviderIcon :kind="i.kind" class="text-base-content/70" />
-                <div class="min-w-0 flex-1">
-                    <div class="truncate text-[14px] font-medium">
-                        {{ i.provider_name || t('security.identities.removedProvider') }}
-                    </div>
-                    <div v-if="i.email || i.display_name" class="mt-0.5 truncate text-[12.5px] text-base-content/55">
-                        {{ i.email || i.display_name }}
-                    </div>
+                <div class="security-row-text">
+                    <span class="truncate">{{ i.provider_name || t('security.identities.removedProvider') }}</span>
+                    <small v-if="i.email || i.display_name">{{ i.email || i.display_name }}</small>
                 </div>
                 <button
                     type="button"
@@ -254,20 +264,18 @@ const timeOrNever = (ts: number | null) =>
             </li>
             <li v-for="p in view.linkable" :key="p.code" class="security-row">
                 <ProviderIcon :kind="p.kind" class="text-base-content/35" />
-                <div class="min-w-0 flex-1">
-                    <div class="truncate text-[14px] font-medium">{{ p.name }}</div>
-                    <div class="mt-0.5 text-[12.5px] text-base-content/55">{{ t('security.identities.none') }}</div>
+                <div class="security-row-text">
+                    <span class="truncate">{{ p.name }}</span>
                 </div>
                 <button
-                    v-if="p.flow === 'redirect'"
+                    v-if="p.flow === 'redirect' || p.telegram_bot_id"
                     type="button"
                     class="portal-btn-ghost"
                     :aria-label="`${t('security.identities.link')} ${p.name}`"
                     :disabled="busy"
-                    @click="linkRedirect(p)">
+                    @click="link(p)">
                     {{ t('security.identities.link') }}
                 </button>
-                <TelegramLogin v-else-if="p.telegram_bot" :bot="p.telegram_bot" @auth="(d) => linkWidget(p, d)" />
             </li>
         </SecuritySection>
 

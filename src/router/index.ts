@@ -16,6 +16,8 @@ import HomeView from '../views/HomeView.vue'
 import IdcView from '../views/IdcView.vue'
 import NoAccessView from '../views/admin/NoAccessView.vue'
 import PortalView from '../views/portal/PortalView.vue'
+import AnnouncementsView from '../views/system/AnnouncementsView.vue'
+import FaqsView from '../views/system/FaqsView.vue'
 import SubscriptionsView from '../views/subscriptions/SubscriptionsView.vue'
 import TicketsView from '../views/users/TicketsView.vue'
 import UsersView from '../views/users/UsersView.vue'
@@ -190,6 +192,18 @@ const routes: RouteRecordRaw[] = [
                 name: 'admin-settings',
                 component: SettingsView,
                 meta: { area: 'admin', module: 'system', child: 'settings', permission: 'system:read' },
+            },
+            {
+                path: 'system/faqs',
+                name: 'admin-faqs',
+                component: FaqsView,
+                meta: { area: 'admin', module: 'system', child: 'faqs', permission: 'faqs:read' },
+            },
+            {
+                path: 'system/announcements',
+                name: 'admin-announcements',
+                component: AnnouncementsView,
+                meta: { area: 'admin', module: 'system', child: 'announcements', permission: 'announcements:read' },
             },
             {
                 path: 'system/permissions',

@@ -1,5 +1,7 @@
 pub mod agent;
+pub mod announcements;
 pub mod delivery;
+pub mod faqs;
 pub mod iam;
 pub mod machines;
 pub mod nodes;

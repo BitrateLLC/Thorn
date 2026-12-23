@@ -1,5 +1,5 @@
 <script setup lang="ts">
-const year = Math.max(2027, new Date().getFullYear())
+const year = new Date().getFullYear()
 </script>
 
 <template>

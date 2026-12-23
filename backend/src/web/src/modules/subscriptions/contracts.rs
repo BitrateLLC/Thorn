@@ -132,6 +132,45 @@ pub struct SubPlanView {
     pub updated_at: i64,
 }
 
+/// A plan as the public home page shows it: what a visitor needs to choose, no internals.
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicPlanView {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub price_cents: i64,
+    pub currency: String,
+    pub duration_days: i64,
+    pub traffic_limit_bytes: Option<u64>,
+    pub speed_limit_bps: Option<u64>,
+    pub device_limit: Option<u32>,
+    pub endpoint_count: usize,
+}
+
+/// A region the lines on sale exit from.
+#[derive(Debug, Clone, Serialize)]
+pub struct PublicRegionView {
+    pub code: String,
+    pub line_count: usize,
+}
+
+impl From<SubPlanView> for PublicPlanView {
+    fn from(p: SubPlanView) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            description: p.description,
+            price_cents: p.price_cents,
+            currency: p.currency,
+            duration_days: p.duration_days,
+            traffic_limit_bytes: p.traffic_limit_bytes,
+            speed_limit_bps: p.speed_limit_bps,
+            device_limit: p.device_limit,
+            endpoint_count: p.endpoint_count,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpsertPlanReq {
     pub slug: String,

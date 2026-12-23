@@ -9,6 +9,8 @@ import {
 } from 'reka-ui'
 import { computed, onMounted, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import AnnouncementBanner from '../../components/common/AnnouncementBanner.vue'
+import AnnouncementBell from '../../components/common/AnnouncementBell.vue'
 import LocaleMenu from '../../components/common/LocaleMenu.vue'
 import SiteFooter from '../../components/common/SiteFooter.vue'
 import AccountPanel from '../../components/portal/AccountPanel.vue'
@@ -16,6 +18,7 @@ import OrdersPanel from '../../components/portal/OrdersPanel.vue'
 import TicketsPanel from '../../components/portal/TicketsPanel.vue'
 import PlansPanel from '../../components/portal/PlansPanel.vue'
 import SubscriptionPanel from '../../components/portal/SubscriptionPanel.vue'
+import { useAnnouncements } from '../../composables/useAnnouncements'
 import { useAuth } from '../../composables/useAuth'
 import { siteName } from '../../composables/useSite'
 import { useTheme } from '../../composables/useTheme'
@@ -35,6 +38,7 @@ const { user, canAccessAdmin, hasAdminSession, logout } = useAuth()
 const { theme, themes, setTheme } = useTheme()
 const { pushToast } = useToast()
 const { t } = useI18n()
+const notices = useAnnouncements('portal')
 
 /** 当前页签放在地址栏（?tab=plans），刷新和后退都能回到原处 */
 const tab = computed(() => TABS.find((key) => key === route.query.tab) ?? TABS[0])
@@ -130,6 +134,7 @@ onMounted(async () => {
         <div class="portal-grid pointer-events-none absolute inset-x-0 top-0 h-[460px]" aria-hidden="true" />
 
         <header class="sticky top-0 z-30 border-b border-base-300/60 bg-base-100/80 backdrop-blur-md">
+            <AnnouncementBanner :notices="notices" />
             <div class="front-container flex flex-wrap items-center gap-x-6 sm:grid sm:grid-cols-[1fr_auto_1fr]">
                 <div class="flex h-16 items-center sm:h-[72px]">
                     <RouterLink to="/" class="flex items-center gap-2.5" :aria-label="t('auth.home')">
@@ -179,6 +184,7 @@ onMounted(async () => {
                 </nav>
 
                 <div class="ml-auto flex items-center gap-1.5">
+                    <AnnouncementBell :notices="notices" />
                     <button
                         type="button"
                         class="flex h-10 w-10 items-center justify-center rounded-xl text-base-content/60 transition-colors hover:bg-base-content/[0.06] hover:text-base-content"
