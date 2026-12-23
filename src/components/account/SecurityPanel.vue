@@ -56,12 +56,8 @@ async function run(fn: () => Promise<unknown>, done?: string) {
 
 // ---- Passkey ----
 const canAddPasskey = computed(() => Boolean(view.value?.passkey_enabled) && passkeysSupported())
-/** 已经有 Passkey 时不再重复介绍它是什么 */
-const passkeySub = computed(() => {
-    if (!view.value) return ''
-    if (!view.value.passkey_enabled) return t('security.passkeys.off')
-    return view.value.passkeys.length ? '' : t('security.passkeys.sub')
-})
+/** 本站没开启时没有添加按钮，说明一下原因 */
+const passkeySub = computed(() => (view.value && !view.value.passkey_enabled ? t('security.passkeys.off') : ''))
 const passkeyDialog = ref(false)
 const passkeyName = ref('')
 
@@ -88,12 +84,9 @@ function removePasskey(id: number, name: string) {
 const setup = ref<TotpSetupView | null>(null)
 const setupCode = ref('')
 const recoveryCodes = ref<string[]>([])
-const totpSub = computed(() => {
-    if (!view.value) return ''
-    return view.value.totp_enabled
-        ? t('security.totp.left', { n: view.value.recovery_codes_left })
-        : t('security.totp.off')
-})
+const totpSub = computed(() =>
+    view.value?.totp_enabled ? t('security.totp.left', { n: view.value.recovery_codes_left }) : '',
+)
 /** 关闭或重新生成恢复码前，要先输入一个当前验证码 */
 const confirmFor = ref<'disable' | 'regen' | null>(null)
 const confirmCode = ref('')
@@ -242,8 +235,7 @@ const timeOrNever = (ts: number | null) =>
         <!-- 已绑定的在前，还能绑定的接在后面 -->
         <SecuritySection
             v-if="view && (view.identities.length || view.linkable.length)"
-            :title="t('security.identities')"
-            :sub="view.identities.length ? '' : t('security.identities.sub')">
+            :title="t('security.identities')">
             <template #icon>
                 <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3A4.5 4.5 0 0 0 13 4.6l-1 1" />
                 <path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />
@@ -319,7 +311,7 @@ const timeOrNever = (ts: number | null) =>
             <form v-if="setup" id="totp-form" class="flex flex-col gap-4" novalidate @submit.prevent="enableTotp">
                 <p class="text-[13px] leading-relaxed text-base-content/70">{{ t('security.totp.scan') }}</p>
                 <!-- 二维码是服务端用 qrcode 库生成的 SVG，不含用户输入 -->
-                <div class="mx-auto w-48 rounded-lg bg-white p-2" v-html="setup.qr_svg" />
+                <div class="mx-auto w-fit overflow-hidden rounded-lg bg-white [&>svg]:block" v-html="setup.qr_svg" />
                 <code class="num block break-all rounded bg-base-content/[0.05] px-2 py-1.5 text-center text-[12.5px]">
                     {{ setup.secret }}
                 </code>

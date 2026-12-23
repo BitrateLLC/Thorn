@@ -353,6 +353,8 @@ pub struct ConfirmOrderReq {
 #[derive(Debug, Clone, Serialize)]
 pub struct PaymentProviderInfo {
     pub code: String,
+    /// The gateway behind the channel, such as `stripe`; picks the icon.
+    pub kind: String,
     pub name: String,
     pub description: String,
     pub enabled: bool,

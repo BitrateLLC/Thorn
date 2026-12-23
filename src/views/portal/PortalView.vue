@@ -279,7 +279,7 @@ onMounted(async () => {
                     v-else-if="tab === 'plans'"
                     :plans="plans"
                     :providers="providers"
-                    :current-plan-id="subView?.subscription?.plan_id ?? null"
+                    :current="subView?.subscription ?? null"
                     @ordered="handleOrdered" />
                 <TicketsPanel v-else-if="tab === 'tickets'" />
                 <OrdersPanel v-else :orders="orders" @browse-plans="goTab('plans')" @changed="loadAll" />

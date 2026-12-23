@@ -9,7 +9,9 @@ import {
     type SigninSettingsView,
     signinApi,
 } from '../../shared/api/modules/signin'
+import ProviderIcon from '../auth/ProviderIcon.vue'
 import ModalShell from '../layout/ModalShell.vue'
+import KindPicker from './KindPicker.vue'
 import RowActions from '../ui/RowActions.vue'
 import Select from '../ui/Select.vue'
 import Switch from '../ui/Switch.vue'
@@ -261,20 +263,12 @@ async function saveDraft() {
         <ModalShell
             :open="modalOpen"
             :title="editingCode ? `配置「${draft.name}」` : draftMeta ? `添加 ${draftMeta.label}` : '添加登录方式'"
-            :subtitle="draftMeta?.help ?? '选择要接入的身份提供方'"
-            width="max-w-xl"
+            :subtitle="draftMeta?.flow === 'redirect' ? '' : draftMeta?.help"
+            :width="draftMeta ? 'max-w-xl' : 'max-w-sm'"
             @close="modalOpen = false">
-            <div v-if="!draftMeta" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <button
-                    v-for="m in kinds"
-                    :key="m.kind"
-                    type="button"
-                    class="flex flex-col items-start gap-1 rounded-lg border border-base-300 px-3.5 py-3 text-left transition-colors hover:border-primary/50 hover:bg-primary/[0.04]"
-                    @click="pickKind(m)">
-                    <span class="text-[13.5px] font-medium">{{ m.label }}</span>
-                    <span class="text-[12px] leading-relaxed text-base-content/60">{{ m.help }}</span>
-                </button>
-            </div>
+            <KindPicker v-if="!draftMeta" :items="kinds" @pick="pickKind">
+                <template #icon="{ kind }"><ProviderIcon :kind="kind" /></template>
+            </KindPicker>
 
             <form v-else id="signin-provider-form" class="flex flex-col gap-3.5" @submit.prevent="saveDraft">
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1fr)_11rem]">
@@ -325,6 +319,7 @@ async function saveDraft() {
                     v-if="draftMeta.flow === 'redirect'"
                     class="rounded-lg border border-base-300/70 bg-base-content/[0.025] px-3.5 py-3 text-[12px]">
                     <div class="font-medium">回调地址</div>
+                    <p class="sub mt-1 !text-[12px] leading-relaxed">{{ draftMeta.help }}</p>
                     <div v-if="draftCallback" class="mt-1 flex min-w-0 items-center gap-1.5">
                         <code class="num truncate text-base-content/75">{{ draftCallback }}</code>
                         <button type="button" class="act shrink-0 !text-primary" @click="copy(draftCallback)">
@@ -340,9 +335,9 @@ async function saveDraft() {
                 </div>
             </form>
 
-            <template #footer>
+            <template v-if="draftMeta" #footer>
                 <button
-                    v-if="draftMeta && !editingCode"
+                    v-if="!editingCode"
                     type="button"
                     class="btn btn-ghost btn-sm mr-auto h-8 min-h-8"
                     @click="draftKind = ''">
@@ -350,7 +345,6 @@ async function saveDraft() {
                 </button>
                 <button type="button" class="btn btn-ghost btn-sm h-8 min-h-8" @click="modalOpen = false">取消</button>
                 <button
-                    v-if="draftMeta"
                     type="submit"
                     form="signin-provider-form"
                     class="btn btn-primary btn-sm h-8 min-h-8"

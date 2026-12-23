@@ -690,6 +690,8 @@ export interface TicketDetailView {
 
 export interface PaymentProviderInfo {
     code: string
+    /** 支付网关类型（stripe、epay……），用来选图标 */
+    kind: string
     name: string
     description: string
     enabled: boolean

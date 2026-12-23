@@ -3948,6 +3948,7 @@ async fn payment_channels_settle_orders_from_signed_callbacks() {
         .map(|p| p["code"].as_str().unwrap())
         .collect();
     assert_eq!(codes, ["manual", "alipay"]);
+    assert_eq!(providers[1]["kind"], "epay");
 
     // Manual orders show the admin's own instructions.
     let (status, manual) = authed_call(

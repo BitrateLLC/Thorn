@@ -528,6 +528,18 @@
     }
 }
 
+/* 打开弹窗或菜单时，reka-ui 会给 body 加行内样式：隐藏滚动条，再补同宽的右内边距，
+   看起来页面右侧抽了一下。这里让滚动条留在 html 上不动；背后页面的滚动由 ModalShell 拦。
+   不放进 @layer，否则会被 daisyUI 对 :root 的 overflow 盖掉。 */
+html {
+    overflow-y: auto;
+}
+
+body {
+    overflow: visible !important;
+    padding-right: 0 !important;
+}
+
 @keyframes modal-fade {
     from {
         opacity: 0;

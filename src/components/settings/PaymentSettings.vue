@@ -9,10 +9,12 @@ import type {
     PaymentSettingsView,
 } from '../../shared/api/models'
 import { systemApi } from '../../shared/api/modules/system'
+import PaymentIcon from '../common/PaymentIcon.vue'
 import ModalShell from '../layout/ModalShell.vue'
 import Select from '../ui/Select.vue'
 import Switch from '../ui/Switch.vue'
 import RowActions from '../ui/RowActions.vue'
+import KindPicker from './KindPicker.vue'
 
 /**
  * 支付设置：站点地址 + 支付渠道列表。
@@ -304,24 +306,17 @@ const needsUrl = computed(() => !savedPublicUrl.value && channels.value.some((c)
             :title="
                 editingCode ? `配置「${draft.name}」` : draftGateway ? `添加 ${draftGateway.label}` : '添加支付方式'
             "
-            :subtitle="draftGateway?.description ?? '选择要接入的支付平台'"
-            width="max-w-xl"
+            :subtitle="draftGateway?.description"
+            :width="draftGateway ? 'max-w-xl' : 'max-w-sm'"
             @close="modalOpen = false">
             <!-- 第一步：选网关 -->
-            <div v-if="!draftGateway" class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <button
-                    v-for="g in gateways"
-                    :key="g.kind"
-                    type="button"
-                    class="flex flex-col items-start gap-1 rounded-lg border border-base-300 px-3.5 py-3 text-left transition-colors hover:border-primary/50 hover:bg-primary/[0.04]"
-                    @click="pickKind(g)">
-                    <span class="text-[13.5px] font-medium">{{ g.label }}</span>
-                    <span class="text-[12px] leading-relaxed text-base-content/60">{{ g.description }}</span>
-                    <span v-if="g.currencies.length" class="text-[11px] text-base-content/45">
-                        仅支持 {{ g.currencies.join(' / ') }} 计价
-                    </span>
-                </button>
-            </div>
+            <KindPicker
+                v-if="!draftGateway"
+                :items="gateways"
+                :note="(g) => (g.currencies.length ? `仅 ${g.currencies.join(' / ')}` : '')"
+                @pick="pickKind">
+                <template #icon="{ kind }"><PaymentIcon :kind="kind" /></template>
+            </KindPicker>
 
             <!-- 第二步：填配置 -->
             <form v-else id="payment-channel-form" class="flex flex-col gap-3.5" @submit.prevent="saveDraft">
@@ -416,9 +411,9 @@ const needsUrl = computed(() => !savedPublicUrl.value && channels.value.some((c)
                 </div>
             </form>
 
-            <template #footer>
+            <template v-if="draftGateway" #footer>
                 <button
-                    v-if="draftGateway && !editingCode"
+                    v-if="!editingCode"
                     type="button"
                     class="btn btn-ghost btn-sm mr-auto h-8 min-h-8"
                     @click="draftKind = ''">
@@ -426,7 +421,6 @@ const needsUrl = computed(() => !savedPublicUrl.value && channels.value.some((c)
                 </button>
                 <button type="button" class="btn btn-ghost btn-sm h-8 min-h-8" @click="modalOpen = false">取消</button>
                 <button
-                    v-if="draftGateway"
                     type="submit"
                     form="payment-channel-form"
                     class="btn btn-primary btn-sm h-8 min-h-8"

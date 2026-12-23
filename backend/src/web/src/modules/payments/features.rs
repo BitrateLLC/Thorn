@@ -224,6 +224,7 @@ pub fn portal_providers(state: &AppState) -> AppResult<Vec<PaymentProviderInfo>>
             let meta = state.payments.gateways.get(&ch.kind)?.meta();
             Some(PaymentProviderInfo {
                 code: ch.code,
+                kind: ch.kind,
                 name: ch.name,
                 description: ch.description,
                 enabled: true,

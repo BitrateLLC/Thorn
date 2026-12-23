@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue'
 import { subscriptionUrl } from '../../composables/useAuth'
 import { useToast } from '../../composables/useToast'
-import type { ClientTargetInfo, PortalSubscriptionView } from '../../shared/api/models'
+import type { PortalSubscriptionView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { useI18n } from '../../i18n'
 import { errorText, serverText } from '../../i18n/server'
@@ -66,10 +66,37 @@ const expiry = computed(() => {
     }
 })
 
-const subPath = computed(() => {
-    const base = props.view?.sub_path
-    if (!base) return null
-    return copyMode.value === 'provider' ? `${base}?mode=provider` : base
+/** 可复制的链接：第一个按客户端自动适配格式，其余是各客户端专用的 */
+const links = computed(() => {
+    const v = props.view
+    if (!v?.sub_path) return []
+    const provider = copyMode.value === 'provider'
+    const auto = {
+        key: 'auto',
+        label: t('portal.link.auto'),
+        kind: t('portal.link.kindAuto'),
+        path: provider ? `${v.sub_path}?mode=provider` : v.sub_path,
+        provider,
+    }
+    return [
+        auto,
+        ...v.clients.map((c) => {
+            const useProvider = provider && Boolean(c.provider_path)
+            return {
+                key: c.target,
+                label: serverText(c.label),
+                kind: t(
+                    useProvider
+                        ? 'portal.link.kindProvider'
+                        : c.supports_chain
+                          ? 'portal.link.kindChain'
+                          : 'portal.link.kindPlain',
+                ),
+                path: (useProvider && c.provider_path) || c.path,
+                provider: useProvider,
+            }
+        }),
+    ]
 })
 
 /** Snell v6 只有较新的内核认识，旧客户端拉到的订阅里不会有这些线路 */
@@ -82,16 +109,6 @@ async function copyUrl(path: string, label: string) {
     } catch {
         pushToast('error', t('portal.link.copyFailed'))
     }
-}
-
-function clientCopyPath(client: ClientTargetInfo): string {
-    return copyMode.value === 'provider' && client.provider_path ? client.provider_path : client.path
-}
-
-function clientCopyLabel(client: ClientTargetInfo): string {
-    return copyMode.value === 'provider' && client.provider_path
-        ? `${serverText(client.label)} Provider`
-        : serverText(client.label)
 }
 
 async function handleResetToken(rotateCreds: boolean) {
@@ -182,7 +199,7 @@ async function handleResetToken(rotateCreds: boolean) {
         </section>
 
         <!-- 订阅链接 -->
-        <section v-if="subPath" class="portal-card">
+        <section v-if="links.length" class="portal-card">
             <div class="portal-card-head">
                 <h2 class="portal-card-title">{{ t('portal.link.title') }}</h2>
                 <Segmented
@@ -195,49 +212,18 @@ async function handleResetToken(rotateCreds: boolean) {
                     ]" />
             </div>
             <div class="flex flex-col gap-4 px-6 py-5">
-                <div
-                    class="flex items-center gap-2 rounded-xl border border-base-300 bg-base-200/50 py-1.5 pr-1.5 pl-4">
-                    <code class="num min-w-0 flex-1 truncate text-[14px] text-base-content/85">
-                        {{ subscriptionUrl(subPath) }}
-                    </code>
-                    <button
-                        type="button"
-                        class="h-9 shrink-0 rounded-lg bg-primary px-4 text-[14px] font-medium text-primary-content transition-opacity hover:opacity-90"
-                        @click="
-                            copyUrl(
-                                subPath,
-                                copyMode === 'provider' ? `${t('portal.link.auto')} Provider` : t('portal.link.auto'),
-                            )
-                        ">
-                        {{ t('common.copy') }}
-                    </button>
-                </div>
-                <p class="-mt-1 text-[13.5px] leading-relaxed text-base-content/60">
-                    {{ t(copyMode === 'provider' ? 'portal.link.providerHint' : 'portal.link.fullHint') }}
-                </p>
-
                 <div class="flex flex-col gap-2.5">
                     <span class="portal-label">{{ t('portal.link.byClient') }}</span>
                     <div class="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                         <button
-                            v-for="client in view.clients"
-                            :key="client.target"
+                            v-for="link in links"
+                            :key="link.key"
                             type="button"
                             class="group flex items-center justify-between gap-2 rounded-xl border border-base-300 bg-base-100 px-3.5 py-3 text-left transition-colors hover:border-primary/40 hover:bg-primary/[0.03]"
-                            @click="copyUrl(clientCopyPath(client), clientCopyLabel(client))">
+                            @click="copyUrl(link.path, link.provider ? `${link.label} Provider` : link.label)">
                             <span class="min-w-0">
-                                <span class="block text-[14px] leading-snug font-medium">
-                                    {{ serverText(client.label) }}
-                                </span>
-                                <span class="mt-0.5 block text-[12px] text-base-content/50">
-                                    {{
-                                        copyMode === 'provider' && client.provider_path
-                                            ? t('portal.link.kindProvider')
-                                            : client.supports_chain
-                                              ? t('portal.link.kindChain')
-                                              : t('portal.link.kindPlain')
-                                    }}
-                                </span>
+                                <span class="block text-[14px] leading-snug font-medium">{{ link.label }}</span>
+                                <span class="mt-0.5 block text-[12px] text-base-content/50">{{ link.kind }}</span>
                             </span>
                             <svg
                                 viewBox="0 0 24 24"
@@ -272,8 +258,7 @@ async function handleResetToken(rotateCreds: boolean) {
                 </details>
 
                 <div
-                    class="flex flex-wrap items-center gap-x-1 gap-y-1 border-t border-base-300/60 pt-4 text-[13.5px] text-base-content/60">
-                    <span class="mr-auto">{{ t('portal.link.resetHint') }}</span>
+                    class="flex flex-wrap items-center justify-end gap-1 border-t border-base-300/60 pt-4 text-[13.5px]">
                     <button
                         type="button"
                         class="portal-btn-ghost"

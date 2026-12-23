@@ -31,6 +31,20 @@ function handleAutoFocus(e: Event) {
     field.focus()
 }
 
+/** 弹窗打开时页面的滚动条还在，滚轮和触摸只允许滚动弹窗里还能滚的区域，不带动背后的页面 */
+function keepPageStill(e: WheelEvent | TouchEvent) {
+    const wheel = e instanceof WheelEvent
+    if (wheel && (e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY))) return
+    if (!wheel && e.touches.length > 1) return
+    const root = e.currentTarget as HTMLElement
+    for (let el = e.target as Element | null; el && root.contains(el); el = el.parentElement) {
+        const room = el.scrollHeight - el.clientHeight
+        if (room < 1 || !/auto|scroll/.test(getComputedStyle(el).overflowY)) continue
+        if (!wheel || (e.deltaY < 0 ? el.scrollTop > 0 : el.scrollTop < room - 1)) return
+    }
+    if (e.cancelable) e.preventDefault()
+}
+
 function handleOpenChange(next: boolean) {
     if (!next) emit('close')
 }
@@ -39,11 +53,16 @@ function handleOpenChange(next: boolean) {
 <template>
     <DialogRoot :open="open" @update:open="handleOpenChange">
         <DialogPortal>
-            <DialogOverlay class="modal-overlay fixed inset-0 z-50 bg-black/50" />
+            <DialogOverlay
+                class="modal-overlay fixed inset-0 z-50 bg-black/50"
+                @wheel="keepPageStill"
+                @touchmove="keepPageStill" />
             <DialogContent
                 class="modal-panel fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-11/12 -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-lg border border-base-300 bg-base-100 shadow-xl outline-none"
                 :class="width"
-                @open-auto-focus="handleAutoFocus">
+                @open-auto-focus="handleAutoFocus"
+                @wheel="keepPageStill"
+                @touchmove="keepPageStill">
                 <header class="flex shrink-0 items-center justify-between gap-4 border-b border-base-300/70 px-4 py-3">
                     <div class="min-w-0">
                         <DialogTitle class="truncate text-[13.5px] font-semibold leading-tight tracking-tight">
@@ -73,7 +92,7 @@ function handleOpenChange(next: boolean) {
                     </div>
                 </header>
 
-                <div class="min-h-0 flex-1 overflow-y-auto" :class="bodyClass">
+                <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain" :class="bodyClass">
                     <slot />
                 </div>
 
