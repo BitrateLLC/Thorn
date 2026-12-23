@@ -1,5 +1,5 @@
 use super::common::{MAX_PENDING_ORDERS_PER_USER, order_title, to_order_view};
-use super::coupons::resolve_coupon;
+use super::coupons::{blocked_by_term, resolve_coupon};
 use crate::AppState;
 use crate::modules::payments::features::{FREE_CHANNEL, resolve_channel, start_checkout};
 use crate::modules::payments::gateway::CheckoutResult;
@@ -40,6 +40,12 @@ pub async fn create_order(
         Some(code) if !code.is_empty() => Some(resolve_coupon(state, user.id, &plan, price, code)?),
         _ => None,
     };
+    if coupon
+        .as_ref()
+        .is_some_and(|(c, _)| blocked_by_term(c, &billing, months))
+    {
+        return Err(AppError::conflict("这个优惠码不能和长期折扣一起用"));
+    }
     let discount = coupon.as_ref().map_or(0, |(_, d)| *d);
     let amount = price - discount;
 

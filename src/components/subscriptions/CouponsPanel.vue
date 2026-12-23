@@ -77,6 +77,7 @@ const maxUses = ref('')
 const perUser = ref('1')
 const startsDate = ref('')
 const expiresDate = ref('')
+const stackable = ref(false)
 const enabled = ref(true)
 
 function toDateInput(ts: number | null): string {
@@ -103,6 +104,7 @@ function openCreate() {
     perUser.value = '1'
     startsDate.value = ''
     expiresDate.value = ''
+    stackable.value = false
     enabled.value = true
     modalOpen.value = true
 }
@@ -119,6 +121,7 @@ function openEdit(c: CouponView) {
     startsDate.value = toDateInput(c.starts_at)
     // 结束时间存的是次日 0 点，显示回结束那一天
     expiresDate.value = toDateInput(c.expires_at ? c.expires_at - 1 : null)
+    stackable.value = c.stackable
     enabled.value = c.enabled
     modalOpen.value = true
 }
@@ -174,6 +177,7 @@ async function save() {
         per_user_limit: per,
         starts_at: fromDateInput(startsDate.value, false),
         expires_at: fromDateInput(expiresDate.value, true),
+        stackable: stackable.value,
         enabled: enabled.value,
     }
     saving.value = true
@@ -249,7 +253,10 @@ defineExpose({ openCreate, reload })
                             <div class="num font-medium">{{ c.code }}</div>
                             <div v-if="c.name" class="sub text-[12px]">{{ c.name }}</div>
                         </td>
-                        <td class="font-medium">{{ discountText(c) }}</td>
+                        <td>
+                            <div class="font-medium">{{ discountText(c) }}</div>
+                            <div v-if="c.stackable" class="sub text-[12px]">可叠加长期折扣</div>
+                        </td>
                         <td>
                             <span v-if="c.plan_ids.length === 0" class="sub">全部套餐</span>
                             <span v-else class="text-[11.5px]">{{ c.plan_ids.map(planName).join('、') }}</span>
@@ -412,6 +419,10 @@ defineExpose({ openCreate, reload })
                 </div>
             </div>
 
+            <div class="flex items-center justify-between gap-4">
+                <span class="text-[13px]">可与长期折扣同时使用</span>
+                <Switch v-model="stackable" label="可与长期折扣同时使用" />
+            </div>
             <div class="flex items-center justify-between gap-4">
                 <span class="text-[13px]">启用</span>
                 <Switch v-model="enabled" label="启用" />

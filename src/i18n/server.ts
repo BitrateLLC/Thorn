@@ -49,6 +49,7 @@ const EXACT: Record<string, string> = {
     '易支付只支持人民币（CNY）计价的套餐': 'This payment method only accepts plans priced in CNY',
     免费套餐不需要优惠码: 'Free plans do not take coupons',
     这个优惠码不适用于该套餐: 'This coupon does not apply to this plan',
+    这个优惠码不能和长期折扣一起用: 'This coupon cannot be combined with the discount for longer terms',
     优惠码已被用完: 'This coupon has been used up',
     你已用过这个优惠码: 'You have already used this coupon',
     请填写标题: 'Enter a subject',

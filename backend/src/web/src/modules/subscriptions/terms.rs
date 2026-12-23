@@ -200,13 +200,16 @@ impl PlanBilling {
             return price_cents;
         }
         let full = price_cents * months;
-        let off = self
-            .discounts
+        full - full * self.percent_off(months) / 100
+    }
+
+    /// The discount an order of this many months reaches; 0 when there is none.
+    pub fn percent_off(&self, months: i64) -> i64 {
+        self.discounts
             .iter()
             .filter(|d| d.months <= months)
             .max_by_key(|d| d.months)
-            .map_or(0, |d| d.percent_off);
-        full - full * off / 100
+            .map_or(0, |d| d.percent_off)
     }
 }
 

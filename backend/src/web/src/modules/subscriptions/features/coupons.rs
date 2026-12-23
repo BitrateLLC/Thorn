@@ -22,6 +22,7 @@ fn to_view(c: CouponEntity) -> CouponView {
         per_user_limit: c.per_user_limit,
         starts_at: c.starts_at,
         expires_at: c.expires_at,
+        stackable: c.stackable,
         enabled: c.enabled,
         used: c.used,
         created_at: c.created_at,
@@ -89,6 +90,7 @@ fn validate(state: &AppState, req: SaveCouponReq) -> AppResult<CouponFields> {
         per_user_limit,
         starts_at,
         expires_at,
+        stackable: req.stackable,
         enabled: req.enabled,
     })
 }
@@ -140,6 +142,11 @@ pub(super) fn discount_for(coupon: &CouponEntity, price_cents: i64) -> i64 {
         _ => coupon.value,
     };
     off.clamp(0, price_cents)
+}
+
+/// Whether the chosen term already has a discount this coupon does not combine with.
+pub(super) fn blocked_by_term(coupon: &CouponEntity, billing: &PlanBilling, months: i64) -> bool {
+    !coupon.stackable && billing.percent_off(months) > 0
 }
 
 /// Looks up a code and checks that this user may use it on this plan now. `price_cents` is
@@ -194,13 +201,17 @@ pub fn quote_coupon(
         return Err(AppError::bad_request("该套餐当前不可购买"));
     }
     let billing = PlanBilling::of(&plan);
-    let price = billing.price(plan.price_cents, billing.check_months(req.months)?);
+    let months = billing.check_months(req.months)?;
+    let price = billing.price(plan.price_cents, months);
     let (coupon, discount) = resolve_coupon(state, user_id, &plan, price, &req.code)?;
+    let blocked = blocked_by_term(&coupon, &billing, months);
+    let discount = if blocked { 0 } else { discount };
     Ok(CouponQuoteView {
         code: coupon.code,
         original_cents: price,
         discount_cents: discount,
         amount_cents: price - discount,
+        blocked_by_term: blocked,
     })
 }
 
@@ -220,6 +231,7 @@ mod tests {
             per_user_limit: None,
             starts_at: None,
             expires_at: None,
+            stackable: false,
             enabled: true,
             used: 0,
             created_at: 0,

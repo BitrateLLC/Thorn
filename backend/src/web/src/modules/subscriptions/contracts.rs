@@ -317,6 +317,8 @@ pub struct CouponView {
     pub per_user_limit: Option<i64>,
     pub starts_at: Option<i64>,
     pub expires_at: Option<i64>,
+    /// May be combined with a plan's discount for longer terms.
+    pub stackable: bool,
     pub enabled: bool,
     /// Pending and paid orders that used it.
     pub used: i64,
@@ -341,6 +343,8 @@ pub struct SaveCouponReq {
     pub starts_at: Option<i64>,
     #[serde(default)]
     pub expires_at: Option<i64>,
+    #[serde(default)]
+    pub stackable: bool,
     #[serde(default = "default_true")]
     pub enabled: bool,
 }
@@ -360,6 +364,9 @@ pub struct CouponQuoteView {
     pub original_cents: i64,
     pub discount_cents: i64,
     pub amount_cents: i64,
+    /// The chosen term already has a discount this coupon does not combine with, so it
+    /// takes nothing off and an order cannot use it.
+    pub blocked_by_term: bool,
 }
 
 #[derive(Debug, Deserialize)]

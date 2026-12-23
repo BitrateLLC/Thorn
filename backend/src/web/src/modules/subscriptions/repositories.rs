@@ -1151,8 +1151,8 @@ impl SubscriptionRepository {
         self.conn
             .execute(
                 "INSERT INTO coupons (code, name, kind, value, plan_ids_json, max_uses,
-                     per_user_limit, starts_at, expires_at, enabled, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                     per_user_limit, starts_at, expires_at, enabled, created_at, updated_at, stackable)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
                 &[
                     SqlValue::from(c.code.as_str()),
                     SqlValue::from(c.name.as_str()),
@@ -1165,6 +1165,7 @@ impl SubscriptionRepository {
                     SqlValue::from(c.expires_at),
                     SqlValue::from(c.enabled),
                     SqlValue::from(now),
+                    SqlValue::from(c.stackable),
                 ],
             )
             .map_err(AppError::from_db)?;
@@ -1178,8 +1179,8 @@ impl SubscriptionRepository {
             .execute(
                 "UPDATE coupons SET code = ?1, name = ?2, kind = ?3, value = ?4, plan_ids_json = ?5,
                      max_uses = ?6, per_user_limit = ?7, starts_at = ?8, expires_at = ?9,
-                     enabled = ?10, updated_at = ?11
-                 WHERE id = ?12",
+                     enabled = ?10, updated_at = ?11, stackable = ?12
+                 WHERE id = ?13",
                 &[
                     SqlValue::from(c.code.as_str()),
                     SqlValue::from(c.name.as_str()),
@@ -1192,6 +1193,7 @@ impl SubscriptionRepository {
                     SqlValue::from(c.expires_at),
                     SqlValue::from(c.enabled),
                     SqlValue::from(Utc::now().timestamp()),
+                    SqlValue::from(c.stackable),
                     SqlValue::from(id),
                 ],
             )
@@ -1473,6 +1475,8 @@ pub struct CouponEntity {
     pub per_user_limit: Option<i64>,
     pub starts_at: Option<i64>,
     pub expires_at: Option<i64>,
+    /// May be combined with a plan's discount for longer terms.
+    pub stackable: bool,
     pub enabled: bool,
     pub used: i64,
     pub created_at: i64,
@@ -1491,12 +1495,14 @@ pub struct CouponFields {
     pub per_user_limit: Option<i64>,
     pub starts_at: Option<i64>,
     pub expires_at: Option<i64>,
+    pub stackable: bool,
     pub enabled: bool,
 }
 
 const COUPON_COLUMNS: &str = "c.id, c.code, c.name, c.kind, c.value, c.plan_ids_json, c.max_uses,
     c.per_user_limit, c.starts_at, c.expires_at, c.enabled, c.created_at, c.updated_at,
-    (SELECT COUNT(*) FROM sub_orders o WHERE o.coupon_id = c.id AND o.status IN ('pending', 'paid'))";
+    (SELECT COUNT(*) FROM sub_orders o WHERE o.coupon_id = c.id AND o.status IN ('pending', 'paid')),
+    c.stackable";
 
 fn plan_ids_json(ids: &[i64]) -> String {
     serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string())
@@ -1519,6 +1525,7 @@ fn row_to_coupon(r: SqlRow) -> AppResult<CouponEntity> {
         created_at: r.get_i64(11).map_err(AppError::internal)?,
         updated_at: r.get_i64(12).map_err(AppError::internal)?,
         used: r.get_i64(13).map_err(AppError::internal)?,
+        stackable: r.get_i64(14).map_err(AppError::internal)? != 0,
     })
 }
 

@@ -167,6 +167,11 @@ const couponInput = ref('')
 const couponError = ref('')
 const applying = ref(false)
 const quote = ref<CouponQuoteView | null>(null)
+/** 真正减了钱的优惠；优惠码不能和当前时长的长期折扣叠加时没有 */
+const applied = computed(() => (quote.value?.blocked_by_term ? null : quote.value))
+const couponMessage = computed(
+    () => couponError.value || (quote.value?.blocked_by_term ? t('portal.coupon.noStacking') : ''),
+)
 /** 每次询价加一，迟到的旧结果据此丢弃 */
 let quoteSeq = 0
 
@@ -211,7 +216,7 @@ async function applyCoupon() {
     }
 }
 
-const total = computed(() => quote.value?.amount_cents ?? price.value.amount)
+const total = computed(() => applied.value?.amount_cents ?? price.value.amount)
 const selected = computed(() => props.providers.find((p) => p.code === provider.value))
 /** 全额优惠后不用付款，也就不用选支付方式 */
 const canSubmit = computed(() => !applying.value && !props.submitting && (total.value <= 0 || Boolean(selected.value)))
@@ -229,7 +234,7 @@ function submit() {
         void applyCoupon()
         return
     }
-    emit('confirm', provider.value, quote.value?.code, monthly.value ? months.value : undefined)
+    emit('confirm', provider.value, applied.value?.code, monthly.value ? months.value : undefined)
 }
 
 function close() {
@@ -408,7 +413,7 @@ function close() {
                             maxlength="32"
                             autocomplete="off"
                             class="input auth-input num !h-10 min-w-0 flex-1 uppercase placeholder:normal-case"
-                            :class="couponError ? 'border-error/70' : quote && 'border-success/60'"
+                            :class="couponMessage ? 'border-error/70' : applied && 'border-success/60'"
                             :placeholder="t('portal.coupon.placeholder')"
                             :readonly="quote !== null"
                             @input="couponError = ''" />
@@ -429,7 +434,7 @@ function close() {
                             <template v-else>{{ t('portal.coupon.apply') }}</template>
                         </button>
                     </div>
-                    <p v-if="couponError" class="mt-1.5 text-[13px] text-error" role="alert">{{ couponError }}</p>
+                    <p v-if="couponMessage" class="mt-1.5 text-[13px] text-error" role="alert">{{ couponMessage }}</p>
                 </form>
 
                 <dl class="mt-auto flex flex-col gap-2.5 border-t border-base-300/70 pt-5 text-[14px]">
@@ -453,13 +458,13 @@ function close() {
                         </dt>
                         <dd class="num shrink-0 font-medium">−{{ formatPrice(price.saved, plan.currency) }}</dd>
                     </div>
-                    <div v-if="quote" class="flex items-baseline justify-between gap-4 text-success">
+                    <div v-if="applied" class="flex items-baseline justify-between gap-4 text-success">
                         <dt class="min-w-0 truncate">
                             {{ t('portal.checkout.discount') }}
-                            <span class="num ml-1 rounded bg-success/12 px-1.5 py-0.5 text-[12px]">{{ quote.code }}</span>
+                            <span class="num ml-1 rounded bg-success/12 px-1.5 py-0.5 text-[12px]">{{ applied.code }}</span>
                         </dt>
                         <dd class="num shrink-0 font-medium">
-                            −{{ formatPrice(quote.discount_cents, plan.currency) }}
+                            −{{ formatPrice(applied.discount_cents, plan.currency) }}
                         </dd>
                     </div>
                 </dl>

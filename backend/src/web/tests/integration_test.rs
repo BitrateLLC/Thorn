@@ -57,7 +57,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 24);
+    assert_eq!(first.last().unwrap().version, 25);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());
@@ -5738,10 +5738,20 @@ async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
         "POST",
         "/api/v1/subscriptions/coupons",
         &admin,
-        json!({ "code": "HALF", "kind": "percent", "value": 50 }),
+        json!({ "code": "HALF", "kind": "percent", "value": 50, "stackable": true }),
     )
     .await;
     assert_eq!(coupon["code"], "HALF");
+    assert_eq!(coupon["stackable"], true);
+    let (_, plain) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/coupons",
+        &admin,
+        json!({ "code": "PLAIN", "kind": "percent", "value": 50 }),
+    )
+    .await;
+    assert_eq!(plain["stackable"], false);
 
     let (alice_id, alice) = register_user(&app, "alice").await;
     let order =
@@ -5762,7 +5772,27 @@ async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
             .unwrap()
     };
 
-    // 8 months reach the 6-month discount; the coupon comes off the discounted price.
+    // A coupon that does not stack works only on a term without a discount of its own.
+    for (months, blocked, amount) in [(5, false, 2500), (6, true, 5400)] {
+        let (status, quote) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/portal/coupons/quote",
+            &alice,
+            json!({ "code": "plain", "plan_id": monthly["id"], "months": months }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{quote}");
+        assert_eq!(quote["blocked_by_term"], blocked, "{quote}");
+        assert_eq!(quote["amount_cents"], amount, "{quote}");
+    }
+    let (status, _) = order(json!({
+        "plan_id": monthly["id"], "months": 6, "coupon_code": "PLAIN"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 8 months reach the 6-month discount; a stackable coupon comes off the discounted price.
     let (status, _) = order(json!({ "plan_id": monthly["id"] })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "the months are required");
     let (_, quote) = authed_call(

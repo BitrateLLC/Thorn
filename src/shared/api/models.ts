@@ -670,6 +670,8 @@ export interface CouponView {
     per_user_limit: number | null
     starts_at: number | null
     expires_at: number | null
+    /** 可以和套餐的长期折扣同时使用 */
+    stackable: boolean
     enabled: boolean
     /** 待支付与已支付订单里用过它的次数 */
     used: number
@@ -684,6 +686,8 @@ export interface CouponQuoteView {
     original_cents: number
     discount_cents: number
     amount_cents: number
+    /** 所选时长已有长期折扣，而这个优惠码不能叠加：不减钱，下单也不能带上 */
+    blocked_by_term: boolean
 }
 
 export type TicketStatus = 'open' | 'answered' | 'closed'
