@@ -157,7 +157,25 @@ const epChainNodeIds = ref<(number | '')[]>([])
 const epHostOverride = ref('')
 const epPortOverride = ref<string | number>('')
 const epSniOverride = ref('')
-const epFingerprint = ref('')
+/** 各客户端都支持的 uTLS 指纹；auto 不写入线路，由后端决定 */
+const FINGERPRINT_AUTO = 'auto'
+const FINGERPRINTS = [
+    { value: FINGERPRINT_AUTO, label: '默认' },
+    { value: 'chrome', label: 'Chrome' },
+    { value: 'firefox', label: 'Firefox' },
+    { value: 'safari', label: 'Safari' },
+    { value: 'ios', label: 'iOS' },
+    { value: 'edge', label: 'Edge' },
+    { value: 'random', label: 'Random' },
+]
+const epFingerprint = ref(FINGERPRINT_AUTO)
+/** 以前手动填过的其他指纹照原样保留，可以继续选 */
+const fingerprintOptions = computed(() => {
+    const saved = editingEp.value?.fingerprint?.trim()
+    return saved && !FINGERPRINTS.some((o) => o.value === saved)
+        ? [...FINGERPRINTS, { value: saved, label: saved }]
+        : FINGERPRINTS
+})
 const epSkipCert = ref(false)
 const epRate = ref<string | number>(1)
 const epSort = ref<string | number>(0)
@@ -180,7 +198,7 @@ function openCreateEndpoint() {
     epHostOverride.value = ''
     epPortOverride.value = ''
     epSniOverride.value = ''
-    epFingerprint.value = ''
+    epFingerprint.value = FINGERPRINT_AUTO
     epSkipCert.value = false
     epRate.value = 1
     epSort.value = endpoints.value.length + 1
@@ -208,7 +226,7 @@ function openEditEndpoint(ep: SubEndpointView) {
     epHostOverride.value = ep.host_override ?? ''
     epPortOverride.value = ep.port_override ?? ''
     epSniOverride.value = ep.sni_override ?? ''
-    epFingerprint.value = ep.fingerprint ?? ''
+    epFingerprint.value = ep.fingerprint?.trim() || FINGERPRINT_AUTO
     epSkipCert.value = ep.skip_cert_verify
     epRate.value = ep.rate_multiplier
     epSort.value = ep.sort_order
@@ -320,7 +338,7 @@ async function saveEndpoint() {
         host_override: epHostOverride.value.trim() || null,
         port_override: portVal,
         sni_override: epSniOverride.value.trim() || null,
-        fingerprint: epFingerprint.value.trim() || null,
+        fingerprint: epFingerprint.value === FINGERPRINT_AUTO ? null : epFingerprint.value,
         skip_cert_verify: epSkipCert.value,
         rate_multiplier: Number(epRate.value) || 1,
         sort_order: Number(epSort.value) || 0,
@@ -1453,11 +1471,7 @@ const grantPlanOptions = computed(() =>
                                 placeholder="自动" />
                         </FormField>
                         <FormField label="uTLS 指纹">
-                            <input
-                                v-model="epFingerprint"
-                                type="text"
-                                class="input input-sm num w-full"
-                                placeholder="chrome / safari" />
+                            <Select v-model="epFingerprint" :options="fingerprintOptions" class="w-full" />
                         </FormField>
                         <FormField label="排序">
                             <input v-model="epSort" type="number" class="input input-sm num w-full" />
