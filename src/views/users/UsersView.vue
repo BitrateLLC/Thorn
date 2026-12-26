@@ -3,12 +3,14 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import { useI18n } from '../../i18n'
+import MoveUsersModal from '../../components/users/MoveUsersModal.vue'
 import UserEditorModal from '../../components/users/UserEditorModal.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import Select from '../../components/ui/Select.vue'
 import RowActions from '../../components/ui/RowActions.vue'
+import ProviderIcon from '../../components/auth/ProviderIcon.vue'
 import type {
     CreateUserReq,
     PermissionGroupView,
@@ -17,7 +19,7 @@ import type {
     UserView,
 } from '../../shared/api/models'
 import { iamApi } from '../../shared/api/modules/iam'
-import { signinApi } from '../../shared/api/modules/signin'
+import { type UserSigninView, signinApi } from '../../shared/api/modules/signin'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { findModule } from '../../shared/constants/modules'
 import { formatBytes, formatTimeAgo } from '../../shared/utils/format'
@@ -39,6 +41,14 @@ const users = ref<UserView[]>([])
 const groups = ref<PermissionGroupView[]>([])
 /** 每个用户最多一条订阅，按用户 ID 索引；没读到时为 null */
 const subs = ref<Map<number, UserSubscriptionView> | null>(null)
+
+/** 两步验证、Passkey 和绑定的第三方账户，按用户 ID 索引；没读到时为 null */
+const signins = ref<Map<number, UserSigninView> | null>(null)
+/** 接口里没有的用户就是什么都没设置 */
+function signinOf(id: number): UserSigninView | null {
+    if (!signins.value) return null
+    return signins.value.get(id) ?? { user_id: id, totp_enabled: false, passkeys: 0, identities: [] }
+}
 
 /** 权限组筛选下拉选项 */
 const groupFilterOptions = computed(() => [
@@ -100,16 +110,45 @@ const filteredUsers = computed(() => {
     })
 })
 
+// ---- 批量转移权限组 ----
+const checkedIds = ref(new Set<number>())
+const moveModalOpen = ref(false)
+
+/** 当前筛选结果里能勾选的用户；自己的权限组不能自己改 */
+const checkableUsers = computed(() => filteredUsers.value.filter((u) => u.id !== currentUser.value?.id))
+/** 只算筛选结果里看得见的，避免带上被筛掉的人 */
+const checkedUsers = computed(() => checkableUsers.value.filter((u) => checkedIds.value.has(u.id)))
+const allChecked = computed(
+    () => checkableUsers.value.length > 0 && checkedUsers.value.length === checkableUsers.value.length,
+)
+
+function toggleChecked(id: number) {
+    const next = new Set(checkedIds.value)
+    if (!next.delete(id)) next.add(id)
+    checkedIds.value = next
+}
+
+function toggleAll() {
+    checkedIds.value = new Set(allChecked.value ? [] : checkableUsers.value.map((u) => u.id))
+}
+
+function handleMoved() {
+    moveModalOpen.value = false
+    checkedIds.value = new Set()
+    void refreshAll()
+}
+
 async function refreshAll() {
     loading.value = true
     try {
         const canReadUsers = hasPermission('users:read')
         const canReadGroups =
             hasPermission('groups:read') || hasPermission('users:create') || hasPermission('users:update')
-        const [uRes, gRes, sRes] = await Promise.allSettled([
+        const [uRes, gRes, sRes, iRes] = await Promise.allSettled([
             canReadUsers ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
             canReadGroups ? iamApi.listGroups() : Promise.resolve([] as PermissionGroupView[]),
             canReadSubs.value ? subscriptionApi.listUserSubscriptions() : Promise.resolve(null),
+            canReadUsers ? signinApi.listUserSignins() : Promise.resolve(null),
         ])
         const errors: string[] = []
         if (uRes.status === 'fulfilled') users.value = uRes.value
@@ -118,6 +157,8 @@ async function refreshAll() {
         else errors.push(gRes.reason instanceof Error ? gRes.reason.message : String(gRes.reason))
         if (sRes.status === 'fulfilled') subs.value = sRes.value && new Map(sRes.value.map((s) => [s.user_id, s]))
         else errors.push(sRes.reason instanceof Error ? sRes.reason.message : String(sRes.reason))
+        if (iRes.status === 'fulfilled') signins.value = iRes.value && new Map(iRes.value.map((s) => [s.user_id, s]))
+        else errors.push(iRes.reason instanceof Error ? iRes.reason.message : String(iRes.reason))
 
         if (errors.length > 0) {
             pushToast('error', `加载用户数据失败: ${errors[0]}`)
@@ -200,6 +241,7 @@ async function handleResetTotp(u: UserView) {
     try {
         await signinApi.resetUserTotp(u.id)
         pushToast('info', `已关闭 ${u.username} 的两步验证`)
+        await refreshAll()
     } catch (err) {
         pushToast('error', err instanceof Error ? err.message : String(err))
     }
@@ -265,6 +307,17 @@ onMounted(() => {
                         placeholder="搜索用户名 / 名称 / 邮箱" />
                     <Select v-model="filterGroupId" size="md" class="w-48" :options="groupFilterOptions" />
                     <Select v-if="subs" v-model="filterPlanId" size="md" class="w-48" :options="planFilterOptions" />
+                    <div v-if="checkedUsers.length > 0" class="flex items-center gap-1.5">
+                        <button
+                            type="button"
+                            class="btn btn-sm h-9 min-h-9 border-base-300 bg-base-100 px-3 text-[13px] font-normal shadow-none hover:bg-base-200"
+                            @click="moveModalOpen = true">
+                            转移 {{ checkedUsers.length }} 个用户
+                        </button>
+                        <button type="button" class="act !text-[12.5px]" @click="checkedIds = new Set()">
+                            取消选择
+                        </button>
+                    </div>
                     <button
                         v-if="canCreateUser"
                         type="button"
@@ -278,9 +331,20 @@ onMounted(() => {
                     <table class="w-full text-[14px]">
                         <thead>
                             <tr>
+                                <th v-if="canUpdateUser" class="th w-10 !pr-0">
+                                    <input
+                                        type="checkbox"
+                                        class="checkbox checkbox-xs checkbox-primary block"
+                                        aria-label="全选"
+                                        :checked="allChecked"
+                                        :indeterminate="checkedUsers.length > 0 && !allChecked"
+                                        :disabled="checkableUsers.length === 0"
+                                        @change="toggleAll" />
+                                </th>
                                 <th class="th">用户</th>
                                 <th class="th">所属权限组</th>
                                 <th v-if="canReadSubs" class="th">订阅套餐</th>
+                                <th class="th">登录安全</th>
                                 <th class="th">状态</th>
                                 <th class="th">最近登录</th>
                                 <th class="th">备注</th>
@@ -292,6 +356,15 @@ onMounted(() => {
                                 v-for="u in filteredUsers"
                                 :key="u.id"
                                 class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-200/40">
+                                <td v-if="canUpdateUser" class="td w-10 !pr-0">
+                                    <input
+                                        type="checkbox"
+                                        class="checkbox checkbox-xs checkbox-primary block"
+                                        :aria-label="`选择 ${u.username}`"
+                                        :checked="checkedIds.has(u.id)"
+                                        :disabled="u.id === currentUser?.id"
+                                        @change="toggleChecked(u.id)" />
+                                </td>
                                 <td class="td">
                                     <div class="flex items-center gap-2.5">
                                         <span
@@ -310,6 +383,9 @@ onMounted(() => {
                                             <div class="num mt-0.5 truncate text-[13px] text-base-content/50">
                                                 {{ u.username }}
                                                 <span v-if="u.email">· {{ u.email }}</span>
+                                                <span v-if="u.email_verified" class="text-success" title="邮箱已验证">
+                                                    ✓
+                                                </span>
                                             </div>
                                         </div>
                                     </div>
@@ -346,6 +422,31 @@ onMounted(() => {
                                         </span>
                                     </template>
                                 </td>
+                                <td class="td whitespace-nowrap">
+                                    <template v-for="s in [signinOf(u.id)]" :key="s?.user_id">
+                                        <div
+                                            v-if="s && (s.totp_enabled || s.passkeys || s.identities.length)"
+                                            class="flex items-center gap-1.5 text-base-content/70">
+                                            <span
+                                                v-if="s.totp_enabled"
+                                                class="inline-flex items-center rounded bg-success/10 px-1.5 py-0.5 text-[12.5px] font-medium text-success">
+                                                两步验证
+                                            </span>
+                                            <span
+                                                v-if="s.passkeys"
+                                                class="inline-flex items-center rounded bg-base-200 px-1.5 py-0.5 text-[12.5px] font-medium text-base-content/55">
+                                                Passkey
+                                            </span>
+                                            <span
+                                                v-for="i in s.identities"
+                                                :key="i.id"
+                                                :title="[i.provider_name || i.provider, i.display_name].filter(Boolean).join(' · ')">
+                                                <ProviderIcon :kind="i.kind" />
+                                            </span>
+                                        </div>
+                                        <span v-else class="text-[13px] text-base-content/50">—</span>
+                                    </template>
+                                </td>
                                 <td class="td">
                                     <span
                                         class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] font-medium"
@@ -371,7 +472,7 @@ onMounted(() => {
                                             { label: '编辑', hidden: !canUpdateUser, onSelect: () => openEditUser(u) },
                                             {
                                                 label: '重置两步验证',
-                                                hidden: !canUpdateUser,
+                                                hidden: !canUpdateUser || signinOf(u.id)?.totp_enabled === false,
                                                 onSelect: () => handleResetTotp(u),
                                             },
                                             {
@@ -389,9 +490,17 @@ onMounted(() => {
             </section>
         </main>
 
+        <MoveUsersModal
+            :open="moveModalOpen"
+            :users="checkedUsers"
+            :groups="groups"
+            @close="moveModalOpen = false"
+            @moved="handleMoved" />
+
         <UserEditorModal
             :open="userModalOpen"
             :editing="editingUser"
+            :signin="editingUser && signinOf(editingUser.id)"
             :groups="groups"
             :saving="saving"
             @close="userModalOpen = false"

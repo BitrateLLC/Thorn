@@ -15,5 +15,6 @@ pub fn get_auth_config(state: &AppState) -> AppResult<AuthConfigView> {
         setup_min_password_len: SETUP_MIN_PASSWORD_LEN,
         email_enabled: mail_enabled(state),
         register_email_required: allow_register && register_email_required(state),
+        turnstile_site_key: state.turnstile.public_site_key()?,
     })
 }

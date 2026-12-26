@@ -2,7 +2,7 @@ use super::contracts::{
     CodeReq, EmailLoginReq, EmailLoginSendReq, HandoffReq, MfaReq, PasskeyLoginOptionsView,
     PasskeyLoginReq, PasskeyRegisterOptionsView, PasskeyRegisterReq, PasskeyView, PasswordLoginReq,
     RecoveryCodesView, SecurityView, SigninMethodsView, SigninReply, SigninSettings,
-    SigninSettingsView, TargetReq, TotpEnableReq, TotpSetupView, WidgetReq,
+    SigninSettingsView, TargetReq, TotpEnableReq, TotpSetupView, UserSigninView, WidgetReq,
 };
 use super::external::{self, BROWSER_COOKIE, Started};
 use super::{Intent, email_code, flow, passkeys, profile, second_factor, settings};
@@ -10,6 +10,7 @@ use crate::AppState;
 use crate::modules::iam::contracts::EmailCodeSentView;
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
 use crate::modules::iam::features::{check_password, parse_target};
+use crate::modules::turnstile::HumanCheck;
 use crate::shared::errors::{AppError, AppResult};
 use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{Extensions, HeaderMap, HeaderValue, header};
@@ -61,6 +62,7 @@ pub fn routes() -> Router<AppState> {
             post(totp_recovery_codes),
         )
         // Admin
+        .route("/api/v1/users/signin", get(users_overview))
         .route("/api/v1/users/{id}/totp", delete(admin_reset_totp))
         .route(
             "/api/v1/system/signin",
@@ -106,6 +108,7 @@ async fn password_login(
     State(state): State<AppState>,
     extensions: Extensions,
     headers: HeaderMap,
+    _: HumanCheck,
     Json(req): Json<PasswordLoginReq>,
 ) -> AppResult<Json<SigninReply>> {
     let c = client(&state, &extensions, &headers);
@@ -147,6 +150,7 @@ async fn email_login_code(
     State(state): State<AppState>,
     extensions: Extensions,
     headers: HeaderMap,
+    _: HumanCheck,
     Json(req): Json<EmailLoginSendReq>,
 ) -> AppResult<Json<EmailCodeSentView>> {
     let c = client(&state, &extensions, &headers);
@@ -344,6 +348,14 @@ async fn totp_recovery_codes(
     Ok(Json(second_factor::regenerate_codes(
         &state, &principal, &req.code,
     )?))
+}
+
+async fn users_overview(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<Json<Vec<UserSigninView>>> {
+    principal.require_admin("users:read", "users")?;
+    Ok(Json(profile::overview(&state)?))
 }
 
 async fn admin_reset_totp(

@@ -4,6 +4,8 @@ pub struct UserEntity {
     pub username: String,
     pub display_name: String,
     pub email: String,
+    /// The user has proven this address is theirs.
+    pub email_verified: bool,
     pub password_hash: String,
     pub group_id: i64,
     pub enabled: bool,

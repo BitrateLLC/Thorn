@@ -120,7 +120,7 @@ impl IamRepository {
         let rows = self
             .conn
             .query(
-                "SELECT id, slug, name, description, is_admin, is_system, enabled, policies_json, created_at, updated_at
+                "SELECT id, slug, name, description, is_admin, is_system, enabled, policies_json, created_at, updated_at, register_default
                  FROM permission_groups
                  ORDER BY is_admin DESC, id ASC",
                 &[],
@@ -133,7 +133,7 @@ impl IamRepository {
         let row = self
             .conn
             .query_one(
-                "SELECT id, slug, name, description, is_admin, is_system, enabled, policies_json, created_at, updated_at
+                "SELECT id, slug, name, description, is_admin, is_system, enabled, policies_json, created_at, updated_at, register_default
                  FROM permission_groups
                  WHERE id = ?1",
                 &[SqlValue::from(id)],
@@ -146,13 +146,38 @@ impl IamRepository {
         let row = self
             .conn
             .query_one(
-                "SELECT id, slug, name, description, is_admin, is_system, enabled, policies_json, created_at, updated_at
+                "SELECT id, slug, name, description, is_admin, is_system, enabled, policies_json, created_at, updated_at, register_default
                  FROM permission_groups
                  WHERE slug = ?1",
                 &[SqlValue::from(slug)],
             )
             .map_err(AppError::internal)?;
         row.map(row_to_group).transpose()
+    }
+
+    pub fn get_register_group(&self) -> AppResult<Option<PermissionGroupEntity>> {
+        let row = self
+            .conn
+            .query_one(
+                "SELECT id, slug, name, description, is_admin, is_system, enabled, policies_json, created_at, updated_at, register_default
+                 FROM permission_groups
+                 WHERE register_default = 1",
+                &[],
+            )
+            .map_err(AppError::internal)?;
+        row.map(row_to_group).transpose()
+    }
+
+    /// Moves the mark for the group new users join to `id`, in one statement.
+    pub fn set_register_group(&self, id: i64) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE permission_groups
+                 SET register_default = CASE WHEN id = ?1 THEN 1 ELSE 0 END",
+                &[SqlValue::from(id)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
     }
 
     pub fn require_group(&self, id: i64) -> AppResult<PermissionGroupEntity> {
@@ -328,7 +353,7 @@ impl IamRepository {
             .conn
             .query(
                 "SELECT id, username, display_name, email, password_hash, group_id, enabled,
-                        remark, last_login_at, last_login_ip, created_at, updated_at
+                        remark, last_login_at, last_login_ip, created_at, updated_at, verified_email
                  FROM users
                  ORDER BY id ASC",
                 &[],
@@ -342,7 +367,7 @@ impl IamRepository {
             .conn
             .query_one(
                 "SELECT id, username, display_name, email, password_hash, group_id, enabled,
-                        remark, last_login_at, last_login_ip, created_at, updated_at
+                        remark, last_login_at, last_login_ip, created_at, updated_at, verified_email
                  FROM users
                  WHERE id = ?1",
                 &[SqlValue::from(id)],
@@ -356,7 +381,7 @@ impl IamRepository {
             .conn
             .query_one(
                 "SELECT id, username, display_name, email, password_hash, group_id, enabled,
-                        remark, last_login_at, last_login_ip, created_at, updated_at
+                        remark, last_login_at, last_login_ip, created_at, updated_at, verified_email
                  FROM users
                  WHERE username = ?1",
                 &[SqlValue::from(username)],
@@ -376,6 +401,57 @@ impl IamRepository {
             .query_one("SELECT COUNT(*) FROM users", &[])
             .map_err(AppError::internal)?;
         Ok(row.map(|r| r.get_i64(0).unwrap_or(0) as usize).unwrap_or(0))
+    }
+
+    /// Moves users into `target`, all or nothing. Each source group is listed with its
+    /// users; one who left it in the meantime stays where they are. Users who lose access
+    /// to the admin console are signed out.
+    pub fn move_users(
+        &self,
+        moves: &[(PermissionGroupEntity, Vec<i64>)],
+        target: &PermissionGroupEntity,
+    ) -> AppResult<usize> {
+        /// Users per statement, far below either database's parameter limit.
+        const CHUNK: usize = 500;
+        let now = Utc::now().timestamp();
+        self.conn
+            .transaction(|tx| {
+                let mut moved = 0;
+                for (source, users) in moves {
+                    for chunk in users.chunks(CHUNK) {
+                        let ids: Vec<SqlValue> = chunk.iter().map(|id| (*id).into()).collect();
+                        let marks = |first: usize| {
+                            let marks: Vec<String> = (first..first + ids.len())
+                                .map(|n| format!("?{n}"))
+                                .collect();
+                            marks.join(", ")
+                        };
+                        if source.is_admin && !target.is_admin {
+                            tx.execute(
+                                &format!(
+                                    "DELETE FROM user_sessions WHERE user_id IN ({})",
+                                    marks(1)
+                                ),
+                                &ids,
+                            )?;
+                        }
+                        let mut params: Vec<SqlValue> =
+                            vec![target.id.into(), now.into(), source.id.into()];
+                        params.extend(ids.iter().cloned());
+                        let (changed, _) = tx.execute(
+                            &format!(
+                                "UPDATE users SET group_id = ?1, updated_at = ?2
+                                 WHERE group_id = ?3 AND id IN ({})",
+                                marks(4)
+                            ),
+                            &params,
+                        )?;
+                        moved += changed;
+                    }
+                }
+                Ok(moved)
+            })
+            .map_err(AppError::from_db)
     }
 
     pub fn count_enabled_admin_users(&self) -> AppResult<usize> {
@@ -538,7 +614,7 @@ impl IamRepository {
             .conn
             .query(
                 "SELECT id, username, display_name, email, password_hash, group_id, enabled,
-                        remark, last_login_at, last_login_ip, created_at, updated_at
+                        remark, last_login_at, last_login_ip, created_at, updated_at, verified_email
                  FROM users
                  WHERE email != '' AND lower(email) = lower(?1)
                  ORDER BY id ASC",
@@ -565,6 +641,18 @@ impl IamRepository {
                     SqlValue::from(Utc::now().timestamp()),
                     SqlValue::from(id),
                 ],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
+    /// Records that the user has proven `email` is theirs, if it is still their address.
+    pub fn mark_email_verified(&self, id: i64, email: &str) -> AppResult<()> {
+        self.conn
+            .execute(
+                "UPDATE users SET verified_email = lower(?2)
+                 WHERE id = ?1 AND email <> '' AND lower(email) = lower(?2)",
+                &[SqlValue::from(id), SqlValue::from(email.trim())],
             )
             .map_err(AppError::internal)?;
         Ok(())
@@ -899,6 +987,7 @@ fn row_to_group(r: SqlRow) -> AppResult<PermissionGroupEntity> {
         policies_json: r.get_string(7).map_err(AppError::internal)?,
         created_at: r.get_i64(8).map_err(AppError::internal)?,
         updated_at: r.get_i64(9).map_err(AppError::internal)?,
+        register_default: r.get_i64(10).map_err(AppError::internal)? != 0,
     })
 }
 
@@ -920,11 +1009,14 @@ pub struct EmailCodeRow {
 }
 
 fn row_to_user(r: SqlRow) -> AppResult<UserEntity> {
+    let email = r.get_string(3).map_err(AppError::internal)?;
+    let verified = r.get_string(12).map_err(AppError::internal)?;
     Ok(UserEntity {
         id: r.get_i64(0).map_err(AppError::internal)?,
         username: r.get_string(1).map_err(AppError::internal)?,
         display_name: r.get_string(2).map_err(AppError::internal)?,
-        email: r.get_string(3).map_err(AppError::internal)?,
+        email_verified: !email.is_empty() && email.eq_ignore_ascii_case(&verified),
+        email,
         password_hash: r.get_string(4).map_err(AppError::internal)?,
         group_id: r.get_i64(5).map_err(AppError::internal)?,
         enabled: r.get_i64(6).map_err(AppError::internal)? != 0,

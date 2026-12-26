@@ -155,6 +155,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0026_coupon_months",
         sql: include_str!("../../../migrations/0026_coupon_months.sql"),
     },
+    Migration {
+        version: 27,
+        name: "0027_register_group",
+        sql: include_str!("../../../migrations/0027_register_group.sql"),
+    },
+    Migration {
+        version: 28,
+        name: "0028_verified_email",
+        sql: include_str!("../../../migrations/0028_verified_email.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -187,6 +197,16 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 26,
         name: "0026_coupon_months",
         sql: include_str!("../../../migrations/postgres/0026_coupon_months.sql"),
+    },
+    Migration {
+        version: 27,
+        name: "0027_register_group",
+        sql: include_str!("../../../migrations/postgres/0027_register_group.sql"),
+    },
+    Migration {
+        version: 28,
+        name: "0028_verified_email",
+        sql: include_str!("../../../migrations/postgres/0028_verified_email.sql"),
     },
 ];
 
@@ -770,6 +790,82 @@ mod tests {
         let policies: serde_json::Value = serde_json::from_str(&policies).unwrap();
         assert_eq!(policies[0]["actions"], serde_json::json!(["orders:update"]));
         assert_eq!(policies[0]["resources"], serde_json::json!(["orders"]));
+    }
+
+    #[test]
+    fn upgrades_keep_the_group_new_users_already_joined() {
+        // (state of the groups before the upgrade, the group new users joined then)
+        for (before, expected) in [
+            ("SELECT 1", Some("members")),
+            (
+                "UPDATE permission_groups SET enabled = 0 WHERE slug = 'members'",
+                Some("trial"),
+            ),
+            (
+                "DELETE FROM permission_groups WHERE slug = 'members'",
+                Some("trial"),
+            ),
+            (
+                "UPDATE permission_groups SET enabled = 0 WHERE is_admin = 0",
+                None,
+            ),
+        ] {
+            let conn = Database::open_sqlite(":memory:").unwrap();
+            let at = MIGRATIONS.iter().position(|m| m.version == 27).unwrap();
+            for m in &MIGRATIONS[..at] {
+                conn.exec_batch(m.sql).unwrap();
+            }
+            conn.exec_batch(&format!(
+                "INSERT INTO permission_groups (slug, name, is_admin, enabled, created_at, updated_at)
+                 VALUES ('trial', 'Trial', 0, 1, 0, 0), ('later', 'Later', 0, 1, 0, 0);
+                 {before};"
+            ))
+            .unwrap();
+            conn.exec_batch(MIGRATIONS[at].sql).unwrap();
+            let marked: Vec<String> = conn
+                .query(
+                    "SELECT slug FROM permission_groups WHERE register_default = 1",
+                    &[],
+                )
+                .unwrap()
+                .iter()
+                .map(|r| r.get_string(0).unwrap())
+                .collect();
+            assert_eq!(marked, expected.into_iter().collect::<Vec<_>>(), "{before}");
+        }
+    }
+
+    #[test]
+    fn earlier_addresses_count_as_confirmed_where_that_can_be_told() {
+        let conn = Database::open_sqlite(":memory:").unwrap();
+        let at = MIGRATIONS.iter().position(|m| m.version == 28).unwrap();
+        for m in &MIGRATIONS[..at] {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO users (id, username, display_name, email, password_hash, group_id, created_at, updated_at)
+             SELECT n, 'u' || n, '', CASE n WHEN 5 THEN '' ELSE 'U' || n || '@x.test' END, '',
+                    (SELECT MIN(id) FROM permission_groups), 0, 0
+             FROM (SELECT 1 AS n UNION SELECT 2 UNION SELECT 3 UNION SELECT 4 UNION SELECT 5);
+             INSERT INTO user_identities (user_id, provider, subject, email, created_at)
+             VALUES (1, 'github', 'a', 'u1@x.test', 0), (2, 'github', 'b', 'other@x.test', 0),
+                    (5, 'telegram', 'c', '', 0);
+             INSERT INTO email_codes (purpose, email, user_id, code_hash, client_ip, created_at, expires_at, consumed_at)
+             VALUES ('register', 'u3@x.test', NULL, 'h', '', 0, 0, 1),
+                    ('login', 'u4@x.test', 4, 'h', '', 0, 0, NULL);",
+        )
+        .unwrap();
+        conn.exec_batch(MIGRATIONS[at].sql).unwrap();
+        let confirmed: Vec<i64> = conn
+            .query(
+                "SELECT id FROM users WHERE verified_email <> '' ORDER BY id",
+                &[],
+            )
+            .unwrap()
+            .iter()
+            .map(|r| r.get_i64(0).unwrap())
+            .collect();
+        assert_eq!(confirmed, [1, 3]);
     }
 
     #[test]

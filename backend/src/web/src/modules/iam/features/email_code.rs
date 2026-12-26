@@ -294,6 +294,7 @@ pub fn verify_login_code(state: &AppState, account: &str, code: &str) -> AppResu
     let user = reset_target(state, account)?
         .ok_or_else(|| AppError::bad_request("验证码不正确或已过期，请重新获取"))?;
     consume_email_code(state, CodePurpose::Login, &user.email, Some(user.id), code)?;
+    state.iam.mark_email_verified(user.id, &user.email)?;
     Ok(user)
 }
 
@@ -381,6 +382,7 @@ pub fn reset_password(state: &AppState, req: ResetPasswordReq) -> AppResult<()> 
         Some(user.id),
         &req.code,
     )?;
+    state.iam.mark_email_verified(user.id, &user.email)?;
     state
         .iam
         .set_password(user.id, &hash_password(&req.password))?;

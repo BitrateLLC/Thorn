@@ -11,7 +11,6 @@ use thorn_data::entities::{
 };
 
 pub(super) const SYSTEM_ADMIN_GROUP_SLUG: &str = "administrators";
-pub(super) const DEFAULT_MEMBER_GROUP_SLUG: &str = "members";
 
 pub(super) fn enforce_user_privilege_boundary(
     state: &AppState,
@@ -251,6 +250,7 @@ pub(super) fn group_to_view(
         is_admin: g.is_admin,
         is_system: g.is_system,
         enabled: g.enabled,
+        register_default: g.register_default,
         grants,
         policies,
         user_count,
@@ -265,6 +265,7 @@ pub(super) fn user_to_view(u: UserEntity, group: Option<&PermissionGroupEntity>)
         username: u.username,
         display_name: u.display_name,
         email: u.email,
+        email_verified: u.email_verified,
         group_id: u.group_id,
         group_slug: group.map(|g| g.slug.clone()).unwrap_or_default(),
         group_name: group.map(|g| g.name.clone()).unwrap_or_default(),

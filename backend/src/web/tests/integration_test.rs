@@ -57,7 +57,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 26);
+    assert_eq!(first.last().unwrap().version, 28);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());
@@ -2913,6 +2913,27 @@ async fn only_the_super_admin_group_is_builtin() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
 
+    // Every other group can go, once new users no longer join it.
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/groups",
+        &token,
+        json!({
+            "slug": "customers",
+            "name": "Customers",
+            "grants": [
+                { "code": "portal:read", "effect": "allow" },
+                { "code": "profile:update", "effect": "allow" }
+            ]
+        }),
+    )
+    .await;
+    assert!(status.is_success(), "create group: {status} {body}");
+    assert_eq!(body["is_system"], false);
+    let uri = format!("/api/v1/groups/{}/register-default", body["id"]);
+    let (status, body) = authed_call(&app, "PUT", &uri, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
     for id in [operators, members] {
         let (status, body) = authed_call(
             &app,
@@ -2925,39 +2946,6 @@ async fn only_the_super_admin_group_is_builtin() {
         assert!(status.is_success(), "delete group #{id}: {status} {body}");
     }
 
-    // With no non-admin group left, registration is refused with a clear error.
-    let (status, body) = json_call(
-        &app,
-        "POST",
-        "/api/v1/auth/register",
-        json!({ "username": "early", "password": "password123" }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{body}");
-
-    // Once another portal group exists, new users join it instead of the deleted members group.
-    let (status, body) = authed_call(
-        &app,
-        "POST",
-        "/api/v1/groups",
-        &token,
-        json!({
-            "slug": "customers",
-            "name": "Customers",
-            "description": "",
-            "is_admin": false,
-            "enabled": true,
-            "grants": [
-                { "code": "portal:read", "effect": "allow" },
-                { "code": "profile:update", "effect": "allow" }
-            ],
-            "policies": []
-        }),
-    )
-    .await;
-    assert!(status.is_success(), "create group: {status} {body}");
-    assert_eq!(body["is_system"], false);
-
     let (status, body) = json_call(
         &app,
         "POST",
@@ -2968,6 +2956,145 @@ async fn only_the_super_admin_group_is_builtin() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["user"]["group_slug"], "customers");
     assert_eq!(body["user"]["can_access_portal"], true);
+}
+
+#[tokio::test]
+async fn admins_choose_the_group_new_users_join() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn.clone(), false, true), None);
+    let token = setup_first_admin(&app, "first-admin-pw").await;
+
+    let group = |enabled: bool, code: &str| {
+        json!({
+            "slug": "trial",
+            "name": "Trial",
+            "enabled": enabled,
+            "grants": [
+                { "code": "portal:read", "effect": "allow" },
+                { "code": code, "effect": "allow" }
+            ]
+        })
+    };
+    let (status, trial) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/groups",
+        &token,
+        group(true, "profile:update"),
+    )
+    .await;
+    assert!(status.is_success(), "{trial}");
+    assert_eq!(trial["register_default"], false);
+    let trial_uri = format!("/api/v1/groups/{}", trial["id"]);
+
+    // Exactly one group is marked, and it is the one a new user ends up in.
+    let default_group = async || {
+        let (status, groups) =
+            authed_call(&app, "GET", "/api/v1/groups", &token, Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{groups}");
+        let marked: Vec<_> = groups
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|g| g["register_default"] == true)
+            .cloned()
+            .collect();
+        assert_eq!(marked.len(), 1, "{marked:?}");
+        marked[0].clone()
+    };
+    let joined = async |username: &str| {
+        let (status, body) = json_call(
+            &app,
+            "POST",
+            "/api/v1/auth/register",
+            json!({ "username": username, "password": "password123" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+        body["user"]["group_slug"].as_str().unwrap().to_string()
+    };
+    let members = default_group().await;
+    assert_eq!(members["slug"], "members");
+    assert_eq!(joined("first").await, "members");
+    let members_uri = format!("/api/v1/groups/{}", members["id"]);
+
+    // Neither an admin group nor a disabled one can be chosen.
+    let (_, groups) = authed_call(&app, "GET", "/api/v1/groups", &token, Value::Null).await;
+    let operators = groups
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["slug"] == "operators")
+        .unwrap();
+    let uri = format!("/api/v1/groups/{}/register-default", operators["id"]);
+    let (status, body) = authed_call(&app, "PUT", &uri, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let choose_trial = format!("{trial_uri}/register-default");
+    let (status, body) = authed_call(
+        &app,
+        "PUT",
+        &trial_uri,
+        &token,
+        group(false, "profile:update"),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let (status, body) = authed_call(&app, "PUT", &choose_trial, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = authed_call(
+        &app,
+        "PUT",
+        &trial_uri,
+        &token,
+        group(true, "profile:update"),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+
+    let (status, body) = authed_call(&app, "PUT", &choose_trial, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["register_default"], true);
+    assert_eq!(default_group().await["slug"], "trial");
+    assert_eq!(joined("second").await, "trial");
+
+    // The chosen group cannot be disabled or made an admin group.
+    for change in [group(false, "profile:update"), group(true, "admin:read")] {
+        let (status, body) = authed_call(&app, "PUT", &trial_uri, &token, change).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    }
+
+    // Back to members, which then cannot be deleted; the empty trial group can.
+    let choose_members = format!("{members_uri}/register-default");
+    let (status, body) = authed_call(&app, "PUT", &choose_members, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, users) = authed_call(&app, "GET", "/api/v1/users", &token, Value::Null).await;
+    for user in users.as_array().unwrap() {
+        if user["group_is_admin"] == false {
+            let uri = format!("/api/v1/users/{}", user["id"]);
+            let (status, body) = authed_call(&app, "DELETE", &uri, &token, Value::Null).await;
+            assert!(status.is_success(), "{body}");
+        }
+    }
+    let (status, body) = authed_call(&app, "DELETE", &members_uri, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = authed_call(&app, "DELETE", &trial_uri, &token, Value::Null).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(joined("third").await, "members");
+
+    // Without any default group, registration is refused rather than guessing one.
+    conn.execute("UPDATE permission_groups SET register_default = 0", &[])
+        .unwrap();
+    let (status, body) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/register",
+        json!({ "username": "fourth", "password": "password123" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 }
 
 #[tokio::test]
@@ -3370,6 +3497,12 @@ async fn email_codes_guard_register_reset_and_email_change() {
     assert_eq!(status, StatusCode::CREATED, "{body}");
     assert_eq!(body["user"]["email"], "new@example.com");
     let session = body["token"].as_str().unwrap().to_string();
+    let newbie = || async {
+        let (_, users) = authed_call(&app, "GET", "/api/v1/users", &token, Value::Null).await;
+        let mut users = users.as_array().unwrap().iter();
+        users.find(|u| u["username"] == "newbie").unwrap().clone()
+    };
+    assert_eq!(newbie().await["email_verified"], true);
     // The code is used up, and the address is now taken.
     let (status, _) = register(&code, "other").await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -3399,6 +3532,15 @@ async fn email_codes_guard_register_reset_and_email_change() {
     let (status, body) = profile("moved@example.com", Some(&code)).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["email"], "moved@example.com");
+    // An address typed in by an admin is not confirmed; the confirmed one still is.
+    for (email, verified) in [("typo@example.com", false), ("moved@example.com", true)] {
+        let mut user = newbie().await;
+        user["email"] = json!(email);
+        let uri = format!("/api/v1/users/{}", user["id"]);
+        let (status, body) = authed_call(&app, "PUT", &uri, &token, user).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["email_verified"], verified, "{email}");
+    }
     // Keeping the same address needs no code.
     let (status, body) = profile("moved@example.com", None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -4872,6 +5014,131 @@ async fn site_settings_are_enforced_by_the_server() {
 }
 
 #[tokio::test]
+async fn many_users_move_to_another_group_at_once() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+    let group = |slug: &str| state.iam.get_group_by_slug(slug).unwrap().unwrap().id;
+    let (admins, operators, members) = (
+        group("administrators"),
+        group("operators"),
+        group("members"),
+    );
+    let (status, trial) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/groups",
+        &root,
+        json!({ "slug": "trial", "name": "Trial", "grants": [{ "code": "portal:read", "effect": "allow" }] }),
+    )
+    .await;
+    assert!(status.is_success(), "{trial}");
+    let trial = trial["id"].as_i64().unwrap();
+
+    // More users than fit in one statement.
+    let ids: Vec<i64> = (0..1100)
+        .map(|n| {
+            state
+                .iam
+                .create_user(&format!("user{n}"), "User", "", "x", members, true, "")
+                .unwrap()
+                .id
+        })
+        .collect();
+    let in_group = |id: i64| {
+        state
+            .iam
+            .count_users_by_group()
+            .unwrap()
+            .get(&id)
+            .copied()
+            .unwrap_or(0)
+    };
+    let move_to = async |token: &str, users: &[i64], group: i64| {
+        authed_call(
+            &app,
+            "POST",
+            "/api/v1/users/move",
+            token,
+            json!({ "user_ids": users, "group_id": group }),
+        )
+        .await
+    };
+
+    // Unknown users and repeated ids do not count.
+    let mut wanted = ids[..1050].to_vec();
+    wanted.extend([ids[0], 999_999]);
+    let (status, body) = move_to(&root, &wanted, trial).await;
+    assert_eq!(
+        (status, &body["moved"]),
+        (StatusCode::OK, &json!(1050)),
+        "{body}"
+    );
+    assert_eq!((in_group(trial), in_group(members)), (1050, 50));
+    // Those already there are left out of the count.
+    let (_, body) = move_to(&root, &ids, trial).await;
+    assert_eq!(body["moved"], 50, "{body}");
+
+    let (status, _) = move_to(&root, &[], trial).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = move_to(&root, &ids, 999_999).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // One user who may not be moved stops the whole move: here the admin themselves.
+    let me = state.iam.get_user_by_username("admin").unwrap().unwrap().id;
+    let (status, body) = move_to(&root, &[ids[0], me], members).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(in_group(members), 0);
+
+    // An operator is signed out once moved out of the admin console.
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        &root,
+        json!({ "username": "olga", "display_name": "Olga", "password": "password123", "group_id": operators }),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let olga = body["id"].as_i64().unwrap();
+    let (status, session) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "olga", "password": "password123", "target": "admin" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{session}");
+    let olga_token = session["token"].as_str().unwrap().to_string();
+    // She may not promote anyone, nor touch the super administrators.
+    for (users, group) in [(vec![ids[0]], admins), (vec![me], members)] {
+        let (status, body) = move_to(&olga_token, &users, group).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    let (status, body) = move_to(&root, &[olga], members).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = authed_call(&app, "GET", "/api/v1/auth/me", &olga_token, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Nobody is moved into a group that is switched off.
+    let (status, body) = authed_call(
+        &app,
+        "PUT",
+        &format!("/api/v1/groups/{operators}"),
+        &root,
+        json!({ "name": "Operators", "enabled": false }),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let (status, body) = move_to(&root, &ids, operators).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+#[tokio::test]
 async fn admins_cannot_hand_out_more_than_they_have() {
     use http::StatusCode;
 
@@ -5794,10 +6061,30 @@ async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
 
     // Months a coupon covers: the first one free, or an amount off every month.
     for (body, months, amount, only) in [
-        (json!({ "code": "FREE1", "kind": "percent", "value": 100, "max_months": 1 }), 5, 4000, json!(1)),
-        (json!({ "code": "EACH", "kind": "amount", "value": 300, "per_month": true }), 5, 3500, Value::Null),
-        (json!({ "code": "ONCE", "kind": "amount", "value": 300, "max_months": 1 }), 5, 4700, Value::Null),
-        (json!({ "code": "FREE12", "kind": "percent", "value": 100, "max_months": 12 }), 12, 0, Value::Null),
+        (
+            json!({ "code": "FREE1", "kind": "percent", "value": 100, "max_months": 1 }),
+            5,
+            4000,
+            json!(1),
+        ),
+        (
+            json!({ "code": "EACH", "kind": "amount", "value": 300, "per_month": true }),
+            5,
+            3500,
+            Value::Null,
+        ),
+        (
+            json!({ "code": "ONCE", "kind": "amount", "value": 300, "max_months": 1 }),
+            5,
+            4700,
+            Value::Null,
+        ),
+        (
+            json!({ "code": "FREE12", "kind": "percent", "value": 100, "max_months": 12 }),
+            12,
+            0,
+            Value::Null,
+        ),
     ] {
         let coupons = "/api/v1/subscriptions/coupons";
         let (status, saved) = authed_call(&app, "POST", coupons, &admin, body.clone()).await;
@@ -6028,4 +6315,72 @@ async fn subscriptions_list_routes_in_the_order_admins_set() {
     let (status, _) = authed_call(&app, "PUT", ORDER, &buyer_token, order(&[a, b, c])).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(shown().await, ["line-c2", "line-a", "line-b"]);
+}
+
+#[tokio::test]
+async fn coupon_codes_cannot_be_found_by_trying_them_out() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    let (_, plan) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/plans",
+        &admin,
+        json!({
+            "slug": "pro", "name": "pro", "description": "", "price_cents": 9900,
+            "currency": "CNY", "duration_days": 30, "endpoint_ids": [],
+            "visible": true, "enabled": true, "sort_order": 0
+        }),
+    )
+    .await;
+    let (status, _) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/coupons",
+        &admin,
+        json!({ "code": "REAL", "kind": "percent", "value": 20, "plan_ids": [] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, alice) = register_user(&app, "alice").await;
+    let (_, bob) = register_user(&app, "bob").await;
+    let attempt = |token: String, uri: &'static str, code: String| {
+        let (app, plan_id) = (app.clone(), plan["id"].clone());
+        async move {
+            let field = if uri.ends_with("orders") {
+                "coupon_code"
+            } else {
+                "code"
+            };
+            let mut body = json!({ "plan_id": plan_id, "payment_provider": "manual" });
+            body[field] = json!(code);
+            authed_call(&app, "POST", uri, &token, body).await.0
+        }
+    };
+    const QUOTE: &str = "/api/v1/portal/coupons/quote";
+    const ORDER: &str = "/api/v1/portal/orders";
+
+    // Wrong codes count together wherever they are tried; right ones clear nothing.
+    for i in 0..10 {
+        assert_eq!(
+            attempt(alice.clone(), QUOTE, "REAL".into()).await,
+            StatusCode::OK
+        );
+        let uri = if i % 2 == 0 { QUOTE } else { ORDER };
+        assert_eq!(
+            attempt(alice.clone(), uri, format!("GUESS{i}")).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    for uri in [QUOTE, ORDER] {
+        assert_eq!(
+            attempt(alice.clone(), uri, "REAL".into()).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    assert_eq!(attempt(bob, QUOTE, "REAL".into()).await, StatusCode::OK);
 }

@@ -5,6 +5,7 @@ import type {
     CreateUserReq,
     EvalDecisionView,
     EvaluatePbacReq,
+    MoveUsersReq,
     PermissionGroupView,
     PermissionView,
     UpdateGroupReq,
@@ -22,6 +23,11 @@ export const iamApi = {
     updateUser: (id: number, body: UpdateUserReq) =>
         httpRequest<UserView>(`/api/v1/users/${id}`, {
             method: 'PUT',
+            body: JSON.stringify(body),
+        }),
+    moveUsers: (body: MoveUsersReq) =>
+        httpRequest<{ moved: number }>('/api/v1/users/move', {
+            method: 'POST',
             body: JSON.stringify(body),
         }),
     deleteUser: (id: number) =>
@@ -43,6 +49,11 @@ export const iamApi = {
     deleteGroup: (id: number) =>
         httpRequest<{ deleted: boolean }>(`/api/v1/groups/${id}`, {
             method: 'DELETE',
+        }),
+
+    setRegisterGroup: (id: number) =>
+        httpRequest<PermissionGroupView>(`/api/v1/groups/${id}/register-default`, {
+            method: 'PUT',
         }),
 
     listPermissions: () => httpRequest<PermissionView[]>('/api/v1/permissions'),

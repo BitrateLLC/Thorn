@@ -1,10 +1,47 @@
 //! 个人资料 → 登录与安全: what a user has set up, and unlinking accounts.
 
-use super::contracts::{IdentityView, SecurityView};
+use super::contracts::{IdentityView, SecurityView, SigninSettings, UserSigninView};
+use super::repositories::IdentityRow;
 use super::{passkeys, settings};
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::{AppError, AppResult};
+use std::collections::BTreeMap;
+
+fn identity_view(config: &SigninSettings, row: IdentityRow) -> IdentityView {
+    let provider = config.providers.iter().find(|p| p.code == row.provider);
+    IdentityView {
+        id: row.id,
+        provider_name: provider.map(|p| p.name.clone()).unwrap_or_default(),
+        kind: provider.map(|p| p.kind.clone()).unwrap_or_default(),
+        provider: row.provider,
+        email: row.email,
+        display_name: row.display_name,
+        created_at: row.created_at,
+        last_used_at: row.last_used_at,
+    }
+}
+
+/// What every user has set up; those with nothing beyond a password are left out.
+pub fn overview(state: &AppState) -> AppResult<Vec<UserSigninView>> {
+    let config = settings::load(state)?;
+    let repo = &state.signin.repo;
+    let mut users: BTreeMap<i64, UserSigninView> = BTreeMap::new();
+    for row in repo.all_identities()? {
+        let user = users.entry(row.user_id).or_default();
+        user.identities.push(identity_view(&config, row));
+    }
+    for (user_id, count) in repo.passkey_counts()? {
+        users.entry(user_id).or_default().passkeys = count;
+    }
+    for user_id in repo.totp_users()? {
+        users.entry(user_id).or_default().totp_enabled = true;
+    }
+    Ok(users
+        .into_iter()
+        .map(|(user_id, view)| UserSigninView { user_id, ..view })
+        .collect())
+}
 
 pub fn security(state: &AppState, principal: &AuthPrincipal) -> AppResult<SecurityView> {
     let user_id = principal.user.id;
@@ -15,19 +52,7 @@ pub fn security(state: &AppState, principal: &AuthPrincipal) -> AppResult<Securi
         .repo
         .list_identities(user_id)?
         .into_iter()
-        .map(|row| {
-            let provider = config.providers.iter().find(|p| p.code == row.provider);
-            IdentityView {
-                id: row.id,
-                provider_name: provider.map(|p| p.name.clone()).unwrap_or_default(),
-                kind: provider.map(|p| p.kind.clone()).unwrap_or_default(),
-                provider: row.provider,
-                email: row.email,
-                display_name: row.display_name,
-                created_at: row.created_at,
-                last_used_at: row.last_used_at,
-            }
-        })
+        .map(|row| identity_view(&config, row))
         .collect();
     let linkable = config
         .providers

@@ -173,6 +173,16 @@ async fn two_step_verification_guards_password_logins() {
     )
     .await;
     assert_eq!(me.body["totp_enabled"], true);
+    let overview = call(
+        &app,
+        "GET",
+        "/api/v1/users/signin",
+        Some(&admin),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(overview.body[0]["totp_enabled"], true, "{}", overview.body);
     assert_eq!(me.body["recovery_codes_left"], 10);
 
     // A password alone now gets a ticket, not a session.
@@ -559,6 +569,17 @@ async fn passkeys_sign_in_without_a_password_or_second_factor() {
     assert_eq!(sign_in(1).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(sign_in(2).await.status, StatusCode::OK);
 
+    let overview = call(
+        &app,
+        "GET",
+        "/api/v1/users/signin",
+        Some(&admin),
+        None,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(overview.body[0]["passkeys"], 1, "{}", overview.body);
+
     let removed = call(
         &app,
         "DELETE",
@@ -742,13 +763,39 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
                 "email_verified": verified, "preferred_username": "Erin Q", "name": "Erin" })
     };
 
-    // A verified address that belongs to an account signs in to it, and links it.
+    // Dave never confirmed this address, so its owner does not end up in his account.
     let to = round_trip(
         &app,
         &idp,
         &issuer,
         None,
         claims("sub-dave", "DAVE@example.com", true),
+        true,
+    )
+    .await;
+    assert!(to.contains("#error="), "{to}");
+    // Linking it while signed in confirms it.
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        Some(&dave),
+        claims("sub-dave", "DAVE@example.com", true),
+        true,
+    )
+    .await;
+    let linked = pick_up(&app, &to).await;
+    assert_eq!(linked.body["linked"], "Company SSO", "{}", linked.body);
+
+    // Another account with that address, which it has only claimed, does not get in the way.
+    register(&app, "decoy", "dave@example.com").await;
+    // A verified address that an account has confirmed signs in to it, and links it.
+    let to = round_trip(
+        &app,
+        &idp,
+        &issuer,
+        None,
+        claims("sub-dave-2", "dave@example.com", true),
         true,
     )
     .await;
@@ -778,6 +825,23 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
         "Company SSO"
     );
     assert_eq!(security.body["linkable"], json!([]));
+    // The admin sees the link, and that the provider confirmed the address.
+    let get = |uri: &'static str, token: &str| {
+        let (app, token) = (app.clone(), token.to_string());
+        async move { call(&app, "GET", uri, Some(&token), None, Value::Null).await }
+    };
+    let overview = get("/api/v1/users/signin", &admin).await.body;
+    assert_eq!(overview.as_array().unwrap().len(), 1, "{overview}");
+    assert_eq!(overview[0]["identities"][0]["kind"], "oidc");
+    assert_eq!(overview[0]["totp_enabled"], false);
+    let users = get("/api/v1/users", &admin).await.body;
+    assert_eq!(users[0]["email_verified"], false);
+    assert_eq!(users[1]["id"], overview[0]["user_id"]);
+    assert_eq!(users[1]["email_verified"], true);
+    assert_eq!(
+        get("/api/v1/users/signin", &dave).await.status,
+        StatusCode::FORBIDDEN
+    );
 
     // Not without the cookie of the browser that started it.
     let to = round_trip(

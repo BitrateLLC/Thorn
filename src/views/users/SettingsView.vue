@@ -5,6 +5,7 @@ import Switch from '../../components/ui/Switch.vue'
 import Select from '../../components/ui/Select.vue'
 import PaymentSettings from '../../components/settings/PaymentSettings.vue'
 import SigninSettings from '../../components/settings/SigninSettings.vue'
+import TurnstileSettings from '../../components/settings/TurnstileSettings.vue'
 // Monaco 体积较大，切到「模板管理」时再按需加载
 const TemplateManager = defineAsyncComponent(() => import('../../components/subscriptions/TemplateManager.vue'))
 import { useAuth } from '../../composables/useAuth'
@@ -161,6 +162,7 @@ async function sendTestTelegram() {
 
 const paymentSettings = ref<InstanceType<typeof PaymentSettings> | null>(null)
 const signinSettings = ref<InstanceType<typeof SigninSettings> | null>(null)
+const turnstileSettings = ref<InstanceType<typeof TurnstileSettings> | null>(null)
 
 const saving = ref(false)
 async function save() {
@@ -174,6 +176,7 @@ async function save() {
         applyNotify(await systemApi.updateNotifications(notify.value))
         await paymentSettings.value?.save()
         await signinSettings.value?.save()
+        await turnstileSettings.value?.save()
         pushToast('success', '系统设置已保存')
     } catch (err) {
         pushToast('error', `保存失败：${errorText(err)}`)
@@ -483,6 +486,10 @@ const sessionOptions = [
                         </div>
                     </section>
                     <!-- 支付和登录设置一直挂载：「保存设置」也要保存它们的地址和开关 -->
+                    <TurnstileSettings
+                        v-show="active === 'security'"
+                        ref="turnstileSettings"
+                        :can-update="canUpdate" />
                     <PaymentSettings v-show="active === 'payment'" ref="paymentSettings" :can-update="canUpdate" />
                     <SigninSettings v-show="active === 'signin'" ref="signinSettings" :can-update="canUpdate" />
                 </div>

@@ -10,6 +10,8 @@ pub struct PermissionGroupEntity {
     pub policies_json: String,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Whether people who sign themselves up join this group.
+    pub register_default: bool,
 }
 
 #[derive(Debug, Clone)]

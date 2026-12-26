@@ -6,12 +6,14 @@ import EmailCodeLoginForm from '../../components/auth/EmailCodeLoginForm.vue'
 import PasswordInput from '../../components/auth/PasswordInput.vue'
 import SecondFactorForm from '../../components/auth/SecondFactorForm.vue'
 import SigninOptions from '../../components/auth/SigninOptions.vue'
+import TurnstileWidget from '../../components/auth/TurnstileWidget.vue'
 import FormField from '../../components/ui/FormField.vue'
 import { useSignin } from '../../composables/useSignin'
 import { useToast } from '../../composables/useToast'
 import { useI18n } from '../../i18n'
 import { errorText, serverText } from '../../i18n/server'
 import { firstAllowedAdminPath, isSafeInternalPath } from '../../router'
+import { HttpError } from '../../shared/http/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -42,7 +44,7 @@ async function handleSubmit() {
         await signin.password(username.value.trim(), password.value)
     } catch (err) {
         pushToast('error', errorText(err))
-        password.value = ''
+        if (err instanceof HttpError && err.status === 401) password.value = ''
     }
 }
 </script>
@@ -71,6 +73,8 @@ async function handleSubmit() {
             <FormField size="md" :label="t('auth.password')" for="admin-password">
                 <PasswordInput id="admin-password" v-model="password" :placeholder="t('auth.passwordPh')" />
             </FormField>
+
+            <TurnstileWidget />
 
             <button
                 type="submit"

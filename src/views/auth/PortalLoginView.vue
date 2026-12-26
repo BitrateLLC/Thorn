@@ -7,6 +7,7 @@ import EmailCodeLoginForm from '../../components/auth/EmailCodeLoginForm.vue'
 import PasswordInput from '../../components/auth/PasswordInput.vue'
 import SecondFactorForm from '../../components/auth/SecondFactorForm.vue'
 import SigninOptions from '../../components/auth/SigninOptions.vue'
+import TurnstileWidget from '../../components/auth/TurnstileWidget.vue'
 import FormField from '../../components/ui/FormField.vue'
 import Segmented from '../../components/ui/Segmented.vue'
 import { useAuth } from '../../composables/useAuth'
@@ -16,6 +17,7 @@ import { useI18n } from '../../i18n'
 import { errorText, serverText } from '../../i18n/server'
 import { isSafeInternalPath } from '../../router'
 import { authApi } from '../../shared/api/modules/auth'
+import { HttpError } from '../../shared/http/client'
 
 const route = useRoute()
 const router = useRouter()
@@ -164,7 +166,7 @@ async function handleSubmit() {
         void router.replace(redirectPath.value ?? '/portal')
     } catch (err) {
         pushToast('error', errorText(err))
-        if (!isRegister.value) password.value = ''
+        if (err instanceof HttpError && err.status === 401) password.value = ''
     } finally {
         submitting.value = false
     }
@@ -243,6 +245,8 @@ async function handleSubmit() {
                         :placeholder="t('auth.confirmPh')"
                         :invalid="Boolean(show(confirmError))" />
                 </FormField>
+                <TurnstileWidget />
+
                 <button
                     type="submit"
                     class="btn btn-primary mt-2 h-11 min-h-11 w-full rounded-xl text-[15px]"
@@ -347,6 +351,8 @@ async function handleSubmit() {
                         :placeholder="t('auth.confirmPh')"
                         :invalid="Boolean(show(confirmError))" />
                 </FormField>
+
+                <TurnstileWidget />
 
                 <button
                     type="submit"

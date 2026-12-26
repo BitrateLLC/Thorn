@@ -19,6 +19,7 @@ use modules::system::repositories::{
     DashboardRepository, SiteSettingsRepository, SyncLogRepository,
 };
 use modules::tickets::repositories::TicketRepository;
+use modules::turnstile::Turnstile;
 use modules::upgrades::Upgrades;
 use shared::agent_hub::AgentHub;
 use shared::errors::AppResult;
@@ -56,9 +57,13 @@ pub struct AppState {
     /// `THORN_ALLOW_REGISTER`; see [`AppState::registration_open`] for what applies.
     pub allow_register: bool,
     pub login_limiter: LoginRateLimiter,
+    /// Wrong coupon codes per user, so codes cannot be found by trying them out.
+    pub coupon_limiter: LoginRateLimiter,
     pub notify: Notifier,
     /// Passkeys, identity providers, email codes and two-step verification.
     pub signin: Signin,
+    /// Cloudflare Turnstile on the login and sign-up pages.
+    pub turnstile: Turnstile,
     /// Rose upgrades under way.
     pub upgrades: Upgrades,
     /// How long an agent may stay silent before its session counts as dead.
@@ -92,6 +97,7 @@ impl AppState {
                 settings: PaymentRepository::new(conn.clone()),
             },
             signin: Signin::new(conn.clone()),
+            turnstile: Turnstile::new(conn.clone()),
             notify: Notifier::new(
                 NotifyRepository::new(conn.clone()),
                 SiteSettingsRepository::new(conn),
@@ -102,6 +108,7 @@ impl AppState {
             trust_proxy,
             allow_register,
             login_limiter: LoginRateLimiter::new(Duration::from_secs(60), 10),
+            coupon_limiter: LoginRateLimiter::new(Duration::from_secs(3600), 10),
             agent_idle_timeout: AGENT_IDLE_TIMEOUT,
         }
     }
@@ -125,6 +132,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::agent::controller::routes())
         .merge(modules::iam::controller::routes())
         .merge(modules::signin::controller::routes())
+        .merge(modules::turnstile::controller::routes())
         .merge(modules::system::controller::routes())
         .merge(modules::machines::controller::routes())
         .merge(modules::nodes::controller::routes())

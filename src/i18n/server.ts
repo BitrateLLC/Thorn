@@ -47,6 +47,7 @@ const EXACT: Record<string, string> = {
     '该支付方式暂不可用，请换一种': 'This payment method is not available. Choose another one',
     '管理员还没有填写站点地址，暂时无法在线支付': 'Online payment is not set up yet',
     '易支付只支持人民币（CNY）计价的套餐': 'This payment method only accepts plans priced in CNY',
+    '优惠码输错次数过多，请一小时后再试': 'Too many wrong coupon codes. Try again in an hour',
     免费套餐不需要优惠码: 'Free plans do not take coupons',
     这个优惠码不适用于该套餐: 'This coupon does not apply to this plan',
     这个优惠码不能和长期折扣一起用: 'This coupon cannot be combined with the discount for longer terms',
@@ -63,6 +64,16 @@ const EXACT: Record<string, string> = {
     '验证码不正确或已过期，请重新获取': 'The code is wrong or expired. Request a new one',
     '验证码错误次数过多，请重新获取': 'Too many wrong codes. Request a new one',
     '该邮箱请求验证码过于频繁，请一小时后再试': 'Too many codes for this email. Try again in an hour',
+    '还没有设置注册默认的权限组，请联系管理员':
+        'No group is set for new accounts. Please contact the administrator',
+    '这个邮箱已有本站账户，但还没有验证。请先用密码登录，再到个人资料里绑定':
+        'An account here uses this email but has not confirmed it. Sign in with your password, then link it from your profile',
+    '有多个账户使用这个邮箱，无法确定是哪一个，请先用密码登录后在个人资料里绑定':
+        'Several accounts use this email. Sign in with your password, then link it from your profile',
+    请先完成人机验证: 'Please complete the human check first',
+    '人机验证没有通过，请重试': 'The human check failed. Please try again',
+    '人机验证的密钥已失效，请联系管理员': 'The human check is misconfigured. Please contact the administrator',
+    '无法连接 Cloudflare 人机验证服务，请稍后再试': 'Cannot reach the human check service. Try again later',
     '请求验证码过于频繁，请稍后再试': 'Too many code requests. Try again later',
     '验证码邮件发送失败，请稍后再试或联系管理员':
         'Could not send the code email. Try again later or contact the administrator',

@@ -139,13 +139,15 @@ impl SigninRepository {
         Ok(())
     }
 
-    pub fn list_identities(&self, user_id: i64) -> AppResult<Vec<IdentityRow>> {
+    fn identities_where(&self, clause: &str, params: &[SqlValue]) -> AppResult<Vec<IdentityRow>> {
         let rows = self
             .conn
             .query(
-                "SELECT id, user_id, provider, email, display_name, created_at, last_used_at
-                 FROM user_identities WHERE user_id = ?1 ORDER BY id",
-                &[SqlValue::from(user_id)],
+                &format!(
+                    "SELECT id, user_id, provider, email, display_name, created_at, last_used_at
+                     FROM user_identities {clause} ORDER BY id"
+                ),
+                params,
             )
             .map_err(db)?;
         rows.into_iter()
@@ -162,6 +164,42 @@ impl SigninRepository {
             })
             .collect::<Result<_, String>>()
             .map_err(AppError::internal)
+    }
+
+    pub fn list_identities(&self, user_id: i64) -> AppResult<Vec<IdentityRow>> {
+        self.identities_where("WHERE user_id = ?1", &[SqlValue::from(user_id)])
+    }
+
+    /// Everyone's.
+    pub fn all_identities(&self) -> AppResult<Vec<IdentityRow>> {
+        self.identities_where("", &[])
+    }
+
+    /// How many rows each user has in `table`; users without any are left out.
+    fn count_by_user(&self, table: &str) -> AppResult<Vec<(i64, i64)>> {
+        self.conn
+            .query(
+                &format!("SELECT user_id, COUNT(*) FROM {table} GROUP BY user_id"),
+                &[],
+            )
+            .map_err(db)?
+            .into_iter()
+            .map(|r| Ok((r.get_i64(0)?, r.get_i64(1)?)))
+            .collect::<Result<_, String>>()
+            .map_err(AppError::internal)
+    }
+
+    pub fn passkey_counts(&self) -> AppResult<Vec<(i64, i64)>> {
+        self.count_by_user("user_passkeys")
+    }
+
+    /// Users with two-step verification on.
+    pub fn totp_users(&self) -> AppResult<Vec<i64>> {
+        Ok(self
+            .count_by_user("user_totp")?
+            .into_iter()
+            .map(|(user_id, _)| user_id)
+            .collect())
     }
 
     /// Whether there was such a link to remove.

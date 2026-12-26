@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
+import MoveUsersModal from '../../components/users/MoveUsersModal.vue'
 import GroupEditorModal from '../../components/users/GroupEditorModal.vue'
 import PermissionCreateModal from '../../components/users/PermissionCreateModal.vue'
 import Select from '../../components/ui/Select.vue'
@@ -49,6 +50,7 @@ const canCreate = computed(() => hasPermission('groups:create'))
 const canUpdate = computed(() => hasPermission('groups:update'))
 const canDelete = computed(() => hasPermission('groups:delete'))
 const canReadUsers = computed(() => hasPermission('users:read'))
+const canUpdateUsers = computed(() => hasPermission('users:update'))
 
 // ---- 当前视图：某个权限组 / 权限目录 / 策略评估，记在地址栏里刷新不丢 ----
 const pane = ref<Pane>('group')
@@ -293,6 +295,15 @@ function clock(d: Date) {
 const groupModalOpen = ref(false)
 const editingGroup = ref<PermissionGroupView | null>(null)
 const permModalOpen = ref(false)
+const moveModalOpen = ref(false)
+
+/** 可以转移走的成员；自己的权限组不能自己改 */
+const movableMembers = computed(() => members.value.filter((u) => u.id !== currentUser.value?.id))
+
+function handleMoved() {
+    moveModalOpen.value = false
+    void refreshAll()
+}
 
 function openCreateGroup() {
     editingGroup.value = null
@@ -336,10 +347,24 @@ function handleUpdateGroup(id: number, payload: UpdateGroupReq) {
     })
 }
 
+function handleSetRegisterGroup(g: PermissionGroupView) {
+    void withSaving(async () => {
+        await iamApi.setRegisterGroup(g.id)
+        pushToast('success', `新注册的用户将加入 ${g.name}`)
+        await refreshAll()
+    })
+}
+
+/** 不能删除的原因，能删则为空 */
+function deleteBlocker(g: PermissionGroupView) {
+    if (g.register_default) return '请先把其他组设为注册默认'
+    if (g.user_count > 0) return '请先转移组内成员'
+    return ''
+}
+
 async function handleDeleteGroup(g: PermissionGroupView) {
     const ok = await confirm({
         title: `删除权限组「${g.name}」？`,
-        body: g.slug === 'members' ? '新注册的用户默认加入这个组，删除后会改为加入其他前台用户组。' : undefined,
         action: '删除',
         danger: true,
     })
@@ -478,6 +503,11 @@ onMounted(async () => {
                                     {{ g.name }}
                                 </span>
                                 <span v-if="!g.enabled" class="dot dot-error" title="已停用" />
+                                <span
+                                    v-if="g.register_default"
+                                    class="shrink-0 rounded bg-info/10 px-1.5 text-[11px] leading-[18px] font-medium text-info">
+                                    注册默认
+                                </span>
                             </span>
                             <span class="mt-0.5 block truncate text-[12px] text-base-content/50">
                                 {{ g.is_admin ? '管理员' : '前台用户' }} · {{ g.user_count }} 人
@@ -579,6 +609,11 @@ onMounted(async () => {
                                         :class="selectedGroup.enabled ? 'bg-success' : 'bg-error'" />
                                     {{ selectedGroup.enabled ? '已启用' : '已停用' }}
                                 </span>
+                                <span
+                                    v-if="selectedGroup.register_default"
+                                    class="rounded-md bg-info/10 px-1.5 py-0.5 text-[12px] font-medium text-info">
+                                    注册默认
+                                </span>
                             </div>
                             <p class="mt-1 text-[13px] leading-relaxed text-base-content/55">
                                 <code class="font-mono text-[12.5px] text-base-content/45">
@@ -607,11 +642,24 @@ onMounted(async () => {
                                 测试
                             </button>
                             <button
+                                v-if="
+                                    canUpdate &&
+                                    selectedGroup.enabled &&
+                                    !selectedGroup.is_admin &&
+                                    !selectedGroup.register_default
+                                "
+                                type="button"
+                                class="btn btn-sm h-9 min-h-9 border-base-300 bg-base-100 px-3 text-[13px] font-normal shadow-none hover:bg-base-200"
+                                :disabled="saving"
+                                @click="handleSetRegisterGroup(selectedGroup)">
+                                设为注册默认
+                            </button>
+                            <button
                                 v-if="canDelete && !selectedGroup.is_system"
                                 type="button"
                                 class="btn btn-sm h-9 min-h-9 border-base-300 bg-base-100 px-3 text-[13px] font-normal text-error shadow-none hover:border-error/40 hover:bg-error/10 disabled:border-base-300 disabled:bg-base-100"
-                                :disabled="selectedGroup.user_count > 0"
-                                :title="selectedGroup.user_count > 0 ? '请先转移组内成员' : '删除权限组'"
+                                :disabled="deleteBlocker(selectedGroup) !== ''"
+                                :title="deleteBlocker(selectedGroup) || '删除权限组'"
                                 @click="handleDeleteGroup(selectedGroup)">
                                 删除
                             </button>
@@ -779,7 +827,16 @@ onMounted(async () => {
                     <section v-if="canReadUsers" class="panel overflow-hidden">
                         <header class="flex items-center justify-between border-b border-base-300/60 px-5 py-3">
                             <h3 class="text-[15px] font-semibold">成员</h3>
-                            <RouterLink to="/admin/users/list" class="act !text-[12.5px]">用户管理 →</RouterLink>
+                            <div class="flex items-center gap-1">
+                                <button
+                                    v-if="canUpdateUsers && movableMembers.length > 0"
+                                    type="button"
+                                    class="act !text-[12.5px]"
+                                    @click="moveModalOpen = true">
+                                    全部转移
+                                </button>
+                                <RouterLink to="/admin/users/list" class="act !text-[12.5px]">用户管理 →</RouterLink>
+                            </div>
                         </header>
                         <ul v-if="members.length > 0" class="max-h-72 divide-y divide-base-300/50 overflow-y-auto">
                             <li v-for="u in members" :key="u.id" class="flex items-center gap-2.5 px-5 py-2.5">
@@ -1096,6 +1153,13 @@ onMounted(async () => {
                 </section>
             </div>
         </main>
+
+        <MoveUsersModal
+            :open="moveModalOpen"
+            :users="movableMembers"
+            :groups="groups"
+            @close="moveModalOpen = false"
+            @moved="handleMoved" />
 
         <GroupEditorModal
             :open="groupModalOpen"

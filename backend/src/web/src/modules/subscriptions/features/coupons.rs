@@ -177,6 +177,9 @@ pub(super) fn blocked_by_term(coupon: &CouponEntity, billing: &PlanBilling, mont
 /// what the order of `months` months costs before the coupon.
 /// Returns the coupon and the discount. The usage limits are checked again when the
 /// order is inserted, inside its transaction.
+///
+/// Wrong codes count against the user. Past the limit right ones are refused too, or the
+/// answers would still tell them apart; a right one does not clear the count either.
 pub(super) fn resolve_coupon(
     state: &AppState,
     user_id: i64,
@@ -185,8 +188,17 @@ pub(super) fn resolve_coupon(
     months: i64,
     raw_code: &str,
 ) -> AppResult<(CouponEntity, i64)> {
+    let attempts = user_id.to_string();
+    if !state.coupon_limiter.check_allowed(&attempts) {
+        return Err(AppError::too_many_requests(
+            "优惠码输错次数过多，请一小时后再试",
+        ));
+    }
     let code = normalize_code(raw_code);
-    let invalid = || AppError::bad_request("优惠码无效或已过期");
+    let invalid = || {
+        state.coupon_limiter.record_failure(&attempts);
+        AppError::bad_request("优惠码无效或已过期")
+    };
     let coupon = state
         .subscriptions
         .get_coupon_by_code(&code)?

@@ -1,4 +1,5 @@
 import { httpRequest } from '../../http/client'
+import { captchaHeaders } from '../../turnstile'
 import type { AuthSessionView, EmailCodeSentView, PaymentFieldSpec } from '../models'
 
 export type SigninTarget = 'portal' | 'admin'
@@ -86,6 +87,14 @@ export interface IdentityView {
     last_used_at: number | null
 }
 
+/** 一个用户设置了哪些登录方式（管理员看） */
+export interface UserSigninView {
+    user_id: number
+    totp_enabled: boolean
+    passkeys: number
+    identities: IdentityView[]
+}
+
 export interface SecurityView {
     totp_enabled: boolean
     recovery_codes_left: number
@@ -143,16 +152,16 @@ export interface SigninSettingsReq {
     providers: ProviderConfigReq[]
 }
 
-const post = <T>(url: string, body: unknown, skipAuth = false) =>
-    httpRequest<T>(url, { method: 'POST', body: JSON.stringify(body ?? {}), skipAuth })
+const post = <T>(url: string, body: unknown, skipAuth = false, headers?: Record<string, string>) =>
+    httpRequest<T>(url, { method: 'POST', body: JSON.stringify(body ?? {}), skipAuth, headers })
 
 export const signinApi = {
     methods: () => httpRequest<SigninMethodsView>('/api/v1/auth/methods', { skipAuth: true }),
-    password: (body: { username: string; password: string; target: SigninTarget }) =>
-        post<SigninReply>('/api/v1/auth/login', body, true),
+    password: async (body: { username: string; password: string; target: SigninTarget }) =>
+        post<SigninReply>('/api/v1/auth/login', body, true, await captchaHeaders()),
     secondFactor: (ticket: string, code: string) => post<SigninReply>('/api/v1/auth/mfa', { ticket, code }, true),
-    sendEmailLoginCode: (account: string) =>
-        post<EmailCodeSentView>('/api/v1/auth/email-login/code', { account }, true),
+    sendEmailLoginCode: async (account: string) =>
+        post<EmailCodeSentView>('/api/v1/auth/email-login/code', { account }, true, await captchaHeaders()),
     emailLogin: (body: { account: string; code: string; target: SigninTarget }) =>
         post<SigninReply>('/api/v1/auth/email-login', body, true),
     passkeyOptions: () => post<PasskeyLoginOptions>('/api/v1/auth/passkey/options', {}, true),
@@ -183,6 +192,8 @@ export const signinApi = {
         post<{ recovery_codes: string[] }>('/api/v1/auth/security/totp/recovery-codes', { code }),
 
     // 管理员
+    /** 只有密码、没设置其他登录方式的用户不在里面 */
+    listUserSignins: () => httpRequest<UserSigninView[]>('/api/v1/users/signin'),
     resetUserTotp: (userId: number) =>
         httpRequest<{ ok: boolean }>(`/api/v1/users/${userId}/totp`, { method: 'DELETE' }),
     getSettings: () => httpRequest<SigninSettingsView>('/api/v1/system/signin'),

@@ -2,14 +2,18 @@
 import { useToast } from '../../composables/useToast'
 import { computed, ref, watch } from 'vue'
 import type { CreateUserReq, PermissionGroupView, UpdateUserReq, UserView } from '../../shared/api/models'
+import type { UserSigninView } from '../../shared/api/modules/signin'
 import ModalShell from '../layout/ModalShell.vue'
 import Select from '../ui/Select.vue'
+import UserAccountInfo from './UserAccountInfo.vue'
 
 const { pushToast } = useToast()
 
 const props = defineProps<{
     open: boolean
     editing: UserView | null
+    /** 正在编辑的用户的登录方式；没读到时为 null，不显示 */
+    signin: UserSigninView | null
     groups: PermissionGroupView[]
     saving: boolean
 }>()
@@ -29,6 +33,8 @@ const groupId = ref<number>(0)
 const groupOptions = computed(() =>
     props.groups.map((g) => ({ value: g.id, label: `${g.name}（${g.is_admin ? '管理员组' : '普通组'}）` })),
 )
+/** 邮箱改了还没保存时，验证状态说的不是输入框里的这个，不显示 */
+const savedEmail = computed(() => Boolean(props.editing?.email) && email.value.trim() === props.editing?.email)
 const enabled = ref(true)
 const remark = ref('')
 
@@ -49,8 +55,7 @@ watch(
             displayName.value = ''
             email.value = ''
             password.value = ''
-            const defaultGroup = props.groups.find((g) => g.slug === 'members') ?? props.groups[0]
-            groupId.value = defaultGroup?.id ?? 0
+            groupId.value = props.groups.find((g) => g.register_default)?.id ?? 0
             enabled.value = true
             remark.value = ''
         }
@@ -62,8 +67,7 @@ watch(
     () => props.groups,
     (list) => {
         if (props.open && !props.editing && groupId.value === 0 && list.length > 0) {
-            const defaultGroup = list.find((g) => g.slug === 'members') ?? list[0]
-            groupId.value = defaultGroup?.id ?? 0
+            groupId.value = list.find((g) => g.register_default)?.id ?? 0
         }
     },
 )
@@ -117,7 +121,6 @@ function submit() {
     <ModalShell
         :open="open"
         :title="editing ? `编辑用户 · ${editing.username}` : '创建用户'"
-        subtitle="用户通过所属权限组继承 PBAC 策略与后台访问资格"
         width="max-w-lg"
         @close="emit('close')">
         <form id="user-editor-form" class="flex flex-col gap-3.5" @submit.prevent="submit">
@@ -150,7 +153,15 @@ function submit() {
                     <Select v-model="groupId" :options="groupOptions" placeholder="选择权限组" class="w-full" />
                 </div>
                 <div>
-                    <label class="field-label" for="u-email">邮箱</label>
+                    <div class="flex items-baseline justify-between gap-2">
+                        <label class="field-label" for="u-email">邮箱</label>
+                        <span
+                            v-if="editing && savedEmail"
+                            class="text-[12px]"
+                            :class="editing.email_verified ? 'text-success' : 'text-base-content/45'">
+                            {{ editing.email_verified ? '已验证' : '未验证' }}
+                        </span>
+                    </div>
                     <input
                         id="u-email"
                         v-model="email"
@@ -188,6 +199,8 @@ function submit() {
                 <input v-model="enabled" type="checkbox" class="checkbox checkbox-xs checkbox-primary" />
                 <span class="text-[12.5px]">启用该用户账户</span>
             </label>
+
+            <UserAccountInfo v-if="editing && signin" :user="editing" :signin="signin" />
         </form>
 
         <template #footer>

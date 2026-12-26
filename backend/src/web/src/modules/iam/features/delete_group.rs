@@ -11,6 +11,11 @@ pub fn delete_group(state: &AppState, actor: &AuthPrincipal, group_id: i64) -> A
         ));
     }
     enforce_group_within_actor(state, actor, &existing)?;
+    if existing.register_default {
+        return Err(AppError::conflict(
+            "这是注册默认的权限组，请先把其他组设为注册默认",
+        ));
+    }
     let counts = state.iam.count_users_by_group()?;
     if counts.get(&group_id).copied().unwrap_or(0) > 0 {
         return Err(AppError::conflict(

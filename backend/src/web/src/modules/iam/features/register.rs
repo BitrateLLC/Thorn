@@ -1,27 +1,12 @@
-use super::common::{DEFAULT_MEMBER_GROUP_SLUG, validate_password, validate_username};
+use super::common::{validate_password, validate_username};
 use super::email_code::{
     CodePurpose, consume_email_code, normalize_email, register_email_required,
 };
+use super::register_group::register_group;
 use crate::AppState;
 use crate::modules::iam::contracts::{AuthSessionView, RegisterReq};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::hash_password;
-use thorn_data::entities::PermissionGroupEntity;
-
-/// The group users who sign themselves up join: the members group. Admins may delete
-/// it, so this falls back to the first non-admin group rather than refusing everyone.
-pub fn self_service_group(state: &AppState) -> AppResult<PermissionGroupEntity> {
-    match state.iam.get_group_by_slug(DEFAULT_MEMBER_GROUP_SLUG)? {
-        Some(group) => Ok(group),
-        None => state
-            .iam
-            .list_groups()?
-            .into_iter()
-            .filter(|g| !g.is_admin)
-            .min_by_key(|g| (!g.enabled, g.id))
-            .ok_or_else(|| AppError::conflict("没有可分配给新注册用户的前台用户组，请联系管理员")),
-    }
-}
 
 pub fn register(
     state: &AppState,
@@ -63,7 +48,7 @@ pub fn register(
         consume_email_code(state, CodePurpose::Register, &email, None, &req.email_code)?;
     }
 
-    let member_group = self_service_group(state)?;
+    let member_group = register_group(state)?;
 
     let pw_hash = hash_password(&req.password);
     let user = state.iam.create_user(
@@ -75,6 +60,9 @@ pub fn register(
         true,
         "",
     )?;
+    if verify_email {
+        state.iam.mark_email_verified(user.id, &email)?;
+    }
 
     super::login::open_session(state, &user, "portal", "register", client_ip, user_agent)
 }

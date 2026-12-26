@@ -7,6 +7,7 @@ import { errorText } from '../../i18n/server'
 import { signinApi } from '../../shared/api/modules/signin'
 import FormField from '../ui/FormField.vue'
 import EmailCodeInput from './EmailCodeInput.vue'
+import TurnstileWidget from './TurnstileWidget.vue'
 
 /** 不用密码，用发到账户邮箱的验证码登录 */
 const props = defineProps<{ signin: Signin }>()
@@ -59,6 +60,7 @@ async function submit() {
         <FormField size="md" :label="t('auth.code.label')" for="email-login-code" :error="show(codeError)">
             <EmailCodeInput id="email-login-code" v-model="code" :send="send" :invalid="Boolean(show(codeError))" />
         </FormField>
+        <TurnstileWidget />
         <button
             type="submit"
             class="btn btn-primary mt-2 h-11 min-h-11 w-full rounded-xl text-[15px]"

@@ -4,15 +4,16 @@
 use super::contracts::ProviderConfig;
 use super::providers::ExternalAccount;
 use crate::AppState;
-use crate::modules::iam::features::{
-    register_email_required, self_service_group, validate_username,
-};
+use crate::modules::iam::features::{register_email_required, register_group, validate_username};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{generate_random_password, hash_password};
 use thorn_data::entities::UserEntity;
 
-/// The linked account; else the one account with the address the provider verified
-/// (linked from now on); else a new account, if registration is open.
+/// The linked account; else the one account that has confirmed the address the provider
+/// verified (linked from now on); else a new account, if registration is open.
+///
+/// An account that merely claims the address is not signed in to: anyone could have made
+/// it beforehand, to share it with the address's owner once they sign in.
 pub fn resolve(
     state: &AppState,
     provider: &ProviderConfig,
@@ -28,12 +29,22 @@ pub fn resolve(
             .signin
             .repo
             .touch_identity(id, email, &account.display_name)?;
+        state.iam.mark_email_verified(user_id, email)?;
         return state.iam.require_user(user_id);
     }
     if !email.is_empty() {
-        let mut matches = state.iam.get_users_by_email(email)?;
+        let (mut matches, claimed): (Vec<_>, Vec<_>) = state
+            .iam
+            .get_users_by_email(email)?
+            .into_iter()
+            .partition(|u| u.email_verified);
         match matches.len() {
-            0 => {}
+            0 if claimed.is_empty() => {}
+            0 => {
+                return Err(AppError::conflict(
+                    "这个邮箱已有本站账户，但还没有验证。请先用密码登录，再到个人资料里绑定",
+                ));
+            }
             1 => {
                 let user = matches.remove(0);
                 link(state, user.id, provider, account)?;
@@ -76,26 +87,28 @@ pub fn link(
         .repo
         .find_identity(&provider.code, &account.subject)?
     {
-        Some((_, owner)) if owner != user_id => Err(AppError::conflict(format!(
-            "这个 {} 账户已经绑定了本站的另一个账户",
-            provider.name
-        ))),
+        Some((_, owner)) if owner != user_id => {
+            return Err(AppError::conflict(format!(
+                "这个 {} 账户已经绑定了本站的另一个账户",
+                provider.name
+            )));
+        }
         Some((id, _)) => state
             .signin
             .repo
-            .touch_identity(id, email, &account.display_name),
-        None => state
-            .signin
-            .repo
-            .insert_identity(
+            .touch_identity(id, email, &account.display_name)?,
+        None => {
+            state.signin.repo.insert_identity(
                 user_id,
                 &provider.code,
                 &account.subject,
                 email,
                 &account.display_name,
-            )
-            .map(|_| ()),
+            )?;
+        }
     }
+    // Providers only pass on addresses they have verified themselves.
+    state.iam.mark_email_verified(user_id, email)
 }
 
 /// `hint` cut down to what usernames may hold.
@@ -151,7 +164,7 @@ fn create(
     } else {
         account.display_name.clone()
     };
-    let group = self_service_group(state)?;
+    let group = register_group(state)?;
     // No password anyone knows: the user signs in through the provider, or sets one
     // with 忘记密码 once the account has an email.
     let password = hash_password(&generate_random_password(32));

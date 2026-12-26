@@ -1,9 +1,10 @@
 import { httpRequest } from '../../http/client'
+import { captchaHeaders } from '../../turnstile'
 import type { AuthConfigView, AuthSessionView, AuthUserView, EmailCodeSentView, SetupReq } from '../models'
 
 export const authApi = {
     getConfig: () => httpRequest<AuthConfigView>('/api/v1/auth/config', { skipAuth: true }),
-    register: (body: {
+    register: async (body: {
         username: string
         display_name: string
         email: string
@@ -12,6 +13,7 @@ export const authApi = {
     }) =>
         httpRequest<AuthSessionView>('/api/v1/auth/register', {
             method: 'POST',
+            headers: await captchaHeaders(),
             body: JSON.stringify(body),
             skipAuth: true,
         }),
@@ -38,9 +40,10 @@ export const authApi = {
             body: JSON.stringify(body),
         }),
     /** 注册：发到要注册的邮箱；找回密码：account 为用户名或邮箱 */
-    sendEmailCode: (body: { purpose: 'register'; email: string } | { purpose: 'reset'; account: string }) =>
+    sendEmailCode: async (body: { purpose: 'register'; email: string } | { purpose: 'reset'; account: string }) =>
         httpRequest<EmailCodeSentView>('/api/v1/auth/email-code', {
             method: 'POST',
+            headers: await captchaHeaders(),
             body: JSON.stringify(body),
             skipAuth: true,
         }),

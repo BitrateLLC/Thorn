@@ -247,6 +247,15 @@ pub struct IdentityView {
     pub last_used_at: Option<i64>,
 }
 
+/// How one user signs in, for the admin's user list.
+#[derive(Debug, Default, Serialize)]
+pub struct UserSigninView {
+    pub user_id: i64,
+    pub totp_enabled: bool,
+    pub passkeys: i64,
+    pub identities: Vec<IdentityView>,
+}
+
 /// Everything the profile shows under 登录与安全.
 #[derive(Debug, Serialize)]
 pub struct SecurityView {

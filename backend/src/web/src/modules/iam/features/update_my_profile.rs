@@ -39,6 +39,7 @@ pub fn update_my_profile(
 
     // While site mail is on, a new address must be confirmed with a code sent to it.
     let mut email = req.email.trim().to_string();
+    let mut confirmed = false;
     let current = principal.user.email.trim();
     if !email.is_empty() && !email.eq_ignore_ascii_case(current) && mail_enabled(state) {
         email = normalize_email(&email)?;
@@ -52,6 +53,7 @@ pub fn update_my_profile(
             Some(principal.user.id),
             req.email_code.as_deref().unwrap_or(""),
         )?;
+        confirmed = true;
     }
 
     let updated = state.iam.update_profile(
@@ -60,6 +62,9 @@ pub fn update_my_profile(
         &email,
         new_hash.as_deref(),
     )?;
+    if confirmed {
+        state.iam.mark_email_verified(principal.user.id, &email)?;
+    }
 
     if new_hash.is_some() {
         let _ = state

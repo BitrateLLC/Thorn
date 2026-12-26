@@ -1,12 +1,13 @@
 use crate::AppState;
 use crate::modules::iam::contracts::{
     AuthConfigView, AuthSessionView, AuthUserView, BindEmailCodeReq, CreateGroupReq,
-    CreatePermissionReq, CreateUserReq, EmailCodeSentView, EvaluatePbacReq, PermissionGroupView,
-    PermissionView, PortalSummaryView, RegisterReq, ResetPasswordReq, SendEmailCodeReq, SetupReq,
-    UpdateGroupReq, UpdateProfileReq, UpdateUserReq, UserView,
+    CreatePermissionReq, CreateUserReq, EmailCodeSentView, EvaluatePbacReq, MoveUsersReq,
+    PermissionGroupView, PermissionView, PortalSummaryView, RegisterReq, ResetPasswordReq,
+    SendEmailCodeReq, SetupReq, UpdateGroupReq, UpdateProfileReq, UpdateUserReq, UserView,
 };
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
 use crate::modules::iam::features;
+use crate::modules::turnstile::HumanCheck;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::pbac::EvalDecision;
 use axum::extract::{ConnectInfo, Path, State};
@@ -32,12 +33,17 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/portal/summary", get(portal_summary))
         // Admin IAM: Users
         .route("/api/v1/users", get(list_users).post(create_user))
+        .route("/api/v1/users/move", post(move_users))
         .route("/api/v1/users/{id}", put(update_user).delete(delete_user))
         // Admin IAM: Permission Groups (PBAC)
         .route("/api/v1/groups", get(list_groups).post(create_group))
         .route(
             "/api/v1/groups/{id}",
             put(update_group).delete(delete_group),
+        )
+        .route(
+            "/api/v1/groups/{id}/register-default",
+            put(set_register_group),
         )
         // Admin IAM: Atomic Permissions & PBAC Simulator
         .route(
@@ -76,6 +82,7 @@ async fn register(
     State(state): State<AppState>,
     extensions: Extensions,
     headers: HeaderMap,
+    _: HumanCheck,
     Json(req): Json<RegisterReq>,
 ) -> AppResult<(StatusCode, Json<AuthSessionView>)> {
     let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
@@ -120,6 +127,7 @@ async fn send_email_code(
     State(state): State<AppState>,
     extensions: Extensions,
     headers: HeaderMap,
+    _: HumanCheck,
     Json(req): Json<SendEmailCodeReq>,
 ) -> AppResult<Json<EmailCodeSentView>> {
     let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
@@ -179,6 +187,16 @@ async fn create_user(
             .await
             .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
     Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn move_users(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<MoveUsersReq>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("users:update", "users")?;
+    let moved = features::move_users(&state, &principal, req)?;
+    Ok(Json(json!({ "moved": moved })))
 }
 
 async fn update_user(
@@ -249,6 +267,15 @@ async fn update_group(
 ) -> AppResult<Json<PermissionGroupView>> {
     principal.require_admin("groups:update", "groups")?;
     Ok(Json(features::update_group(&state, &principal, id, req)?))
+}
+
+async fn set_register_group(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<Json<PermissionGroupView>> {
+    principal.require_admin("groups:update", "groups")?;
+    Ok(Json(features::set_register_group(&state, &principal, id)?))
 }
 
 async fn delete_group(

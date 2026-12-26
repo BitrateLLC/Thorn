@@ -11,4 +11,5 @@ pub mod signin;
 pub mod subscriptions;
 pub mod system;
 pub mod tickets;
+pub mod turnstile;
 pub mod upgrades;

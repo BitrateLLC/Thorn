@@ -39,6 +39,8 @@ pub struct PermissionGroupView {
     pub is_admin: bool,
     pub is_system: bool,
     pub enabled: bool,
+    /// Whether people who sign themselves up join this group.
+    pub register_default: bool,
     pub grants: Vec<PermissionGrant>,
     pub policies: Vec<PolicyStatement>,
     pub user_count: usize,
@@ -82,6 +84,7 @@ pub struct UserView {
     pub username: String,
     pub display_name: String,
     pub email: String,
+    pub email_verified: bool,
     pub group_id: i64,
     pub group_slug: String,
     pub group_name: String,
@@ -119,6 +122,13 @@ pub struct UpdateUserReq {
     pub remark: String,
     #[serde(default)]
     pub password: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MoveUsersReq {
+    pub user_ids: Vec<i64>,
+    /// The group they move to.
+    pub group_id: i64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -209,6 +219,8 @@ pub struct AuthConfigView {
     pub email_enabled: bool,
     /// Registering needs an email confirmed with a code.
     pub register_email_required: bool,
+    /// What the login and sign-up pages show the Turnstile widget with; empty when off.
+    pub turnstile_site_key: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

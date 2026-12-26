@@ -10,6 +10,8 @@ import type {
     UpdatePaymentSettingsReq,
     SyncLogView,
     TelegramSettings,
+    TurnstileSettingsReq,
+    TurnstileSettingsView,
 } from '../models'
 
 export const systemApi = {
@@ -30,6 +32,12 @@ export const systemApi = {
     getPayments: () => httpRequest<PaymentSettingsView>('/api/v1/system/payments'),
     updatePayments: (body: UpdatePaymentSettingsReq) =>
         httpRequest<PaymentSettingsView>('/api/v1/system/payments', {
+            method: 'PUT',
+            body: JSON.stringify(body),
+        }),
+    getTurnstile: () => httpRequest<TurnstileSettingsView>('/api/v1/system/turnstile'),
+    updateTurnstile: (body: TurnstileSettingsReq) =>
+        httpRequest<TurnstileSettingsView>('/api/v1/system/turnstile', {
             method: 'PUT',
             body: JSON.stringify(body),
         }),

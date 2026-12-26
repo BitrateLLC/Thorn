@@ -79,6 +79,12 @@ pub fn update_group(
         ));
     }
 
+    if existing.register_default && (!req.enabled || is_admin) {
+        return Err(AppError::conflict(
+            "这是注册默认的权限组，请先把其他组设为注册默认",
+        ));
+    }
+
     let policies_json = serde_json::to_string(&req.policies).unwrap_or_else(|_| "[]".to_string());
     let updated = state.iam.update_group(
         group_id,

@@ -298,11 +298,18 @@ export interface PermissionGroupView {
     is_admin: boolean
     is_system: boolean
     enabled: boolean
+    /** 新注册的用户加入这个组 */
+    register_default: boolean
     grants: PermissionGrant[]
     policies: PolicyStatement[]
     user_count: number
     created_at: number
     updated_at: number
+}
+
+export interface MoveUsersReq {
+    user_ids: number[]
+    group_id: number
 }
 
 export interface CreateGroupReq {
@@ -327,6 +334,8 @@ export interface UserView {
     username: string
     display_name: string
     email: string
+    /** 用户用验证码或第三方登录证明过这个邮箱是自己的 */
+    email_verified: boolean
     group_id: number
     group_slug: string
     group_name: string
@@ -370,6 +379,23 @@ export interface AuthConfigView {
     email_enabled: boolean
     /** 注册需用验证码确认邮箱 */
     register_email_required: boolean
+    /** Cloudflare 人机验证的 Site Key；没开启时为空 */
+    turnstile_site_key: string
+}
+
+export interface TurnstileSettingsView {
+    enabled: boolean
+    site_key: string
+    secret_set: boolean
+}
+
+export interface TurnstileSettingsReq {
+    enabled: boolean
+    site_key: string
+    /** 留空表示不修改 */
+    secret_key: string
+    /** 用这组 Key 通过的一次验证；开启或换 Key 时必须有 */
+    token: string
 }
 
 export interface EmailCodeSentView {
