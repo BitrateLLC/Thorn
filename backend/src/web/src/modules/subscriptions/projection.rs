@@ -45,11 +45,17 @@ pub fn ss2022_key_for_method<'a>(sub: &'a UserSubscriptionEntity, method: &str) 
     }
 }
 
-/// Vision is only offered on REALITY over plain TCP. Rose rejects `xtls-rprx-vision` users
-/// when the TCP transport accepts or detects PROXY protocol, so such nodes get flow-less users.
+/// Whether subscription users of a VLESS node use Vision. The node's `flow` decides (`none` or
+/// `xtls-rprx-vision`); without it, REALITY nodes do and TLS nodes do not. Vision needs plain
+/// TCP, and Rose rejects it when that TCP accepts or detects PROXY protocol, so such nodes get
+/// flow-less users.
 pub fn should_use_vless_vision(node_config: &Value) -> bool {
-    let has_reality = node_config.get("reality").is_some_and(Value::is_object);
-    if !has_reality {
+    let has = |key: &str| node_config.get(key).is_some_and(Value::is_object);
+    let wanted = match node_config.get("flow").and_then(Value::as_str) {
+        None | Some("") => has("reality"),
+        Some(flow) => flow == "xtls-rprx-vision" && (has("reality") || has("tls")),
+    };
+    if !wanted {
         return false;
     }
     let transport = node_config.get("transport").filter(|t| !t.is_null());
@@ -388,6 +394,25 @@ mod tests {
         )
         .unwrap();
         assert!(user.get("flow").is_none());
+    }
+
+    #[test]
+    fn a_node_can_choose_its_flow() {
+        let vision = "xtls-rprx-vision";
+        let ws = json!({ "type": "ws" });
+        for (config, expected) in [
+            (json!({ "reality": {} }), true),
+            (json!({ "reality": {}, "flow": "none" }), false),
+            (json!({ "reality": {}, "flow": vision }), true),
+            (json!({ "tls": {} }), false),
+            (json!({ "tls": {}, "flow": vision }), true),
+            (json!({ "tls": {}, "flow": vision, "transport": ws }), false),
+            (json!({ "flow": vision }), false),
+        ] {
+            assert_eq!(should_use_vless_vision(&config), expected, "{config}");
+            let user = project_subscription_user(&sub(), "vless", &config).unwrap();
+            assert_eq!(user.get("flow").is_some(), expected, "{config}");
+        }
     }
 
     #[test]

@@ -109,7 +109,8 @@ const tlsServerNames = ref('')
 
 const realityPrivateKey = ref('')
 const realityPublicKey = ref('')
-const realityDest = ref('www.microsoft.com:443')
+const realityDest = ref('www.microsoft.com')
+const realityDestPort = ref<number | null>(443)
 const realityServerNames = ref('www.microsoft.com')
 const realityShortIds = ref('0123456789abcdef')
 const realityAlpn = ref('')
@@ -119,6 +120,8 @@ const realityMaxClientVer = ref('')
 const realityDestTimeout = ref<number | null>(null)
 const realityImitateDest = ref(true)
 const realityMoreOpen = ref(false)
+/** 节点上所有用户的流控，没选过时为空，跟随加密层的默认值 */
+const nodeFlow = ref('')
 
 const maxConnections = ref<number | null>(null)
 const handshakeTimeoutSecs = ref<number | null>(null)
@@ -161,6 +164,7 @@ const PROTOCOL_TOP_KEYS: Record<string, string[]> = {
     hysteria2: ['send_bps', 'ignore_client_bandwidth', 'auth_timeout_secs'],
     tuic: ['congestion_control'],
     trojan: ['fallbacks'],
+    vless: ['flow'],
 }
 /** HTTP 类传输：可以从转发头里取客户端真实 IP。 */
 const HTTP_TRANSPORTS = new Set(['ws', 'grpc', 'xhttp', 'httpupgrade', 'h2'])
@@ -321,7 +325,9 @@ function resetFormForCreate() {
     tlsServerNames.value = ''
     realityPrivateKey.value = ''
     realityPublicKey.value = ''
-    realityDest.value = 'www.microsoft.com:443'
+    realityDest.value = 'www.microsoft.com'
+    realityDestPort.value = 443
+    nodeFlow.value = ''
     realityServerNames.value = 'www.microsoft.com'
     realityShortIds.value = '0123456789abcdef'
     realityAlpn.value = ''
@@ -362,6 +368,7 @@ function hydrateFromEditing(node: NodeView) {
     users.value = node.users.map((u) => ({ ...u }))
 
     const cfg = (node.config ?? {}) as Record<string, unknown>
+    if (node.protocol === 'vless' && typeof cfg.flow === 'string') nodeFlow.value = cfg.flow
     if (typeof cfg.method === 'string') ssMethod.value = cfg.method
     if (typeof cfg.password === 'string') ssPassword.value = cfg.password
     if (typeof cfg.udp === 'boolean') udpEnabled.value = cfg.udp
@@ -439,7 +446,7 @@ function hydrateFromEditing(node: NodeView) {
         securityMode.value = 'reality'
         if (typeof reality.private_key === 'string') realityPrivateKey.value = reality.private_key
         if (typeof reality.public_key === 'string') realityPublicKey.value = reality.public_key
-        if (typeof reality.dest === 'string') realityDest.value = reality.dest
+        if (typeof reality.dest === 'string') setRealityDest(reality.dest)
         if (Array.isArray(reality.server_names)) {
             realityServerNames.value = reality.server_names.join(', ')
         }
@@ -640,7 +647,7 @@ function buildConfigObject(): Record<string, unknown> {
     } else if (securityMode.value === 'reality') {
         const reality: Record<string, unknown> = {
             private_key: realityPrivateKey.value.trim(),
-            dest: realityDest.value.trim(),
+            dest: realityEndpoint(),
         }
         if (realityPublicKey.value.trim()) {
             reality.public_key = realityPublicKey.value.trim()
@@ -662,6 +669,9 @@ function buildConfigObject(): Record<string, unknown> {
         if (!realityImitateDest.value) reality.imitate_dest = false
         cfg.reality = reality
     }
+
+    // 和默认一样就不写，节点配置保持原样
+    if (flowAvailable.value && nodeFlow.value && nodeFlow.value !== defaultFlow.value) cfg.flow = nodeFlow.value
 
     if (maxConnectionsSupported.value && maxConnections.value && maxConnections.value > 0) {
         cfg.max_connections = maxConnections.value
@@ -686,10 +696,13 @@ function cleanUsers(): Record<string, unknown>[] {
     return users.value.map((u) => {
         const out: Record<string, unknown> = {}
         for (const [k, v] of Object.entries(u)) {
+            if (k === 'flow') continue
             if (v === '' || v === null || v === undefined) continue
             if ((k === 'speed_limit_bps' || k === 'device_limit') && Number(v) <= 0) continue
             out[k] = k === 'speed_limit_bps' || k === 'device_limit' ? Number(v) : v
         }
+        // 流控按节点统一设置
+        if (flowAvailable.value && flow.value !== FLOW_NONE) out.flow = flow.value
         return out
     })
 }
@@ -915,21 +928,42 @@ const XVER_OPTIONS = [
 
 /** 下拉不允许空字符串作为值，"无" 用占位值代替 */
 const FLOW_NONE = 'none'
+const FLOW_VISION = 'xtls-rprx-vision'
 
-function flowOptions(current: unknown) {
-    const options = [
-        { value: FLOW_NONE, label: '无' },
-        { value: 'xtls-rprx-vision', label: 'Vision' },
-    ]
-    if (typeof current === 'string' && current && current !== 'xtls-rprx-vision') {
-        options.push({ value: current, label: current })
-    }
-    return options
+/** Vision 只能用在直接的 TCP + TLS / REALITY 上，且不能同时接受 PROXY protocol */
+const flowAvailable = computed(
+    () =>
+        protocol.value === 'vless' &&
+        transportType.value === 'tcp' &&
+        !tcpProxyProtocol.value &&
+        securityMode.value !== 'none',
+)
+const defaultFlow = computed(() => (securityMode.value === 'reality' ? FLOW_VISION : FLOW_NONE))
+const flow = computed({
+    get: () => nodeFlow.value || defaultFlow.value,
+    set: (v) => {
+        nodeFlow.value = v
+    },
+})
+
+/** 域名和端口分开填，粘贴「域名:端口」时自动拆开 */
+function setRealityDest(raw: string) {
+    const text = raw.trim()
+    const match = /^\[(.+)\]:(\d+)$/.exec(text) ?? /^([^:]+):(\d+)$/.exec(text)
+    realityDest.value = match ? match[1] : text
+    if (match) realityDestPort.value = Number(match[2])
 }
 
-function setFlow(u: Record<string, unknown>, value: string) {
-    u.flow = value
+/** Rose 需要的 host:port；IPv6 加方括号 */
+function realityEndpoint(): string {
+    const host = realityDest.value.trim().replace(/^\[(.+)\]$/, '$1')
+    return `${host.includes(':') ? `[${host}]` : host}:${realityDestPort.value ?? ''}`
 }
+
+const FLOW_OPTIONS = [
+    { value: FLOW_NONE, label: '无' },
+    { value: FLOW_VISION, label: 'Vision' },
+]
 
 function addFallback() {
     trojanFallbacks.value.push({ dest: '127.0.0.1:80', name: '', alpn: '', path: '', xver: null })
@@ -1146,8 +1180,12 @@ const issues = computed<Issue[]>(() => {
         if (fromBase64Url(realityPrivateKey.value)?.length !== 32) {
             add('security', 'realityKey', 'REALITY 私钥应为 base64url 编码的 32 字节 X25519 密钥，可点「生成密钥对」')
         }
-        if (!isEndpoint(realityDest.value))
-            add('security', 'realityDest', 'dest 格式应为 host:port，例如 www.microsoft.com:443')
+        const destPort = Number(realityDestPort.value)
+        if (!realityDest.value.trim()) add('security', 'realityDest', '请填写回落目标')
+        else if (!Number.isInteger(destPort) || destPort < 1 || destPort > 65535)
+            add('security', 'realityDestPort', '端口应为 1 ~ 65535')
+        else if (!isEndpoint(realityEndpoint()) || /[\s/]/.test(realityDest.value.trim()))
+            add('security', 'realityDest', '只填域名或 IP，例如 www.microsoft.com')
         if (splitCsv(realityServerNames.value).length === 0) {
             add('security', 'realityServerNames', 'REALITY 至少需要一个 server_name')
         }
@@ -1203,16 +1241,6 @@ const issues = computed<Issue[]>(() => {
                     )
                 }
             }
-            if (kind === 'vless' && s('flow')) {
-                if (s('flow') !== 'xtls-rprx-vision') {
-                    add('users', f('flow'), `第 ${n} 个用户的 flow "${s('flow')}" 不受支持`)
-                } else if (transportType.value !== 'tcp' || securityMode.value === 'none') {
-                    add('users', f('flow'), `第 ${n} 个用户使用 Vision 流控，需要 TCP 传输 + TLS 或 REALITY`)
-                } else if (tcpProxyProtocol.value) {
-                    add('users', f('flow'), `第 ${n} 个用户使用 Vision 流控，不能与 PROXY protocol 同时开启`)
-                }
-            }
-
             for (const key of ['name', 'username']) {
                 const v = s(key)
                 if (!v) continue
@@ -1272,7 +1300,7 @@ interface UserColumn {
     span: string
     placeholder?: string
     mono?: boolean
-    type?: 'text' | 'number' | 'flow'
+    type?: 'text' | 'number'
     required?: boolean
     gen?: () => string
 }
@@ -1291,8 +1319,7 @@ const userColumns = computed<UserColumn[]>(() => {
         case 'vless':
             return [
                 nameCol('md:col-span-2'),
-                { key: 'uuid', label: 'UUID', span: 'md:col-span-6', mono: true, required: true, gen: randomUuid },
-                { key: 'flow', label: 'Flow', span: 'md:col-span-2', type: 'flow' },
+                { key: 'uuid', label: 'UUID', span: 'md:col-span-8', mono: true, required: true, gen: randomUuid },
                 limitCol('md:col-span-2'),
             ]
         case 'vmess':
@@ -1933,17 +1960,8 @@ function submit() {
                                         <span class="mb-1 block text-[11px] text-base-content/55 md:hidden">
                                             {{ col.label }}
                                         </span>
-                                        <Select
-                                            v-if="col.type === 'flow'"
-                                            :model-value="typeof u.flow === 'string' && u.flow ? u.flow : FLOW_NONE"
-                                            :options="flowOptions(u.flow)"
-                                            class="w-full"
-                                            :class="fe(`user:${idx}:flow`) ? '!border-error/70' : ''"
-                                            @update:model-value="
-                                                setFlow(u, $event === FLOW_NONE ? '' : String($event))
-                                            " />
                                         <input
-                                            v-else-if="col.type === 'number'"
+                                            v-if="col.type === 'number'"
                                             v-model.number="u[col.key]"
                                             type="number"
                                             min="0"
@@ -2303,6 +2321,9 @@ function submit() {
                         <FormField label="SNI 列表">
                             <input v-model="tlsServerNames" type="text" :class="MONO" placeholder="example.com" />
                         </FormField>
+                        <FormField v-if="flowAvailable" class="sm:col-span-2" label="流控">
+                            <Segmented v-model="flow" size="xs" :options="FLOW_OPTIONS" label="流控" />
+                        </FormField>
                     </div>
 
                     <div v-else-if="securityMode === 'reality'" class="mt-4 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -2331,13 +2352,35 @@ function submit() {
                             </template>
                             <input v-model="realityPublicKey" type="text" spellcheck="false" :class="MONO" />
                         </FormField>
-                        <FormField label="回落目标 dest" required :error="fe('realityDest')">
-                            <input
-                                v-model="realityDest"
-                                type="text"
-                                :class="[MONO, fe('realityDest') && 'border-error/70']"
-                                placeholder="www.microsoft.com:443" />
-                        </FormField>
+                        <div class="grid grid-cols-[minmax(0,1fr)_6rem] gap-3.5 sm:col-span-2">
+                            <FormField
+                                label="回落目标"
+                                for="node-reality-dest"
+                                required
+                                :error="fe('realityDest')">
+                                <input
+                                    id="node-reality-dest"
+                                    v-model="realityDest"
+                                    type="text"
+                                    spellcheck="false"
+                                    :class="[MONO, fe('realityDest') && 'border-error/70']"
+                                    placeholder="www.microsoft.com"
+                                    @change="setRealityDest(realityDest)" />
+                            </FormField>
+                            <FormField
+                                label="端口"
+                                for="node-reality-port"
+                                required
+                                :error="fe('realityDestPort')">
+                                <input
+                                    id="node-reality-port"
+                                    v-model.number="realityDestPort"
+                                    type="number"
+                                    min="1"
+                                    max="65535"
+                                    :class="[INPUT, 'num', fe('realityDestPort') && 'border-error/70']" />
+                            </FormField>
+                        </div>
                         <FormField label="server_names" required :error="fe('realityServerNames')">
                             <input
                                 v-model="realityServerNames"
@@ -2345,11 +2388,7 @@ function submit() {
                                 :class="[MONO, fe('realityServerNames') && 'border-error/70']"
                                 placeholder="www.microsoft.com" />
                         </FormField>
-                        <FormField
-                            class="sm:col-span-2"
-                            label="short_ids"
-                            :error="fe('realityShortIds')"
-                            hint="偶数位十六进制，最长 16 位">
+                        <FormField label="short_ids" :error="fe('realityShortIds')">
                             <template #aside>
                                 <button type="button" class="act !text-primary" @click="regenerateShortIds">
                                     生成
@@ -2360,6 +2399,9 @@ function submit() {
                                 type="text"
                                 :class="[MONO, fe('realityShortIds') && 'border-error/70']"
                                 placeholder="0123456789abcdef" />
+                        </FormField>
+                        <FormField v-if="flowAvailable" class="sm:col-span-2" label="流控">
+                            <Segmented v-model="flow" size="xs" :options="FLOW_OPTIONS" label="流控" />
                         </FormField>
                         <div class="sm:col-span-2">
                             <button
@@ -2408,7 +2450,7 @@ function submit() {
                                     :class="[MONO, fe('realityMaxVer') && 'border-error/70']"
                                     placeholder="不限，如 25.1.1" />
                             </FormField>
-                            <FormField label="dest 连接超时（秒）">
+                            <FormField label="回落目标连接超时（秒）">
                                 <input
                                     v-model.number="realityDestTimeout"
                                     type="number"
@@ -2416,7 +2458,7 @@ function submit() {
                                     :class="[INPUT, 'num']"
                                     placeholder="10" />
                             </FormField>
-                            <ToggleRow v-model="realityImitateDest" class="self-end" label="模仿 dest 握手" />
+                            <ToggleRow v-model="realityImitateDest" class="self-end" label="模仿回落目标握手" />
                         </template>
                     </div>
                 </EditorSection>

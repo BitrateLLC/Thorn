@@ -248,6 +248,12 @@ pub fn validate_routing(routing: &Value) -> Check {
 fn validate_stream_protocol(protocol: &str, listen: &str, obj: &Obj) -> Check {
     let path = "config";
     match protocol {
+        // Panel-only: the flow of this node's users.
+        "vless" => {
+            if let Some(flow) = opt_str(obj, "flow", path)?.filter(|f| *f != "none") {
+                validate_vless_flow(flow, obj, path)?;
+            }
+        }
         "trojan" => {
             if let Some(fb) = obj.get("fallbacks").filter(|v| !v.is_null()) {
                 let arr = fb
@@ -889,6 +895,18 @@ mod tests {
                 json!({ "transport": { "type": "ws" }, "tls": tls }),
                 json!([{ "uuid": UUID, "flow": "xtls-rprx-vision" }]),
                 "requires TCP",
+            ),
+            (
+                "vless",
+                json!({ "transport": { "type": "ws" }, "tls": tls, "flow": "xtls-rprx-vision" }),
+                json!([]),
+                "requires TCP",
+            ),
+            (
+                "vless",
+                json!({ "tls": tls, "flow": "xtls-rprx-direct" }),
+                json!([]),
+                "unsupported flow",
             ),
             (
                 "vless",

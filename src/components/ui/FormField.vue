@@ -19,7 +19,7 @@ withDefaults(
 
 <template>
     <div class="min-w-0">
-        <div class="mb-1.5 flex min-h-[18px] items-center justify-between gap-2">
+        <div class="mb-1.5 flex min-h-5 items-center justify-between gap-2">
             <label
                 :for="$props.for"
                 class="truncate font-medium"
