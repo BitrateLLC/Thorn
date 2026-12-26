@@ -60,10 +60,26 @@ pub(super) struct ValidatedEndpoint {
     pub fingerprint: Option<String>,
     pub skip_cert_verify: bool,
     pub rate_multiplier: f64,
-    pub sort_order: i64,
+    pub sort_order: Option<i64>,
     pub enabled: bool,
     pub client_overrides_json: String,
     pub remark: String,
+}
+
+/// The routes a plan offers, in the order set on the routes page rather than the order
+/// they were ticked in.
+pub(super) fn plan_routes(
+    state: &AppState,
+    plan: Option<&SubPlanEntity>,
+) -> AppResult<Vec<SubEndpointEntity>> {
+    let offered: HashSet<i64> = plan
+        .map(plan_endpoint_ids)
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut routes = state.subscriptions.list_endpoints()?;
+    routes.retain(|ep| offered.contains(&ep.id));
+    Ok(routes)
 }
 
 /// Checks the plans a route should join exist; `None` means "leave membership alone".
@@ -650,15 +666,7 @@ pub(super) fn render_for_subscription(
         Some(pid) => state.subscriptions.get_plan(pid)?,
         None => None,
     };
-    let allowed_ep_ids: Vec<i64> = plan.as_ref().map(plan_endpoint_ids).unwrap_or_default();
-    let all_endpoints = state.subscriptions.list_endpoints()?;
-    let ep_by_id: HashMap<i64, SubEndpointEntity> =
-        all_endpoints.into_iter().map(|e| (e.id, e)).collect();
-
-    let ordered_eps: Vec<SubEndpointEntity> = allowed_ep_ids
-        .into_iter()
-        .filter_map(|id| ep_by_id.get(&id).cloned())
-        .collect();
+    let ordered_eps = plan_routes(state, plan.as_ref())?;
 
     let nodes_by_id: HashMap<i64, NodeEntity> = state
         .nodes

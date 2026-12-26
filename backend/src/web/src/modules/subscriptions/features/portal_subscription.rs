@@ -1,14 +1,14 @@
-use super::common::to_sub_view;
+use super::common::{plan_routes, to_sub_view};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{
     ClientTargetInfo, PortalEndpointSummary, PortalSubscriptionView,
 };
 use crate::modules::subscriptions::forward;
-use crate::modules::subscriptions::projection::{endpoint_hop_ids, plan_endpoint_ids};
+use crate::modules::subscriptions::projection::endpoint_hop_ids;
 use crate::shared::errors::AppResult;
 use chrono::Utc;
 use std::collections::HashMap;
-use thorn_data::entities::{MachineEntity, NodeEntity, SubEndpointEntity};
+use thorn_data::entities::{MachineEntity, NodeEntity};
 
 pub async fn get_portal_subscription(
     state: &AppState,
@@ -34,10 +34,7 @@ pub async fn get_portal_subscription(
         Some(pid) => state.subscriptions.get_plan(pid)?,
         None => None,
     };
-    let allowed_ep_ids: Vec<i64> = plan.as_ref().map(plan_endpoint_ids).unwrap_or_default();
-    let all_endpoints = state.subscriptions.list_endpoints()?;
-    let ep_by_id: HashMap<i64, SubEndpointEntity> =
-        all_endpoints.into_iter().map(|e| (e.id, e)).collect();
+    let routes = plan_routes(state, plan.as_ref())?;
     let nodes_by_id: HashMap<i64, NodeEntity> = state
         .nodes
         .list(None)?
@@ -53,13 +50,7 @@ pub async fn get_portal_subscription(
     let online = state.hub.online_machines().await;
 
     let mut endpoints = Vec::new();
-    for eid in allowed_ep_ids {
-        let Some(ep) = ep_by_id.get(&eid) else {
-            continue;
-        };
-        if !ep.enabled {
-            continue;
-        }
+    for ep in routes.iter().filter(|ep| ep.enabled) {
         let hops = endpoint_hop_ids(ep);
         let exit_node = hops.last().and_then(|nid| nodes_by_id.get(nid));
         let exit_region = exit_node

@@ -505,7 +505,6 @@ export interface UpsertEndpointReq {
     fingerprint?: string | null
     skip_cert_verify: boolean
     rate_multiplier: number
-    sort_order: number
     enabled: boolean
     client_overrides: Record<string, unknown>
     remark: string

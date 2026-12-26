@@ -616,6 +616,13 @@ select:focus-visible {
     border-color: color-mix(in oklab, var(--color-primary) 55%, transparent);
 }
 
+/* 拖动排序时（useDragSort）：整页显示抓取光标，不选中文字 */
+.drag-sorting,
+.drag-sorting * {
+    cursor: grabbing !important;
+    user-select: none !important;
+}
+
 /* ------------------------------------------------------------------
    Monaco（代码编辑器）微调
    1) 查找面板默认没有边框/阴影，补成和后台一致的浮层卡片；

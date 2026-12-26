@@ -70,6 +70,9 @@ export const subscriptionApi = {
         postJson<SubEndpointView>('/api/v1/subscriptions/endpoints', payload),
     updateEndpoint: (id: number, payload: UpsertEndpointReq) =>
         putJson<SubEndpointView>(`/api/v1/subscriptions/endpoints/${id}`, payload),
+    /** ids：全部线路，按新顺序排列 */
+    reorderEndpoints: (ids: number[]) =>
+        putJson<SubEndpointView[]>('/api/v1/subscriptions/endpoints/order', { ids }),
     deleteEndpoint: (id: number) => delJson<{ deleted: boolean }>(`/api/v1/subscriptions/endpoints/${id}`),
 
     // ---- Admin: Coupons ----

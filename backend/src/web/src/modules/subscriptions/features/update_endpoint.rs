@@ -48,7 +48,7 @@ pub async fn update_endpoint(
         validated.fingerprint.as_deref(),
         validated.skip_cert_verify,
         validated.rate_multiplier,
-        validated.sort_order,
+        validated.sort_order.unwrap_or(before.sort_order),
         validated.enabled,
         &validated.client_overrides_json,
         &validated.remark,

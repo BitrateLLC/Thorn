@@ -284,6 +284,20 @@ impl SubscriptionRepository {
         self.require_endpoint(id)
     }
 
+    pub fn reorder_endpoints(&self, ids: &[i64]) -> AppResult<()> {
+        self.conn
+            .transaction(|tx| {
+                for (i, id) in ids.iter().enumerate() {
+                    tx.execute(
+                        "UPDATE sub_endpoints SET sort_order = ?1 WHERE id = ?2",
+                        &[SqlValue::from(i as i64 + 1), SqlValue::from(*id)],
+                    )?;
+                }
+                Ok(())
+            })
+            .map_err(AppError::internal)
+    }
+
     pub fn delete_endpoint(&self, id: i64) -> AppResult<()> {
         let now = Utc::now().timestamp();
         let changes = self

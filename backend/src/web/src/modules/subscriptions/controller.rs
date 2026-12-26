@@ -2,8 +2,8 @@ use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::modules::subscriptions::contracts::{
     ConfirmOrderReq, CreateOrderReq, GrantSubscriptionReq, PublicPlanView, PublicRegionView,
-    QuoteCouponReq, SaveCouponReq, UpdateSubscriptionReq, UpdateTemplateReq, UpsertEndpointReq,
-    UpsertPlanReq,
+    QuoteCouponReq, ReorderEndpointsReq, SaveCouponReq, UpdateSubscriptionReq, UpdateTemplateReq,
+    UpsertEndpointReq, UpsertPlanReq,
 };
 use crate::modules::subscriptions::features;
 use crate::shared::errors::{AppError, AppResult};
@@ -46,6 +46,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/subscriptions/endpoints",
             get(admin_list_endpoints).post(admin_create_endpoint),
+        )
+        .route(
+            "/api/v1/subscriptions/endpoints/order",
+            put(admin_reorder_endpoints),
         )
         .route(
             "/api/v1/subscriptions/endpoints/{id}",
@@ -321,6 +325,15 @@ async fn admin_update_endpoint(
         principal.require_admin("plans:update", "plans")?;
     }
     Ok(Json(features::update_endpoint(&state, id, req).await?))
+}
+
+async fn admin_reorder_endpoints(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<ReorderEndpointsReq>,
+) -> AppResult<impl IntoResponse> {
+    principal.require_admin("endpoints:update", "endpoints")?;
+    Ok(Json(features::reorder_endpoints(&state, req).await?))
 }
 
 async fn admin_delete_endpoint(

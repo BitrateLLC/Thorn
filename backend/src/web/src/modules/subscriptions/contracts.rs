@@ -102,14 +102,21 @@ pub struct UpsertEndpointReq {
     pub skip_cert_verify: bool,
     #[serde(default = "default_rate")]
     pub rate_multiplier: f64,
+    /// Left out: a new route goes last, an existing one keeps its place.
     #[serde(default)]
-    pub sort_order: i64,
+    pub sort_order: Option<i64>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default = "default_obj")]
     pub client_overrides: Value,
     #[serde(default)]
     pub remark: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReorderEndpointsReq {
+    /// Every route's id, in the new order
+    pub ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]

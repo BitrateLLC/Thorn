@@ -30,6 +30,13 @@ pub async fn create_endpoint(
         }
         _ => None,
     };
+    let sort_order = match validated.sort_order {
+        Some(order) => order,
+        None => {
+            let last = state.subscriptions.list_endpoints()?.pop();
+            last.map_or(1, |ep| ep.sort_order.saturating_add(1))
+        }
+    };
     let mut ep = state.subscriptions.insert_endpoint(
         &validated.name,
         &validated.mode,
@@ -41,7 +48,7 @@ pub async fn create_endpoint(
         validated.fingerprint.as_deref(),
         validated.skip_cert_verify,
         validated.rate_multiplier,
-        validated.sort_order,
+        sort_order,
         validated.enabled,
         &validated.client_overrides_json,
         &validated.remark,

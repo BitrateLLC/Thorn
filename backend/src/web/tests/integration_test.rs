@@ -1623,7 +1623,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             fingerprint: Some("chrome".into()),
             skip_cert_verify: false,
             rate_multiplier: 1.0,
-            sort_order: 1,
+            sort_order: Some(1),
             enabled: true,
             client_overrides: json!({}),
             remark: String::new(),
@@ -1651,7 +1651,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             fingerprint: Some("safari".into()),
             skip_cert_verify: false,
             rate_multiplier: 1.5,
-            sort_order: 2,
+            sort_order: Some(2),
             enabled: true,
             client_overrides: json!({
                 "mihomo": { "tfo": true },
@@ -2176,7 +2176,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             fingerprint: None,
             skip_cert_verify: false,
             rate_multiplier: 1.0,
-            sort_order: 1,
+            sort_order: Some(1),
             enabled: true,
             client_overrides: json!({}),
             remark: String::new(),
@@ -2257,7 +2257,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             fingerprint: None,
             skip_cert_verify: false,
             rate_multiplier: 1.0,
-            sort_order: 1,
+            sort_order: Some(1),
             enabled: true,
             client_overrides: json!({}),
             remark: String::new(),
@@ -2328,7 +2328,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             fingerprint: None,
             skip_cert_verify: false,
             rate_multiplier: 1.5,
-            sort_order: 3,
+            sort_order: Some(3),
             enabled: true,
             client_overrides: json!({}),
             remark: String::new(),
@@ -4247,7 +4247,7 @@ async fn forward_routes_keep_an_entry_relay_in_step_with_the_landing() {
         fingerprint: None,
         skip_cert_verify: false,
         rate_multiplier: 1.0,
-        sort_order: 0,
+        sort_order: Some(0),
         enabled: true,
         client_overrides: json!({}),
         remark: String::new(),
@@ -4599,7 +4599,7 @@ async fn routes_choose_their_plans_from_the_route_form() {
         fingerprint: None,
         skip_cert_verify: false,
         rate_multiplier: 1.0,
-        sort_order: 0,
+        sort_order: Some(0),
         enabled: true,
         client_overrides: json!({}),
         remark: String::new(),
@@ -4731,7 +4731,7 @@ async fn a_sqlite_panel_copies_into_postgres() {
         fingerprint: None,
         skip_cert_verify: false,
         rate_multiplier: 1.5,
-        sort_order: 0,
+        sort_order: Some(0),
         enabled: true,
         client_overrides: json!({}),
         remark: String::new(),
@@ -5884,4 +5884,131 @@ async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
     assert_eq!(status, StatusCode::OK);
     let (status, _) = order(json!({ "plan_id": package["id"], "months": 1 })).await;
     assert_eq!(status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn subscriptions_list_routes_in_the_order_admins_set() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    let (buyer, buyer_token) = register_user(&app, "buyer").await;
+
+    let (status, m) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/machines",
+        &admin,
+        json!({ "machine_id": "m", "name": "m" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{m}");
+    let (status, node) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/nodes",
+        &admin,
+        json!({
+            "machine_id": "m", "name": "n", "protocol": "socks", "listen": "::",
+            "port": 1080, "enabled": true, "config": {}, "users": []
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{node}");
+    let line = |name: &str| {
+        json!({
+            "name": name, "mode": "direct", "chain_node_ids": [node["node"]["id"]],
+            "host_override": "203.0.113.1"
+        })
+    };
+    const LINES: &str = "/api/v1/subscriptions/endpoints";
+    const ORDER: &str = "/api/v1/subscriptions/endpoints/order";
+    let mut ids = Vec::new();
+    for name in ["line-a", "line-b", "line-c"] {
+        let (status, ep) = authed_call(&app, "POST", LINES, &admin, line(name)).await;
+        assert_eq!(status, StatusCode::CREATED, "{ep}");
+        ids.push(ep["id"].as_i64().unwrap());
+    }
+    let (a, b, c) = (ids[0], ids[1], ids[2]);
+
+    // Ticked in yet another order, which must not matter.
+    let (status, plan) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/plans",
+        &admin,
+        json!({
+            "slug": "p", "name": "p", "price_cents": 100, "currency": "CNY", "duration_days": 30,
+            "endpoint_ids": [b, a, c], "visible": true, "enabled": true
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{plan}");
+    let (status, sub) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/users/grant",
+        &admin,
+        json!({ "user_id": buyer, "plan_id": plan["id"] }),
+    )
+    .await;
+    assert!(status.is_success(), "{sub}");
+
+    // What the admin list, the user's page and every client's profile show.
+    let shown = async || {
+        let names = |list: &Value| -> Vec<String> {
+            let list = list.as_array().unwrap();
+            let name = |e: &Value| e["name"].as_str().unwrap().to_string();
+            list.iter().map(name).collect()
+        };
+        let (_, list) = authed_call(&app, "GET", LINES, &admin, Value::Null).await;
+        let listed = names(&list);
+        let uri = "/api/v1/portal/subscription";
+        let (_, portal) = authed_call(&app, "GET", uri, &buyer_token, Value::Null).await;
+        assert_eq!(names(&portal["endpoints"]), listed);
+        for target in [
+            "mihomo",
+            "mihomo&mode=provider",
+            "singbox",
+            "singbox&mode=provider",
+            "surge",
+            "surge&mode=provider",
+            "shadowrocket&raw=1",
+            "uri&raw=1",
+        ] {
+            let uri = format!("/api/v1/subscriptions/users/{buyer}/preview?target={target}");
+            let (status, preview) = authed_call(&app, "GET", &uri, &admin, Value::Null).await;
+            assert_eq!(status, StatusCode::OK, "{preview}");
+            let text = preview.to_string();
+            let mut profile = listed.clone();
+            profile.sort_by_key(|n| text.find(n.as_str()).expect("line is in the profile"));
+            assert_eq!(profile, listed, "{target}");
+        }
+        listed
+    };
+    // New lines go last.
+    assert_eq!(shown().await, ["line-a", "line-b", "line-c"]);
+
+    let order = |ids: &[i64]| json!({ "ids": ids });
+    let (status, list) = authed_call(&app, "PUT", ORDER, &admin, order(&[c, a, b])).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(shown().await, ["line-c", "line-a", "line-b"]);
+
+    // Editing a line leaves it where it is.
+    let uri = format!("{LINES}/{c}");
+    let (status, ep) = authed_call(&app, "PUT", &uri, &admin, line("line-c2")).await;
+    assert_eq!(status, StatusCode::OK, "{ep}");
+    assert_eq!(shown().await, ["line-c2", "line-a", "line-b"]);
+
+    // A list that misses, repeats or invents a line is out of date.
+    for stale in [vec![c, a], vec![c, a, a], vec![c, a, b, 999]] {
+        let (status, _) = authed_call(&app, "PUT", ORDER, &admin, order(&stale)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{stale:?}");
+    }
+    let (status, _) = authed_call(&app, "PUT", ORDER, &buyer_token, order(&[a, b, c])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(shown().await, ["line-c2", "line-a", "line-b"]);
 }

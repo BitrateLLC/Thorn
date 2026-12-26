@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ModalShell from '../../components/layout/ModalShell.vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
@@ -11,6 +11,7 @@ import FormField from '../../components/ui/FormField.vue'
 import EditorSection from '../../components/nodes/EditorSection.vue'
 import { subscriptionUrl, useAuth } from '../../composables/useAuth'
 import { useConfirm } from '../../composables/useConfirm'
+import { useDragSort } from '../../composables/useDragSort'
 import { useToast } from '../../composables/useToast'
 import { findModule } from '../../shared/constants/modules'
 import { useI18n } from '../../i18n'
@@ -187,7 +188,6 @@ const fingerprintOptions = computed(() => {
 })
 const epSkipCert = ref(false)
 const epRate = ref<string | number>(1)
-const epSort = ref<string | number>(0)
 const epEnabled = ref(true)
 const epOverridesJson = ref('{}')
 const epRemark = ref('')
@@ -210,7 +210,6 @@ function openCreateEndpoint() {
     epFingerprint.value = FINGERPRINT_AUTO
     epSkipCert.value = false
     epRate.value = 1
-    epSort.value = endpoints.value.length + 1
     epEnabled.value = true
     epOverridesJson.value = '{}'
     epRemark.value = ''
@@ -238,7 +237,6 @@ function openEditEndpoint(ep: SubEndpointView) {
     epFingerprint.value = ep.fingerprint?.trim() || FINGERPRINT_AUTO
     epSkipCert.value = ep.skip_cert_verify
     epRate.value = ep.rate_multiplier
-    epSort.value = ep.sort_order
     epEnabled.value = ep.enabled
     epOverridesJson.value =
         Object.keys(ep.client_overrides ?? {}).length > 0 ? JSON.stringify(ep.client_overrides, null, 2) : '{}'
@@ -350,7 +348,6 @@ async function saveEndpoint() {
         fingerprint: epFingerprint.value === FINGERPRINT_AUTO ? null : epFingerprint.value,
         skip_cert_verify: epSkipCert.value,
         rate_multiplier: Number(epRate.value) || 1,
-        sort_order: Number(epSort.value) || 0,
         enabled: epEnabled.value,
         client_overrides: overrides,
         remark: epRemark.value.trim(),
@@ -373,6 +370,26 @@ async function saveEndpoint() {
     } finally {
         savingEp.value = false
     }
+}
+
+/** 线路顺序就是用户订阅里的顺序 */
+const canSortEndpoints = computed(() => can('endpoints:update') && endpoints.value.length > 1)
+const endpointSort = useDragSort(endpoints, async () => {
+    try {
+        endpoints.value = await subscriptionApi.reorderEndpoints(endpoints.value.map((e) => e.id))
+        pushToast('success', '已调整顺序')
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+        await refreshAll()
+    }
+})
+const draggingEpId = endpointSort.draggingId
+
+function nudgeEndpoint(e: KeyboardEvent, id: number, delta: number) {
+    const handle = e.currentTarget as HTMLElement
+    endpointSort.nudge(id, delta)
+    // 换位会移动这一行的元素，浏览器会因此丢掉焦点
+    void nextTick(() => handle.focus())
 }
 
 async function removeEndpoint(ep: SubEndpointView) {
@@ -783,6 +800,7 @@ const grantPlanOptions = computed(() =>
                     <table class="table table-sm w-full text-[13px]">
                         <thead>
                             <tr class="border-b border-base-300/60 text-[12px] text-base-content/60">
+                                <th v-if="canSortEndpoints" class="w-8 pr-0"><span class="sr-only">排序</span></th>
                                 <th>线路名称</th>
                                 <th>模式 / 转发链路</th>
                                 <th>客户端覆写</th>
@@ -792,8 +810,32 @@ const grantPlanOptions = computed(() =>
                                 <th class="text-right">操作</th>
                             </tr>
                         </thead>
-                        <tbody>
-                            <tr v-for="ep in endpoints" :key="ep.id" class="border-b border-base-300/40">
+                        <TransitionGroup tag="tbody" move-class="motion-safe:transition-transform motion-safe:duration-150">
+                            <tr
+                                v-for="ep in endpoints"
+                                :key="ep.id"
+                                :data-sort-id="ep.id"
+                                class="border-b border-base-300/40"
+                                :class="draggingEpId === ep.id && 'bg-primary/[0.07]'">
+                                <td v-if="canSortEndpoints" class="w-8 pr-0">
+                                    <button
+                                        type="button"
+                                        class="flex h-7 w-6 cursor-grab touch-none items-center justify-center rounded text-base-content/35 transition-colors hover:bg-base-content/[0.07] hover:text-base-content/70"
+                                        title="拖动排序"
+                                        :aria-label="`拖动排序：${ep.name}，也可以按上下方向键`"
+                                        @pointerdown="endpointSort.start($event, ep.id)"
+                                        @keydown.up.prevent="nudgeEndpoint($event, ep.id, -1)"
+                                        @keydown.down.prevent="nudgeEndpoint($event, ep.id, 1)">
+                                        <svg viewBox="0 0 24 24" class="h-4 w-4" fill="currentColor" aria-hidden="true">
+                                            <circle cx="9" cy="6" r="1.5" />
+                                            <circle cx="15" cy="6" r="1.5" />
+                                            <circle cx="9" cy="12" r="1.5" />
+                                            <circle cx="15" cy="12" r="1.5" />
+                                            <circle cx="9" cy="18" r="1.5" />
+                                            <circle cx="15" cy="18" r="1.5" />
+                                        </svg>
+                                    </button>
+                                </td>
                                 <td>
                                     <div class="font-medium">{{ ep.name }}</div>
                                     <div v-if="ep.remark" class="sub text-[12px]">{{ ep.remark }}</div>
@@ -931,7 +973,7 @@ const grantPlanOptions = computed(() =>
                                         ]" />
                                 </td>
                             </tr>
-                        </tbody>
+                        </TransitionGroup>
                     </table>
                 </div>
             </section>
@@ -1491,11 +1533,8 @@ const grantPlanOptions = computed(() =>
                                 class="input input-sm num w-full"
                                 placeholder="自动" />
                         </FormField>
-                        <FormField label="uTLS 指纹">
+                        <FormField label="uTLS 指纹" class="col-span-2">
                             <Select v-model="epFingerprint" :options="fingerprintOptions" class="w-full" />
-                        </FormField>
-                        <FormField label="排序">
-                            <input v-model="epSort" type="number" class="input input-sm num w-full" />
                         </FormField>
                     </div>
                 </EditorSection>

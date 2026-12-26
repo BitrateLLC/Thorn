@@ -184,7 +184,6 @@ async function publishNode(node: NodeView) {
             fingerprint: null,
             skip_cert_verify: false,
             rate_multiplier: 1,
-            sort_order: props.endpoints.length + 1,
             enabled: true,
             client_overrides: {},
             remark: '',
