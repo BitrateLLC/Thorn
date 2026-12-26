@@ -201,7 +201,7 @@ const sessionOptions = [
         <ModuleHeader title="系统设置" />
 
         <main class="page-shell flex flex-1 flex-col pt-4 pb-5">
-            <div class="flex flex-col gap-4 lg:flex-row lg:items-start">
+            <div class="flex flex-1 flex-col gap-4 lg:flex-row lg:items-start">
                 <!-- 左侧分类 -->
                 <aside class="panel shrink-0 p-1.5 lg:sticky lg:top-4 lg:w-48">
                     <nav class="flex flex-row gap-1 overflow-x-auto lg:flex-col">
@@ -236,7 +236,7 @@ const sessionOptions = [
                 <div
                     ref="scrollBox"
                     class="flex w-full min-w-0 flex-1 flex-col gap-4"
-                    :class="{ 'lg:max-w-2xl': active !== 'templates' }">
+                    :class="active === 'templates' ? 'lg:self-stretch' : 'lg:max-w-2xl'">
                     <!-- 模板管理有自己的标题和保存按钮 -->
                     <div
                         v-if="active !== 'templates'"

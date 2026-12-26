@@ -209,5 +209,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-    <div ref="host" class="overflow-hidden rounded-lg border border-base-300" :style="{ height: minHeight }" />
+    <!-- 编辑器绝对定位，不会撑高外框；父级用 flex-1 就能让它占满剩余高度 -->
+    <div class="relative overflow-hidden rounded-lg border border-base-300" :style="{ minHeight }">
+        <div ref="host" class="absolute inset-0" />
+    </div>
 </template>

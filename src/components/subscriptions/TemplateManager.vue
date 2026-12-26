@@ -105,10 +105,29 @@ onMounted(load)
 </script>
 
 <template>
-    <div class="flex flex-col gap-5">
+    <div class="flex flex-1 flex-col gap-4">
         <!-- 区块标题 -->
-        <div>
-            <h2 class="text-[16px] font-semibold">订阅模板</h2>
+        <div class="flex min-h-8 items-center justify-between gap-3">
+            <h2 class="text-[16px] font-semibold">
+                订阅模板
+                <span v-if="dirty" class="ml-1.5 text-[11.5px] font-normal text-warning">未保存</span>
+            </h2>
+            <div v-if="canWrite && selectedType" class="flex items-center gap-2">
+                <button
+                    type="button"
+                    class="btn btn-ghost btn-sm h-8 min-h-8 px-3 text-[12px] font-normal"
+                    :disabled="saving"
+                    @click="reset">
+                    恢复默认
+                </button>
+                <button
+                    type="button"
+                    class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]"
+                    :disabled="saving || !dirty"
+                    @click="save">
+                    保存模板
+                </button>
+            </div>
         </div>
 
         <!-- 客户端标签 -->
@@ -128,43 +147,18 @@ onMounted(load)
             </button>
         </div>
 
-        <!-- 编辑器 -->
-        <div class="flex flex-col gap-2">
-            <div class="flex items-center justify-between gap-3">
-                <div class="text-[13px] font-medium">
-                    {{ label(selectedType) }} 订阅模板
-                    <span v-if="dirty" class="ml-1.5 text-[11.5px] font-normal text-warning">未保存</span>
-                </div>
-                <div v-if="canWrite" class="flex items-center gap-2">
-                    <button
-                        type="button"
-                        class="btn btn-ghost btn-sm h-8 min-h-8 px-3 text-[12px] font-normal"
-                        :disabled="saving"
-                        @click="reset">
-                        恢复默认
-                    </button>
-                    <button
-                        type="button"
-                        class="btn btn-primary btn-sm h-8 min-h-8 px-3.5 text-[12px]"
-                        :disabled="saving || !dirty"
-                        @click="save">
-                        保存模板
-                    </button>
-                </div>
-            </div>
-
-            <CodeEditor
-                v-if="selectedType"
-                :model-value="draft"
-                :language="language"
-                :readonly="!canWrite"
-                @update:model-value="
-                    (v: string) => {
-                        draft = v
-                        dirty = v !== (current?.content ?? '')
-                    }
-                " />
-        </div>
+        <CodeEditor
+            v-if="selectedType"
+            class="flex-1"
+            :model-value="draft"
+            :language="language"
+            :readonly="!canWrite"
+            @update:model-value="
+                (v: string) => {
+                    draft = v
+                    dirty = v !== (current?.content ?? '')
+                }
+            " />
 
         <p v-if="loading" class="sub">模板加载中…</p>
         <p v-else-if="templates.length === 0" class="sub">暂无可用模板（需要订阅模块权限）。</p>
