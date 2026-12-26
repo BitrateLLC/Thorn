@@ -40,6 +40,24 @@ export const termName = (months: number) =>
 export const orderTitle = (planName: string, months: number) =>
     months > 0 ? `${planName} · ${tn('portal.term.months', months)}` : planName
 
+const ORDER_STATUS = ['paid', 'pending', 'cancelled', 'refunded']
+export const orderStatusText = (status: string) =>
+    ORDER_STATUS.includes(status) ? t(`portal.order.${status}`) : status
+
+const SUB_STATUS = ['expired', 'quota_exceeded', 'suspended']
+/** 订阅为什么不可用；正常时为空 */
+export function subscriptionIssue(
+    s: Pick<UserSubscriptionView, 'effective_active' | 'status' | 'expires_at'>,
+): string {
+    if (s.effective_active) return ''
+    // 状态仍是 active 却不可用，说明是到期或流量用完
+    if (s.status === 'active') {
+        const expired = s.expires_at !== null && s.expires_at * 1000 <= Date.now()
+        return t(expired ? 'portal.sub.expired' : 'portal.sub.quota_exceeded')
+    }
+    return SUB_STATUS.includes(s.status) ? t(`portal.sub.${s.status}`) : s.status
+}
+
 /** 价格后面的单位：月、30 天、永久 */
 export function pricePeriod(plan: Pick<SubPlanView, 'billing' | 'duration_days'>): string {
     if (plan.billing.mode === 'monthly') return t('portal.term.month')

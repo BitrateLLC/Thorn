@@ -9,11 +9,19 @@ import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import Select from '../../components/ui/Select.vue'
 import RowActions from '../../components/ui/RowActions.vue'
-import type { CreateUserReq, PermissionGroupView, UpdateUserReq, UserView } from '../../shared/api/models'
+import type {
+    CreateUserReq,
+    PermissionGroupView,
+    UpdateUserReq,
+    UserSubscriptionView,
+    UserView,
+} from '../../shared/api/models'
 import { iamApi } from '../../shared/api/modules/iam'
 import { signinApi } from '../../shared/api/modules/signin'
+import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { findModule } from '../../shared/constants/modules'
-import { formatTimeAgo } from '../../shared/utils/format'
+import { formatBytes, formatTimeAgo } from '../../shared/utils/format'
+import { subscriptionIssue } from '../../shared/utils/plan'
 
 const route = useRoute()
 const router = useRouter()
@@ -29,6 +37,8 @@ const childId = computed(() => route.meta.child || 'list')
 
 const users = ref<UserView[]>([])
 const groups = ref<PermissionGroupView[]>([])
+/** 每个用户最多一条订阅，按用户 ID 索引；没读到时为 null */
+const subs = ref<Map<number, UserSubscriptionView> | null>(null)
 
 /** 权限组筛选下拉选项 */
 const groupFilterOptions = computed(() => [
@@ -36,12 +46,32 @@ const groupFilterOptions = computed(() => [
     ...groups.value.map((g) => ({ value: g.id, label: g.name })),
 ])
 
+/** 套餐筛选只列出有人在用的套餐 */
+const planFilterOptions = computed(() => {
+    const plans = new Map<number, string>()
+    for (const s of subs.value?.values() ?? []) {
+        if (s.plan_id !== null) plans.set(s.plan_id, s.plan_name ?? `#${s.plan_id}`)
+    }
+    return [
+        { value: 'all', label: '全部套餐' },
+        { value: 'none', label: '未订阅' },
+        ...[...plans].map(([value, label]) => ({ value, label })),
+    ]
+})
+
+function subDetail(s: UserSubscriptionView): string {
+    const expiry = s.expires_at ? `${new Date(s.expires_at * 1000).toLocaleDateString('zh-CN')} 到期` : '永久有效'
+    const limit = s.traffic_limit_bytes ? formatBytes(s.traffic_limit_bytes) : '不限'
+    return `${expiry} · ${formatBytes(s.used_up + s.used_down)} / ${limit}`
+}
+
 const loading = ref(false)
 const saving = ref(false)
 
 // Filters
 const search = ref('')
 const filterGroupId = ref<number | 'all'>('all')
+const filterPlanId = ref<number | 'all' | 'none'>('all')
 
 // Modals
 const userModalOpen = ref(false)
@@ -50,11 +80,16 @@ const editingUser = ref<UserView | null>(null)
 const canCreateUser = computed(() => hasPermission('users:create'))
 const canUpdateUser = computed(() => hasPermission('users:update'))
 const canDeleteUser = computed(() => hasPermission('users:delete'))
+const canReadSubs = computed(() => hasPermission('orders:read'))
 
 const filteredUsers = computed(() => {
     const q = search.value.trim().toLowerCase()
     return users.value.filter((u) => {
         if (filterGroupId.value !== 'all' && u.group_id !== filterGroupId.value) return false
+        if (subs.value && filterPlanId.value !== 'all') {
+            const sub = subs.value.get(u.id)
+            if (filterPlanId.value === 'none' ? sub : sub?.plan_id !== filterPlanId.value) return false
+        }
         if (!q) return true
         return (
             u.username.toLowerCase().includes(q) ||
@@ -71,15 +106,18 @@ async function refreshAll() {
         const canReadUsers = hasPermission('users:read')
         const canReadGroups =
             hasPermission('groups:read') || hasPermission('users:create') || hasPermission('users:update')
-        const [uRes, gRes] = await Promise.allSettled([
+        const [uRes, gRes, sRes] = await Promise.allSettled([
             canReadUsers ? iamApi.listUsers() : Promise.resolve([] as UserView[]),
             canReadGroups ? iamApi.listGroups() : Promise.resolve([] as PermissionGroupView[]),
+            canReadSubs.value ? subscriptionApi.listUserSubscriptions() : Promise.resolve(null),
         ])
         const errors: string[] = []
         if (uRes.status === 'fulfilled') users.value = uRes.value
         else errors.push(uRes.reason instanceof Error ? uRes.reason.message : String(uRes.reason))
         if (gRes.status === 'fulfilled') groups.value = gRes.value
         else errors.push(gRes.reason instanceof Error ? gRes.reason.message : String(gRes.reason))
+        if (sRes.status === 'fulfilled') subs.value = sRes.value && new Map(sRes.value.map((s) => [s.user_id, s]))
+        else errors.push(sRes.reason instanceof Error ? sRes.reason.message : String(sRes.reason))
 
         if (errors.length > 0) {
             pushToast('error', `加载用户数据失败: ${errors[0]}`)
@@ -226,6 +264,7 @@ onMounted(() => {
                         class="input input-sm h-9 text-[13.5px] w-48 sm:w-60"
                         placeholder="搜索用户名 / 名称 / 邮箱" />
                     <Select v-model="filterGroupId" size="md" class="w-48" :options="groupFilterOptions" />
+                    <Select v-if="subs" v-model="filterPlanId" size="md" class="w-48" :options="planFilterOptions" />
                     <button
                         v-if="canCreateUser"
                         type="button"
@@ -241,6 +280,7 @@ onMounted(() => {
                             <tr>
                                 <th class="th">用户</th>
                                 <th class="th">所属权限组</th>
+                                <th v-if="canReadSubs" class="th">订阅套餐</th>
                                 <th class="th">状态</th>
                                 <th class="th">最近登录</th>
                                 <th class="th">备注</th>
@@ -274,7 +314,7 @@ onMounted(() => {
                                         </div>
                                     </div>
                                 </td>
-                                <td class="td">
+                                <td class="td whitespace-nowrap">
                                     <div class="flex items-center gap-1.5">
                                         <span class="text-[14px]">{{ u.group_name }}</span>
                                         <span
@@ -287,6 +327,24 @@ onMounted(() => {
                                             {{ u.group_is_admin ? '管理员组' : '普通组' }}
                                         </span>
                                     </div>
+                                </td>
+                                <td v-if="canReadSubs" class="td whitespace-nowrap">
+                                    <template v-for="s in [subs?.get(u.id)]" :key="s?.id">
+                                        <template v-if="s">
+                                            <div class="flex items-center gap-1.5">
+                                                <span class="text-[14px]">{{ s.plan_name ?? '未绑定套餐' }}</span>
+                                                <span
+                                                    v-if="!s.effective_active"
+                                                    class="inline-flex items-center rounded bg-error/10 px-1.5 py-0.5 text-[12.5px] font-medium text-error">
+                                                    {{ subscriptionIssue(s) }}
+                                                </span>
+                                            </div>
+                                            <div class="num text-[13px] text-base-content/50">{{ subDetail(s) }}</div>
+                                        </template>
+                                        <span v-else class="text-[13px] text-base-content/50">
+                                            {{ subs ? '未订阅' : '—' }}
+                                        </span>
+                                    </template>
                                 </td>
                                 <td class="td">
                                     <span

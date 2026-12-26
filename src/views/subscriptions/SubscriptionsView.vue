@@ -30,7 +30,16 @@ import { machineApi } from '../../shared/api/modules/machines'
 import { nodeApi } from '../../shared/api/modules/nodes'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { formatBytes, formatTimeAgo } from '../../shared/utils/format'
-import { MAX_MONTHS, discountText, orderTitle, pricePeriod, resetText, trafficText } from '../../shared/utils/plan'
+import {
+    MAX_MONTHS,
+    discountText,
+    orderStatusText,
+    orderTitle,
+    pricePeriod,
+    resetText,
+    subscriptionIssue,
+    trafficText,
+} from '../../shared/utils/plan'
 import Select from '../../components/ui/Select.vue'
 
 const route = useRoute()
@@ -884,8 +893,12 @@ const grantPlanOptions = computed(() =>
                                 <td class="num">{{ ep.rate_multiplier }}x</td>
                                 <td>
                                     <span
-                                        class="chip text-[11px]"
-                                        :class="ep.enabled ? 'text-success' : 'text-base-content/45'">
+                                        class="rounded-md px-2 py-0.5 text-[11.5px] whitespace-nowrap"
+                                        :class="
+                                            ep.enabled
+                                                ? 'bg-success/10 text-success'
+                                                : 'bg-base-content/[0.06] text-base-content/60'
+                                        ">
                                         {{ ep.enabled ? '启用' : '停用' }}
                                     </span>
                                 </td>
@@ -990,10 +1003,16 @@ const grantPlanOptions = computed(() =>
 
                     <div class="mt-auto flex items-center justify-between pt-2">
                         <div class="flex gap-1.5">
-                            <span class="chip text-[10px]" :class="p.enabled ? 'text-success' : 'text-error'">
+                            <span
+                                class="rounded-md px-2 py-0.5 text-[11.5px]"
+                                :class="p.enabled ? 'bg-success/10 text-success' : 'bg-error/10 text-error'">
                                 {{ p.enabled ? '启用' : '停用' }}
                             </span>
-                            <span class="chip text-[10px]" :class="p.visible ? 'text-info' : 'text-base-content/50'">
+                            <span
+                                class="rounded-md px-2 py-0.5 text-[11.5px]"
+                                :class="
+                                    p.visible ? 'bg-info/10 text-info' : 'bg-base-content/[0.06] text-base-content/60'
+                                ">
                                 {{ p.visible ? '前台可见' : '隐藏' }}
                             </span>
                         </div>
@@ -1073,9 +1092,11 @@ const grantPlanOptions = computed(() =>
                                 <td class="num text-[11.5px]">{{ formatExpiry(s.expires_at) }}</td>
                                 <td>
                                     <span
-                                        class="chip text-[11px]"
-                                        :class="s.effective_active ? 'text-success' : 'text-error'">
-                                        {{ s.effective_active ? '生效中' : s.status }}
+                                        class="rounded-md px-2 py-0.5 text-[11.5px] whitespace-nowrap"
+                                        :class="
+                                            s.effective_active ? 'bg-success/10 text-success' : 'bg-error/10 text-error'
+                                        ">
+                                        {{ subscriptionIssue(s) || '生效中' }}
                                     </span>
                                 </td>
                                 <td class="text-right">
@@ -1144,15 +1165,15 @@ const grantPlanOptions = computed(() =>
                                 <td class="num text-[12px]">{{ o.payment_provider }}</td>
                                 <td>
                                     <span
-                                        class="chip text-[11px]"
+                                        class="rounded-md px-2 py-0.5 text-[11.5px] whitespace-nowrap"
                                         :class="
                                             o.status === 'paid'
-                                                ? 'text-success'
+                                                ? 'bg-success/10 text-success'
                                                 : o.status === 'pending'
-                                                  ? 'text-warning'
-                                                  : 'text-base-content/50'
+                                                  ? 'bg-warning/10 text-warning'
+                                                  : 'bg-base-content/[0.06] text-base-content/60'
                                         ">
-                                        {{ o.status }}
+                                        {{ orderStatusText(o.status) }}
                                     </span>
                                 </td>
                                 <td class="sub num text-[12px]">{{ formatTimeAgo(o.created_at) }}</td>
