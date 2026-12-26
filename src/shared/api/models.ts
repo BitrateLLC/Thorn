@@ -663,6 +663,10 @@ export interface CouponView {
     /** percent：value 为折扣百分比；amount：value 为减免的分 */
     kind: 'percent' | 'amount'
     value: number
+    /** amount 时：每个月都减，而不是整单减一次 */
+    per_month: boolean
+    /** 只优惠前几个月；为空表示买多久优惠多久 */
+    max_months: number | null
     /** 为空表示所有套餐 */
     plan_ids: number[]
     max_uses: number | null
@@ -685,6 +689,8 @@ export interface CouponQuoteView {
     original_cents: number
     discount_cents: number
     amount_cents: number
+    /** 只优惠了前几个月时，是几个月 */
+    only_months: number | null
     /** 所选时长已有长期折扣，而这个优惠码不能叠加：不减钱，下单也不能带上 */
     blocked_by_term: boolean
 }

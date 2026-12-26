@@ -318,6 +318,10 @@ pub struct CouponView {
     /// `percent` (value = percentage off) or `amount` (value = cents off)
     pub kind: String,
     pub value: i64,
+    /// An `amount` coupon takes `value` off every month instead of once per order.
+    pub per_month: bool,
+    /// Only the first this many months of an order are discounted; `None` means all.
+    pub max_months: Option<i64>,
     /// Empty means every plan.
     pub plan_ids: Vec<i64>,
     pub max_uses: Option<i64>,
@@ -340,6 +344,10 @@ pub struct SaveCouponReq {
     pub name: String,
     pub kind: String,
     pub value: i64,
+    #[serde(default)]
+    pub per_month: bool,
+    #[serde(default)]
+    pub max_months: Option<i64>,
     #[serde(default)]
     pub plan_ids: Vec<i64>,
     #[serde(default)]
@@ -371,6 +379,8 @@ pub struct CouponQuoteView {
     pub original_cents: i64,
     pub discount_cents: i64,
     pub amount_cents: i64,
+    /// Set when only the first this many months of the order are discounted.
+    pub only_months: Option<i64>,
     /// The chosen term already has a discount this coupon does not combine with, so it
     /// takes nothing off and an order cannot use it.
     pub blocked_by_term: bool,

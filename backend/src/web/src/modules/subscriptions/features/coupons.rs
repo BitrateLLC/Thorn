@@ -17,6 +17,8 @@ fn to_view(c: CouponEntity) -> CouponView {
         name: c.name,
         kind: c.kind,
         value: c.value,
+        per_month: c.per_month,
+        max_months: c.max_months,
         plan_ids: c.plan_ids,
         max_uses: c.max_uses,
         per_user_limit: c.per_user_limit,
@@ -65,6 +67,13 @@ fn validate(state: &AppState, req: SaveCouponReq) -> AppResult<CouponFields> {
             other => Ok(other),
         }
     };
+    // A discount taken once per order does not depend on its months.
+    let per_month = req.kind == "amount" && req.per_month;
+    let max_months = if req.kind == "percent" || per_month {
+        positive(req.max_months, "优惠月数")?
+    } else {
+        None
+    };
     let max_uses = positive(req.max_uses, "总使用次数")?;
     let per_user_limit = positive(req.per_user_limit, "每人使用次数")?;
     let starts_at = req.starts_at.filter(|&t| t > 0);
@@ -85,6 +94,8 @@ fn validate(state: &AppState, req: SaveCouponReq) -> AppResult<CouponFields> {
         name,
         kind: req.kind,
         value: req.value,
+        per_month,
+        max_months,
         plan_ids,
         max_uses,
         per_user_limit,
@@ -135,22 +146,35 @@ pub fn delete_coupon(state: &AppState, id: i64) -> AppResult<()> {
     Ok(())
 }
 
-/// How much a coupon takes off a price.
-pub(super) fn discount_for(coupon: &CouponEntity, price_cents: i64) -> i64 {
-    let off = match coupon.kind.as_str() {
-        "percent" => price_cents * coupon.value.clamp(0, 100) / 100,
-        _ => coupon.value,
-    };
-    off.clamp(0, price_cents)
+/// How many of an order's months a coupon discounts. A plan sold once counts as one month.
+fn covered_months(coupon: &CouponEntity, months: i64) -> i64 {
+    let months = months.max(1);
+    coupon.max_months.map_or(months, |max| max.clamp(1, months))
 }
 
-/// Whether the chosen term already has a discount this coupon does not combine with.
+/// How much a coupon takes off an order of `months` months that costs `price_cents`.
+fn discount_for(coupon: &CouponEntity, price_cents: i64, months: i64) -> i64 {
+    let covered = covered_months(coupon, months);
+    let covered_price = price_cents * covered / months.max(1);
+    let off = match coupon.kind.as_str() {
+        "percent" => covered_price * coupon.value.clamp(0, 100) / 100,
+        _ if coupon.per_month => coupon.value.saturating_mul(covered),
+        _ => coupon.value,
+    };
+    off.clamp(0, covered_price)
+}
+
+/// Whether the chosen term already has a discount this coupon does not combine with. A
+/// coupon that makes the whole order free has nothing to combine with.
 pub(super) fn blocked_by_term(coupon: &CouponEntity, billing: &PlanBilling, months: i64) -> bool {
-    !coupon.stackable && billing.percent_off(months) > 0
+    let free = coupon.kind == "percent"
+        && coupon.value >= 100
+        && covered_months(coupon, months) == months.max(1);
+    !coupon.stackable && !free && billing.percent_off(months) > 0
 }
 
 /// Looks up a code and checks that this user may use it on this plan now. `price_cents` is
-/// what the order costs before the coupon.
+/// what the order of `months` months costs before the coupon.
 /// Returns the coupon and the discount. The usage limits are checked again when the
 /// order is inserted, inside its transaction.
 pub(super) fn resolve_coupon(
@@ -158,6 +182,7 @@ pub(super) fn resolve_coupon(
     user_id: i64,
     plan: &SubPlanEntity,
     price_cents: i64,
+    months: i64,
     raw_code: &str,
 ) -> AppResult<(CouponEntity, i64)> {
     let code = normalize_code(raw_code);
@@ -187,7 +212,7 @@ pub(super) fn resolve_coupon(
     {
         return Err(AppError::conflict("你已用过这个优惠码"));
     }
-    let discount = discount_for(&coupon, price_cents);
+    let discount = discount_for(&coupon, price_cents, months);
     Ok((coupon, discount))
 }
 
@@ -203,14 +228,16 @@ pub fn quote_coupon(
     let billing = PlanBilling::of(&plan);
     let months = billing.check_months(req.months)?;
     let price = billing.price(plan.price_cents, months);
-    let (coupon, discount) = resolve_coupon(state, user_id, &plan, price, &req.code)?;
+    let (coupon, discount) = resolve_coupon(state, user_id, &plan, price, months, &req.code)?;
     let blocked = blocked_by_term(&coupon, &billing, months);
     let discount = if blocked { 0 } else { discount };
+    let covered = covered_months(&coupon, months);
     Ok(CouponQuoteView {
         code: coupon.code,
         original_cents: price,
         discount_cents: discount,
         amount_cents: price - discount,
+        only_months: (covered < months).then_some(covered),
         blocked_by_term: blocked,
     })
 }
@@ -226,6 +253,8 @@ mod tests {
             name: String::new(),
             kind: kind.into(),
             value,
+            per_month: false,
+            max_months: None,
             plan_ids: vec![],
             max_uses: None,
             per_user_limit: None,
@@ -241,10 +270,46 @@ mod tests {
 
     #[test]
     fn discounts_never_exceed_the_price() {
-        assert_eq!(discount_for(&coupon("percent", 20), 9900), 1980);
-        assert_eq!(discount_for(&coupon("percent", 100), 9900), 9900);
-        assert_eq!(discount_for(&coupon("percent", 33), 1), 0);
-        assert_eq!(discount_for(&coupon("amount", 500), 9900), 500);
-        assert_eq!(discount_for(&coupon("amount", 50_000), 9900), 9900);
+        assert_eq!(discount_for(&coupon("percent", 20), 9900, 0), 1980);
+        assert_eq!(discount_for(&coupon("percent", 100), 9900, 0), 9900);
+        assert_eq!(discount_for(&coupon("percent", 33), 1, 0), 0);
+        assert_eq!(discount_for(&coupon("amount", 500), 9900, 0), 500);
+        assert_eq!(discount_for(&coupon("amount", 50_000), 9900, 0), 9900);
+    }
+
+    #[test]
+    fn discounts_follow_the_months_bought() {
+        let year = 14_000 * 12;
+        assert_eq!(discount_for(&coupon("amount", 14_000), year, 12), 14_000);
+        let mut monthly = coupon("amount", 14_000);
+        monthly.per_month = true;
+        assert_eq!(discount_for(&monthly, year, 12), year);
+        assert_eq!(discount_for(&monthly, 14_000, 0), 14_000);
+        // Already 20% off: the coupon cannot take off more than what is left.
+        assert_eq!(discount_for(&monthly, year * 8 / 10, 12), year * 8 / 10);
+        monthly.max_months = Some(3);
+        assert_eq!(discount_for(&monthly, year, 12), 14_000 * 3);
+
+        let mut free = coupon("percent", 100);
+        free.max_months = Some(1);
+        assert_eq!(discount_for(&free, 14_000, 1), 14_000);
+        assert_eq!(discount_for(&free, year, 12), 14_000);
+        free.max_months = Some(24);
+        assert_eq!(discount_for(&free, year, 12), year);
+    }
+
+    #[test]
+    fn only_a_free_order_ignores_the_term_discount() {
+        let billing: PlanBilling = serde_json::from_value(serde_json::json!({
+            "mode": "monthly", "month_options": [1, 12],
+            "discounts": [{ "months": 12, "percent_off": 20 }]
+        }))
+        .unwrap();
+        let mut free = coupon("percent", 100);
+        assert!(!blocked_by_term(&free, &billing, 12));
+        free.max_months = Some(1);
+        assert!(!blocked_by_term(&free, &billing, 1));
+        assert!(blocked_by_term(&free, &billing, 12));
+        assert!(blocked_by_term(&coupon("percent", 50), &billing, 12));
     }
 }

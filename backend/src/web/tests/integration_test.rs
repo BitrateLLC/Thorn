@@ -57,7 +57,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 25);
+    assert_eq!(first.last().unwrap().version, 26);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());
@@ -5791,6 +5791,23 @@ async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
     }))
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
+
+    // Months a coupon covers: the first one free, or an amount off every month.
+    for (body, months, amount, only) in [
+        (json!({ "code": "FREE1", "kind": "percent", "value": 100, "max_months": 1 }), 5, 4000, json!(1)),
+        (json!({ "code": "EACH", "kind": "amount", "value": 300, "per_month": true }), 5, 3500, Value::Null),
+        (json!({ "code": "ONCE", "kind": "amount", "value": 300, "max_months": 1 }), 5, 4700, Value::Null),
+        (json!({ "code": "FREE12", "kind": "percent", "value": 100, "max_months": 12 }), 12, 0, Value::Null),
+    ] {
+        let coupons = "/api/v1/subscriptions/coupons";
+        let (status, saved) = authed_call(&app, "POST", coupons, &admin, body.clone()).await;
+        assert_eq!(status, StatusCode::CREATED, "{saved}");
+        let ask = json!({ "code": body["code"], "plan_id": monthly["id"], "months": months });
+        let (_, quote) =
+            authed_call(&app, "POST", "/api/v1/portal/coupons/quote", &alice, ask).await;
+        assert_eq!(quote["amount_cents"], amount, "{quote}");
+        assert_eq!(quote["only_months"], only, "{quote}");
+    }
 
     // 8 months reach the 6-month discount; a stackable coupon comes off the discounted price.
     let (status, _) = order(json!({ "plan_id": monthly["id"] })).await;

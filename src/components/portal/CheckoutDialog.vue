@@ -462,6 +462,9 @@ function close() {
                         <dt class="min-w-0 truncate">
                             {{ t('portal.checkout.discount') }}
                             <span class="num ml-1 rounded bg-success/12 px-1.5 py-0.5 text-[12px]">{{ applied.code }}</span>
+                            <span v-if="applied.only_months" class="ml-1.5 text-[13px]">
+                                {{ tn('portal.checkout.onlyMonths', applied.only_months) }}
+                            </span>
                         </dt>
                         <dd class="num shrink-0 font-medium">
                             −{{ formatPrice(applied.discount_cents, plan.currency) }}

@@ -150,6 +150,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0025_coupon_stacking",
         sql: include_str!("../../../migrations/0025_coupon_stacking.sql"),
     },
+    Migration {
+        version: 26,
+        name: "0026_coupon_months",
+        sql: include_str!("../../../migrations/0026_coupon_months.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -177,6 +182,11 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 25,
         name: "0025_coupon_stacking",
         sql: include_str!("../../../migrations/postgres/0025_coupon_stacking.sql"),
+    },
+    Migration {
+        version: 26,
+        name: "0026_coupon_months",
+        sql: include_str!("../../../migrations/postgres/0026_coupon_months.sql"),
     },
 ];
 

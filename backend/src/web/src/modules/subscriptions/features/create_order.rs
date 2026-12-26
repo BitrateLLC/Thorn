@@ -37,7 +37,9 @@ pub async fn create_order(
         return Err(AppError::conflict("你的这个套餐永久有效，不需要续费"));
     }
     let coupon = match req.coupon_code.as_deref().map(str::trim) {
-        Some(code) if !code.is_empty() => Some(resolve_coupon(state, user.id, &plan, price, code)?),
+        Some(code) if !code.is_empty() => {
+            Some(resolve_coupon(state, user.id, &plan, price, months, code)?)
+        }
         _ => None,
     };
     if coupon

@@ -1,5 +1,5 @@
 import { t, tn } from '../../i18n'
-import type { PlanBilling, SubPlanView, TrafficReset, UserSubscriptionView } from '../api/models'
+import type { CouponView, PlanBilling, SubPlanView, TrafficReset, UserSubscriptionView } from '../api/models'
 import { formatBytes } from './format'
 
 /** 一次最多买几个月，与后端一致 */
@@ -25,6 +25,23 @@ export function termPrice(priceCents: number, billing: PlanBilling, months: numb
     const full = priceCents * months
     const saved = Math.floor((full * tier.percent_off) / 100)
     return { full, off: tier.percent_off, saved, amount: full - saved }
+}
+
+/** 优惠码能减多少，算法与后端一致；和长期折扣冲突、用不了时返回 null */
+export function couponOff(
+    coupon: Pick<CouponView, 'kind' | 'value' | 'per_month' | 'max_months' | 'stackable'>,
+    price: { off: number; amount: number },
+    months: number,
+): number | null {
+    const covered = Math.min(coupon.max_months ?? months, months)
+    const free = coupon.kind === 'percent' && coupon.value >= 100 && covered === months
+    if (price.off > 0 && !coupon.stackable && !free) return null
+    const base = Math.floor((price.amount * covered) / months)
+    const off =
+        coupon.kind === 'percent'
+            ? Math.floor((base * coupon.value) / 100)
+            : coupon.value * (coupon.per_month ? covered : 1)
+    return Math.min(off, base)
 }
 
 /** 中文说「几折」，英文说减百分之几 */

@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useAuth } from '../../composables/useAuth'
 import { useConfirm } from '../../composables/useConfirm'
 import { useToast } from '../../composables/useToast'
 import type { CouponView, SaveCouponReq, SubPlanView } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
+import { MAX_MONTHS, couponOff, termPrice } from '../../shared/utils/plan'
+import { formatPrice } from '../../shared/utils/price'
 import ModalShell from '../layout/ModalShell.vue'
-import Switch from '../ui/Switch.vue'
 import RowActions from '../ui/RowActions.vue'
+import Segmented from '../ui/Segmented.vue'
+import Switch from '../ui/Switch.vue'
 
 /**
  * 优惠管理：优惠码列表与编辑弹窗。
@@ -36,10 +39,22 @@ onMounted(() => void reload())
 
 const planName = (id: number) => props.plans.find((p) => p.id === id)?.name ?? `#${id}`
 
-function discountText(c: Pick<CouponView, 'kind' | 'value'>): string {
-    if (c.kind === 'percent') return c.value === 100 ? '免费' : `${10 - c.value / 10} 折`
-    return `减 ¥${(c.value / 100).toFixed(2)}`
+function discountText(c: CouponView): string {
+    if (c.kind === 'percent') {
+        if (c.value >= 100) return c.max_months ? `免费 ${c.max_months} 个月` : '免费'
+        return `${Number((10 - c.value / 10).toFixed(1))} 折`
+    }
+    return `${c.per_month ? '每月' : '整单'}减 ¥${(c.value / 100).toFixed(2)}`
 }
+
+/** 优惠下面的补充：只优惠前几个月、能不能叠加 */
+const discountNotes = (c: CouponView) =>
+    [
+        c.max_months && !(c.kind === 'percent' && c.value >= 100) ? `仅前 ${c.max_months} 个月` : '',
+        c.stackable ? '可叠加长期折扣' : '',
+    ]
+        .filter(Boolean)
+        .join(' · ')
 
 function dateText(ts: number | null): string {
     return ts ? new Date(ts * 1000).toLocaleDateString('zh-CN') : ''
@@ -69,12 +84,18 @@ const editing = ref<CouponView | null>(null)
 const saving = ref(false)
 const code = ref('')
 const name = ref('')
-const kind = ref<'percent' | 'amount'>('percent')
-/** 折扣：percent 时填几折（如 8 折），amount 时填减免金额（元） */
-const amountText = ref('')
+/** 数字输入框填了内容时，v-model 给的是数字 */
+type NumberText = string | number
+/** 免费在后端就是减 100% */
+type Mode = 'percent' | 'amount' | 'free'
+const mode = ref<Mode>('percent')
+const zhe = ref<NumberText>('')
+const yuan = ref<NumberText>('')
+const amountPer = ref<'month' | 'order'>('month')
+const months = ref<NumberText>('')
 const planIds = ref<number[]>([])
-const maxUses = ref('')
-const perUser = ref('1')
+const maxUses = ref<NumberText>('')
+const perUser = ref<NumberText>('1')
 const startsDate = ref('')
 const expiresDate = ref('')
 const stackable = ref(false)
@@ -97,8 +118,11 @@ function openCreate() {
     editing.value = null
     code.value = ''
     name.value = ''
-    kind.value = 'percent'
-    amountText.value = '8'
+    mode.value = 'percent'
+    zhe.value = '8'
+    yuan.value = ''
+    amountPer.value = 'month'
+    months.value = ''
     planIds.value = []
     maxUses.value = ''
     perUser.value = '1'
@@ -113,8 +137,12 @@ function openEdit(c: CouponView) {
     editing.value = c
     code.value = c.code
     name.value = c.name
-    kind.value = c.kind
-    amountText.value = c.kind === 'percent' ? String((100 - c.value) / 10) : (c.value / 100).toFixed(2)
+    const free = c.kind === 'percent' && c.value >= 100
+    mode.value = free ? 'free' : c.kind
+    zhe.value = c.kind === 'percent' && !free ? String((100 - c.value) / 10) : ''
+    yuan.value = c.kind === 'amount' ? (c.value / 100).toFixed(2) : ''
+    amountPer.value = c.kind === 'amount' && !c.per_month ? 'order' : 'month'
+    months.value = c.max_months?.toString() ?? ''
     planIds.value = [...c.plan_ids]
     maxUses.value = c.max_uses?.toString() ?? ''
     perUser.value = c.per_user_limit?.toString() ?? ''
@@ -130,15 +158,56 @@ function togglePlan(id: number) {
     planIds.value = planIds.value.includes(id) ? planIds.value.filter((p) => p !== id) : [...planIds.value, id]
 }
 
-const preview = computed(() => {
-    const v = Number(amountText.value)
-    if (!Number.isFinite(v) || v <= 0) return ''
-    if (kind.value === 'percent') return v >= 10 ? '' : `原价 ¥100 的套餐实付 ¥${(v * 10).toFixed(2)}`
-    return `每单减 ¥${v.toFixed(2)}，不会减到 0 以下`
+// 免费码默认只送一个月，免得一张码买走好几年
+watch(mode, (now) => {
+    if (now === 'free' && String(months.value).trim() === '') months.value = '1'
 })
 
-function optionalCount(raw: string, what: string): number | null | undefined {
-    const t = raw.trim()
+/** 每月都算的优惠才有「优惠几个月」 */
+const usesMonths = computed(() => mode.value !== 'amount' || amountPer.value === 'month')
+
+/** 表单里的优惠；没填好时为 null */
+const discount = computed(() => {
+    const off = mode.value === 'free' ? 100 : Math.round(100 - Number(zhe.value) * 10)
+    const cents = Math.round(Number(yuan.value) * 100)
+    const filled = String(mode.value === 'amount' ? yuan.value : zhe.value).trim() !== ''
+    if (mode.value === 'amount' ? !filled || !(cents > 0) : mode.value === 'percent' && !(filled && off >= 1 && off < 100))
+        return null
+    const limit = Number(months.value)
+    return {
+        kind: mode.value === 'amount' ? ('amount' as const) : ('percent' as const),
+        value: mode.value === 'amount' ? cents : off,
+        per_month: mode.value === 'amount' && amountPer.value === 'month',
+        max_months: usesMonths.value && limit > 0 ? limit : null,
+    }
+})
+
+/** 拿一个适用的套餐算给管理员看：最短和最长时长各付多少 */
+const example = computed(() => {
+    const d = discount.value
+    const usable = props.plans.filter(
+        (p) => p.price_cents > 0 && (planIds.value.length === 0 || planIds.value.includes(p.id)),
+    )
+    const plan = usable.find((p) => p.billing.mode === 'monthly') ?? usable[0]
+    if (!d || !plan) return null
+    const options = plan.billing.mode === 'monthly' ? plan.billing.month_options : []
+    const terms = options.length > 1 ? [options[0], options[options.length - 1]] : options.length ? options : [0]
+    return {
+        name: plan.name,
+        rows: terms.map((n) => {
+            const price = termPrice(plan.price_cents, plan.billing, n)
+            const off = couponOff({ ...d, stackable: stackable.value }, price, Math.max(1, n))
+            return {
+                term: n ? `${n} 个月` : '',
+                before: formatPrice(price.amount, plan.currency),
+                after: off === null ? '' : formatPrice(price.amount - off, plan.currency),
+            }
+        }),
+    }
+})
+
+function optionalCount(raw: NumberText, what: string): number | null | undefined {
+    const t = String(raw).trim()
     if (t === '') return null
     const n = Number(t)
     if (!Number.isInteger(n) || n <= 0) {
@@ -149,20 +218,16 @@ function optionalCount(raw: string, what: string): number | null | undefined {
 }
 
 async function save() {
-    const v = Number(amountText.value)
-    let value: number
-    if (kind.value === 'percent') {
-        if (!Number.isFinite(v) || v < 0 || v >= 10) {
-            pushToast('warning', '折扣请填 0~9.9 之间的数字，例如 8 表示 8 折，0 表示免费')
-            return
-        }
-        value = Math.round(100 - v * 10)
-    } else {
-        if (!Number.isFinite(v) || v <= 0) {
-            pushToast('warning', '请填写减免金额')
-            return
-        }
-        value = Math.round(v * 100)
+    const d = discount.value
+    if (!d) {
+        pushToast('warning', mode.value === 'amount' ? '请填写减免金额' : '折扣请填 0.1~9.9，例如 8 表示 8 折')
+        return
+    }
+    const limit = usesMonths.value ? optionalCount(months.value, '优惠月数') : null
+    if (limit === undefined) return
+    if (mode.value === 'free' && limit === null) {
+        pushToast('warning', '请填写免费几个月')
+        return
     }
     const max = optionalCount(maxUses.value, '总使用次数')
     const per = optionalCount(perUser.value, '每人使用次数')
@@ -170,8 +235,8 @@ async function save() {
     const payload: SaveCouponReq = {
         code: code.value.trim(),
         name: name.value.trim(),
-        kind: kind.value,
-        value,
+        ...d,
+        max_months: limit,
         plan_ids: planIds.value,
         max_uses: max,
         per_user_limit: per,
@@ -255,7 +320,7 @@ defineExpose({ openCreate, reload })
                         </td>
                         <td>
                             <div class="font-medium">{{ discountText(c) }}</div>
-                            <div v-if="c.stackable" class="sub text-[12px]">可叠加长期折扣</div>
+                            <div v-if="discountNotes(c)" class="sub text-[12px]">{{ discountNotes(c) }}</div>
                         </td>
                         <td>
                             <span v-if="c.plan_ids.length === 0" class="sub">全部套餐</span>
@@ -329,43 +394,88 @@ defineExpose({ openCreate, reload })
 
             <div>
                 <span class="field-label">优惠方式</span>
-                <div class="flex flex-wrap items-center gap-2">
-                    <div class="glass-soft inline-flex gap-1 rounded-lg p-1">
-                        <button
-                            v-for="k in [
-                                { id: 'percent', label: '打折' },
-                                { id: 'amount', label: '减金额' },
-                            ] as const"
-                            :key="k.id"
-                            type="button"
-                            class="rounded-md px-3 py-1 text-[12.5px] transition-colors"
-                            :class="
-                                kind === k.id
-                                    ? 'bg-base-100 font-medium shadow-sm'
-                                    : 'text-base-content/60 hover:text-base-content'
-                            "
-                            @click="
-                                () => {
-                                    kind = k.id
-                                    amountText = k.id === 'percent' ? '8' : '10'
-                                }
-                            ">
-                            {{ k.label }}
-                        </button>
-                    </div>
-                    <div class="flex items-center gap-1.5">
-                        <span v-if="kind === 'amount'" class="text-[13px] text-base-content/60">减 ¥</span>
+                <Segmented
+                    v-model="mode"
+                    label="优惠方式"
+                    size="md"
+                    block
+                    :options="[
+                        { value: 'percent', label: '打折' },
+                        { value: 'amount', label: '减金额' },
+                        { value: 'free', label: '免费' },
+                    ]" />
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div v-if="mode === 'percent'">
+                    <label class="field-label" for="coupon-zhe">折扣</label>
+                    <label class="input input-sm flex w-full items-center gap-2">
                         <input
-                            v-model="amountText"
+                            id="coupon-zhe"
+                            v-model="zhe"
                             type="number"
-                            :step="kind === 'percent' ? 0.5 : 0.01"
-                            min="0"
-                            class="input input-sm num w-24" />
-                        <span v-if="kind === 'percent'" class="text-[13px] text-base-content/60">折</span>
+                            min="0.1"
+                            max="9.9"
+                            step="0.1"
+                            class="num grow"
+                            placeholder="8"
+                            required />
+                        <span class="text-base-content/50">折</span>
+                    </label>
+                </div>
+                <div v-else-if="mode === 'amount'">
+                    <label class="field-label" for="coupon-yuan">减免金额</label>
+                    <div class="flex items-center gap-2">
+                        <label class="input input-sm flex min-w-0 flex-1 items-center gap-2">
+                            <span class="text-base-content/50">¥</span>
+                            <input
+                                id="coupon-yuan"
+                                v-model="yuan"
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                class="num min-w-0 grow"
+                                placeholder="10"
+                                required />
+                        </label>
+                        <Segmented
+                            v-model="amountPer"
+                            label="怎么减"
+                            :options="[
+                                { value: 'month', label: '每月' },
+                                { value: 'order', label: '整单' },
+                            ]" />
                     </div>
                 </div>
-                <p v-if="preview" class="sub mt-1">{{ preview }}</p>
+                <div v-if="usesMonths">
+                    <label class="field-label" for="coupon-months">
+                        {{ mode === 'free' ? '免费时长' : '优惠前几个月' }}
+                    </label>
+                    <label class="input input-sm flex w-full items-center gap-2">
+                        <input
+                            id="coupon-months"
+                            v-model="months"
+                            type="number"
+                            min="1"
+                            :max="MAX_MONTHS"
+                            class="num grow"
+                            :placeholder="mode === 'free' ? '1' : '留空不限'"
+                            :required="mode === 'free'" />
+                        <span class="text-base-content/50">个月</span>
+                    </label>
+                </div>
             </div>
+
+            <dl v-if="example" class="flex flex-col gap-1.5 rounded-lg bg-base-200/70 px-3 py-2.5 text-[12.5px]">
+                <div v-for="row in example.rows" :key="row.term" class="flex items-baseline justify-between gap-4">
+                    <dt class="text-base-content/65">{{ example.name }} {{ row.term }}</dt>
+                    <dd v-if="row.after" class="num">
+                        <span class="mr-2 text-base-content/45 line-through">{{ row.before }}</span>
+                        <span class="font-medium">{{ row.after }}</span>
+                    </dd>
+                    <dd v-else class="text-warning">已有长期折扣，不能用</dd>
+                </div>
+            </dl>
 
             <div>
                 <span class="field-label">适用套餐（都不选表示全部套餐）</span>
