@@ -64,7 +64,7 @@ pub fn update_user(
         if user_id == actor.user.id && req.enabled && will_be_active_admin {
             let _ = state
                 .iam
-                .delete_other_sessions_for_user(user_id, &actor.session_token_hash);
+                .delete_other_sessions_for_user(user_id, actor.session_id);
         } else {
             let _ = state.iam.delete_sessions_for_user(user_id);
         }

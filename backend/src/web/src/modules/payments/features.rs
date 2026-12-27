@@ -8,7 +8,7 @@ use super::gateway::{
 };
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{ConfirmOrderReq, PaymentProviderInfo};
-use crate::modules::subscriptions::features::confirm_order_paid;
+use crate::modules::subscriptions::features::{confirm_order_paid, order_title};
 use crate::shared::errors::{AppError, AppResult};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -334,6 +334,34 @@ pub async fn handle_webhook(
     Ok(outcome.reply)
 }
 
+/// The buyer paid after their account was deleted. There is nothing to open up, but the money
+/// is there: the order says so, and the administrators are told to pay it back.
+fn settle_without_buyer(
+    state: &AppState,
+    order: &SubOrderEntity,
+    provider_trade_no: Option<&str>,
+) -> AppResult<()> {
+    tracing::warn!(order = %order.order_no, "an order was paid, but the account is deleted");
+    state
+        .subscriptions
+        .reopen_cancelled_order(&order.order_no)?;
+    state
+        .subscriptions
+        .mark_order_paid(&order.order_no, provider_trade_no)?;
+    let plan = state.subscriptions.require_plan(order.plan_id)?;
+    state.notify.order_paid(
+        &order.order_no,
+        &format!(
+            "{}（账户已删除，没有开通，需要退款）",
+            order.deleted_username
+        ),
+        &order_title(&plan.name, order.months),
+        order.amount_cents,
+        &order.currency,
+    );
+    Ok(())
+}
+
 async fn settle(state: &AppState, channel: &PaymentChannel, event: PaidEvent) -> AppResult<()> {
     let order = state.subscriptions.require_order_by_no(&event.order_no)?;
     if !order.payment_provider.eq_ignore_ascii_case(&channel.code) {
@@ -342,12 +370,14 @@ async fn settle(state: &AppState, channel: &PaymentChannel, event: PaidEvent) ->
             order.order_no, order.payment_provider, channel.code
         )));
     }
-    if let Some(amount) = event.amount_cents
-        && amount != order.amount_cents
-    {
+    if event.amount_cents != Some(order.amount_cents) {
         return Err(AppError::bad_request(format!(
             "order {} costs {} but {} was paid",
-            order.order_no, order.amount_cents, amount
+            order.order_no,
+            order.amount_cents,
+            event
+                .amount_cents
+                .map_or("an unknown amount".to_string(), |a| a.to_string())
         )));
     }
     if let Some(currency) = &event.currency
@@ -357,6 +387,10 @@ async fn settle(state: &AppState, channel: &PaymentChannel, event: PaidEvent) ->
             "order {} is in {} but was paid in {currency}",
             order.order_no, order.currency
         )));
+    }
+    let is_open = matches!(order.status.as_str(), "pending" | "cancelled");
+    if order.user_id.is_none() && is_open {
+        return settle_without_buyer(state, &order, event.provider_trade_no.as_deref());
     }
     match order.status.as_str() {
         // 平台重复投递

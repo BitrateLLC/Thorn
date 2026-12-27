@@ -583,7 +583,14 @@ impl SubscriptionRepository {
         let (changes, _) = self
             .conn
             .execute("DELETE FROM sub_plans WHERE id = ?1", &[SqlValue::from(id)])
-            .map_err(AppError::from_db)?;
+            .map_err(|e| {
+                // Orders keep their plan. PostgreSQL: foreign_key_violation (23503).
+                if e.contains("FOREIGN KEY constraint failed") || e.contains("(23503)") {
+                    AppError::conflict("这个套餐有订单，不能删除，可以停用它")
+                } else {
+                    AppError::from_db(e)
+                }
+            })?;
         if changes == 0 {
             return Err(AppError::not_found(format!(
                 "subscription plan #{id} not found"
@@ -716,7 +723,8 @@ impl SubscriptionRepository {
         fallback_ss32: &str,
     ) -> AppResult<(SubOrderEntity, UserSubscriptionEntity)> {
         let now = Utc::now().timestamp();
-        self.conn
+        let user_id = self
+            .conn
             .transaction(|tx| {
                 let order_row = tx.query_one(
                     "SELECT user_id, months, status FROM sub_orders WHERE order_no = ?1",
@@ -725,7 +733,9 @@ impl SubscriptionRepository {
                 let Some(order_row) = order_row else {
                     return Err(format!("NOT_FOUND:order '{order_no}' not found"));
                 };
-                let user_id = order_row.get_i64(0)?;
+                let Some(user_id) = order_row.get_opt_i64(0)? else {
+                    return Err(format!("CONFLICT:{BUYER_IS_GONE}"));
+                };
                 let term = Term::of_order(order_row.get_i64(1)?, plan);
                 let status = order_row.get_string(2)?;
                 if status != "pending" {
@@ -813,7 +823,7 @@ impl SubscriptionRepository {
 
         let order = self.require_order_by_no(order_no)?;
         let sub = self
-            .get_subscription_by_user(order.user_id)?
+            .get_subscription_by_user(user_id)?
             .ok_or_else(|| AppError::internal("activated subscription missing after tx"))?;
         Ok((order, sub))
     }
@@ -1316,6 +1326,7 @@ impl SubscriptionRepository {
         self.require_order_by_no(order_no)
     }
 
+    /// Only notes the payment, for an order whose buyer is gone.
     pub fn mark_order_paid(
         &self,
         order_no: &str,
@@ -1617,15 +1628,18 @@ fn row_to_coupon(r: SqlRow) -> AppResult<CouponEntity> {
     })
 }
 
+/// Why an order cannot be opened up.
+pub const BUYER_IS_GONE: &str = "买家的账户已删除，不能开通";
+
 const ORDER_COLUMNS: &str = "id, order_no, user_id, plan_id, amount_cents, currency,
     payment_provider, provider_trade_no, status, paid_at, metadata_json, created_at, updated_at,
-    coupon_code, discount_cents, months";
+    coupon_code, discount_cents, months, username";
 
 fn row_to_order(r: SqlRow) -> AppResult<SubOrderEntity> {
     Ok(SubOrderEntity {
         id: r.get_i64(0).map_err(AppError::internal)?,
         order_no: r.get_string(1).map_err(AppError::internal)?,
-        user_id: r.get_i64(2).map_err(AppError::internal)?,
+        user_id: r.get_opt_i64(2).map_err(AppError::internal)?,
         plan_id: r.get_i64(3).map_err(AppError::internal)?,
         amount_cents: r.get_i64(4).map_err(AppError::internal)?,
         currency: r.get_string(5).map_err(AppError::internal)?,
@@ -1639,6 +1653,7 @@ fn row_to_order(r: SqlRow) -> AppResult<SubOrderEntity> {
         coupon_code: r.get_opt_string(13).map_err(AppError::internal)?,
         discount_cents: r.get_i64(14).map_err(AppError::internal)?,
         months: r.get_i64(15).map_err(AppError::internal)?,
+        deleted_username: r.get_string(16).map_err(AppError::internal)?,
     })
 }
 

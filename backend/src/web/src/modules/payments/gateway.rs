@@ -60,7 +60,7 @@ pub struct WebhookContext<'a> {
 pub struct PaidEvent {
     pub order_no: String,
     pub provider_trade_no: Option<String>,
-    /// 实付金额（分）；网关给了就会和订单核对。
+    /// 实付金额（分），必须和订单一致；读不出来的也不开通。
     pub amount_cents: Option<i64>,
     pub currency: Option<String>,
 }

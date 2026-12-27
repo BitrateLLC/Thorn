@@ -189,16 +189,13 @@ pub(super) fn resolve_coupon(
     raw_code: &str,
 ) -> AppResult<(CouponEntity, i64)> {
     let attempts = user_id.to_string();
-    if !state.coupon_limiter.check_allowed(&attempts) {
+    if !state.coupon_limiter.attempt(&attempts) {
         return Err(AppError::too_many_requests(
             "优惠码输错次数过多，请一小时后再试",
         ));
     }
     let code = normalize_code(raw_code);
-    let invalid = || {
-        state.coupon_limiter.record_failure(&attempts);
-        AppError::bad_request("优惠码无效或已过期")
-    };
+    let invalid = || AppError::bad_request("优惠码无效或已过期");
     let coupon = state
         .subscriptions
         .get_coupon_by_code(&code)?
@@ -210,6 +207,7 @@ pub(super) fn resolve_coupon(
     {
         return Err(invalid());
     }
+    state.coupon_limiter.forgive(&attempts);
     if plan.price_cents <= 0 {
         return Err(AppError::bad_request("免费套餐不需要优惠码"));
     }

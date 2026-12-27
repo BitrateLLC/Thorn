@@ -91,7 +91,7 @@ const brand = computed(() => `auth.brand.${props.variant}`)
                     </ul>
                 </div>
 
-                <p class="text-[12.5px] text-base-content/45">{{ t('auth.tagline') }}</p>
+                <p class="text-[12.5px] text-base-content/45">{{ t(`${brand}.tagline`) }}</p>
             </div>
         </aside>
 

@@ -69,7 +69,7 @@ pub async fn start(state: &AppState, code: &str, intent: Intent) -> AppResult<St
     let browser = random_id();
     let id = state
         .signin
-        .pending
+        .started
         .insert(
             Pending::External {
                 provider: code.to_string(),
@@ -115,7 +115,7 @@ async fn finish(
         intent,
         verifier,
         nonce,
-    }) = state.signin.pending.take(state_id)
+    }) = state.signin.started.take(state_id)
     else {
         return Err(expired());
     };
@@ -182,11 +182,13 @@ pub async fn callback(
     )
     .await;
     let fragment = match result {
-        Ok(reply) => match state
-            .signin
-            .pending
-            .insert(Pending::Handoff(reply), HANDOFF_TTL)
-        {
+        Ok(reply) => match state.signin.pending.insert(
+            Pending::Handoff {
+                reply,
+                browser: browser.map(sha256_hex).unwrap_or_default(),
+            },
+            HANDOFF_TTL,
+        ) {
             Some(id) => format!("handoff={id}"),
             None => format!("error={}", url_encode(&busy().to_string())),
         },
@@ -222,10 +224,14 @@ pub async fn widget(
     .await
 }
 
-/// What the callback page picks up.
-pub fn handoff(state: &AppState, id: &str) -> AppResult<SigninReply> {
+/// What the callback page picks up, in the browser the sign-in was made in: a link with
+/// someone else's handoff must not sign anyone in to that person's account.
+pub fn handoff(state: &AppState, id: &str, browser: Option<&str>) -> AppResult<SigninReply> {
     match state.signin.pending.take(id) {
-        Some(Pending::Handoff(reply)) => Ok(reply),
+        Some(Pending::Handoff {
+            reply,
+            browser: bound,
+        }) if browser.is_some_and(|b| sha256_hex(b) == bound) => Ok(reply),
         _ => Err(AppError::unauthorized("登录结果已过期，请重新登录")),
     }
 }

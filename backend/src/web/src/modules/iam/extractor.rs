@@ -1,8 +1,7 @@
 use crate::AppState;
+use crate::modules::iam::features::load_account;
 use crate::shared::errors::{AppError, AppResult};
-use crate::shared::pbac::{
-    self, Effect, EvalContext, PermissionGrant, PolicyStatement, SubjectContext,
-};
+use crate::shared::pbac::{self, EvalContext, PermissionGrant, PolicyStatement, SubjectContext};
 use crate::shared::security::sha256_hex;
 use axum::extract::{ConnectInfo, FromRequestParts};
 use axum::http::header;
@@ -16,7 +15,7 @@ pub struct AuthPrincipal {
     pub user: UserEntity,
     pub group: PermissionGroupEntity,
     pub subject: SubjectContext,
-    pub session_token_hash: String,
+    pub session_id: i64,
     pub session_scope: String,
     pub client_ip: Option<String>,
 }
@@ -176,28 +175,24 @@ pub fn parse_bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {
     if token.is_empty() { None } else { Some(token) }
 }
 
-/// Resolves the true client IP address:
-/// - By default (`trust_proxy == false`), ONLY uses the real TCP peer address from `ConnectInfo<SocketAddr>`.
-/// - When `trust_proxy == true`, checks `X-Real-IP`, then the rightmost entry in `X-Forwarded-For`
-///   (appended by the trusted reverse proxy, preventing client-side left-prepending spoofing),
-///   falling back to the peer socket address.
+/// The client's address: the peer of the connection or, with `trust_proxy`, the one the
+/// reverse proxy saw.
+///
+/// That is the last entry of `X-Forwarded-For`, which proxies append themselves; whatever
+/// comes before it the client may have sent. `X-Real-IP` counts only without that header:
+/// Envoy (Istio) and others pass on what the client put there.
 pub fn extract_client_ip(
     headers: &axum::http::HeaderMap,
     peer_addr: Option<SocketAddr>,
     trust_proxy: bool,
 ) -> Option<String> {
-    if trust_proxy {
-        if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-            let trimmed = real_ip.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(rightmost) = xff.rsplit(',').map(str::trim).find(|s| !s.is_empty()) {
-                return Some(rightmost.to_string());
-            }
-        }
+    let last = |name: &str| {
+        let value = headers.get_all(name).iter().next_back()?.to_str().ok()?;
+        let ip = value.rsplit(',').next()?.trim();
+        (!ip.is_empty()).then(|| ip.to_string())
+    };
+    if trust_proxy && let Some(ip) = last("x-forwarded-for").or_else(|| last("x-real-ip")) {
+        return Some(ip);
     }
     peer_addr.map(|addr| addr.ip().to_string())
 }
@@ -212,49 +207,17 @@ impl FromRequestParts<AppState> for AuthPrincipal {
         let raw_token = parse_bearer_token(&parts.headers)
             .ok_or_else(|| AppError::unauthorized("missing or invalid bearer token"))?;
         let token_hash = sha256_hex(raw_token);
+        let now = Utc::now().timestamp();
         let session = state
             .iam
-            .get_session_by_token_hash(&token_hash)?
+            .get_session_by_access_token(&token_hash, now)?
             .ok_or_else(|| AppError::unauthorized("session not found or expired"))?;
-
-        let now = Utc::now().timestamp();
-        if session.expires_at <= now {
-            let _ = state.iam.delete_session_by_token_hash(&token_hash);
-            return Err(AppError::unauthorized("session expired"));
-        }
-
-        let user = state
-            .iam
-            .get_user(session.user_id)?
-            .ok_or_else(|| AppError::unauthorized("account not found"))?;
-        if !user.enabled {
-            return Err(AppError::unauthorized("account is disabled"));
-        }
-
-        let group = state
-            .iam
-            .get_group(user.group_id)?
-            .ok_or_else(|| AppError::unauthorized("permission group not found"))?;
-        if !group.enabled {
-            return Err(AppError::unauthorized("permission group is disabled"));
-        }
-
-        let grant_entities = state.iam.list_group_grants(group.id)?;
-        let grants: Vec<PermissionGrant> = grant_entities
-            .into_iter()
-            .filter_map(|g| {
-                Effect::parse(&g.effect).map(|effect| PermissionGrant {
-                    code: g.permission_code,
-                    effect,
-                })
-            })
-            .collect();
+        let (user, group, subject) = load_account(state, session.user_id)?;
 
         if now - session.last_used_at >= 60 {
             let _ = state.iam.touch_session(session.id, now);
         }
 
-        let subject = build_subject_context(&user, &group, grants);
         let peer_addr = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
@@ -265,9 +228,40 @@ impl FromRequestParts<AppState> for AuthPrincipal {
             user,
             group,
             subject,
-            session_token_hash: token_hash,
+            session_id: session.id,
             session_scope: session.scope,
             client_ip,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_client_ip;
+    use axum::http::HeaderMap;
+
+    #[test]
+    fn clients_cannot_choose_their_own_address() {
+        let ip = |headers: &[(&'static str, &str)], trust| {
+            let mut map = HeaderMap::new();
+            for (name, value) in headers {
+                map.append(*name, value.parse().unwrap());
+            }
+            let peer = "10.0.0.1:5000".parse().unwrap();
+            extract_client_ip(&map, Some(peer), trust).unwrap()
+        };
+        let forged = [
+            ("x-real-ip", "6.6.6.6"),
+            ("x-forwarded-for", "7.7.7.7, 203.0.113.9"),
+        ];
+        assert_eq!(ip(&forged, true), "203.0.113.9");
+        assert_eq!(ip(&forged, false), "10.0.0.1");
+        let two = [
+            ("x-forwarded-for", "7.7.7.7"),
+            ("x-forwarded-for", "203.0.113.9"),
+        ];
+        assert_eq!(ip(&two, true), "203.0.113.9");
+        assert_eq!(ip(&[("x-real-ip", "203.0.113.9")], true), "203.0.113.9");
+        assert_eq!(ip(&[], true), "10.0.0.1");
     }
 }

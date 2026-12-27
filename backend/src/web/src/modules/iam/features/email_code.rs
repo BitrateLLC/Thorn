@@ -370,11 +370,11 @@ pub fn consume_email_code(
     if row.consumed || row.expires_at < now {
         return Err(invalid());
     }
-    if row.attempts >= MAX_ATTEMPTS {
+    // Counted before looking at the code, or guesses sent all at once would not be.
+    if !state.iam.count_email_code_attempt(row.id, MAX_ATTEMPTS)? {
         return Err(AppError::bad_request("验证码错误次数过多，请重新获取"));
     }
     if row.code_hash != code_hash(purpose, &email, code) {
-        state.iam.record_email_code_attempt(row.id)?;
         let left = MAX_ATTEMPTS - row.attempts - 1;
         return Err(AppError::bad_request(if left > 0 {
             format!("验证码不正确，还可以再试 {left} 次")

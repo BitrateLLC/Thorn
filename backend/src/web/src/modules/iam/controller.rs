@@ -15,6 +15,7 @@ use crate::shared::response::Json;
 use axum::Router;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -25,6 +26,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/auth/config", get(auth_config))
         .route("/api/v1/auth/register", post(register))
         .route("/api/v1/auth/setup", post(setup))
+        .route("/api/v1/auth/refresh", post(refresh))
         .route("/api/v1/auth/logout", post(logout))
         .route("/api/v1/auth/me", get(me))
         .route("/api/v1/auth/profile", put(update_profile))
@@ -62,12 +64,20 @@ async fn auth_config(State(state): State<AppState>) -> AppResult<Json<AuthConfig
     Ok(Json(features::get_auth_config(&state)?))
 }
 
+/// The answer to a new session: its refresh token goes along as a cookie.
+fn signed_in(headers: &HeaderMap, status: StatusCode, session: AuthSessionView) -> Response {
+    let refresh = session.refresh.clone();
+    let mut resp = (status, Json(session)).into_response();
+    features::set_cookie(headers, &mut resp, &refresh);
+    resp
+}
+
 async fn setup(
     State(state): State<AppState>,
     extensions: Extensions,
     headers: HeaderMap,
     Json(req): Json<SetupReq>,
-) -> AppResult<(StatusCode, Json<AuthSessionView>)> {
+) -> AppResult<Response> {
     let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let ip = extract_client_ip(&headers, peer, state.trust_proxy);
     let ua = headers
@@ -79,7 +89,7 @@ async fn setup(
     })
     .await
     .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
-    Ok((StatusCode::CREATED, Json(session)))
+    Ok(signed_in(&headers, StatusCode::CREATED, session))
 }
 
 async fn register(
@@ -88,7 +98,7 @@ async fn register(
     headers: HeaderMap,
     _: HumanCheck,
     Json(req): Json<RegisterReq>,
-) -> AppResult<(StatusCode, Json<AuthSessionView>)> {
+) -> AppResult<Response> {
     let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
     let ip = extract_client_ip(&headers, peer, state.trust_proxy);
     let ua = headers
@@ -100,12 +110,34 @@ async fn register(
     })
     .await
     .map_err(|e| AppError::internal(format!("auth worker failed: {e}")))??;
-    Ok((StatusCode::CREATED, Json(created)))
+    Ok(signed_in(&headers, StatusCode::CREATED, created))
 }
 
-async fn logout(State(state): State<AppState>, principal: AuthPrincipal) -> AppResult<Json<Value>> {
-    features::logout(&state, &principal)?;
-    Ok(Json(json!({ "ok": true })))
+async fn refresh(
+    State(state): State<AppState>,
+    extensions: Extensions,
+    headers: HeaderMap,
+) -> Response {
+    let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
+    let ip = extract_client_ip(&headers, peer, state.trust_proxy);
+    match features::refresh(&state, &headers, ip.as_deref()) {
+        Ok(session) => signed_in(&headers, StatusCode::OK, session),
+        Err(e) => {
+            let over = matches!(e, AppError::Unauthorized(_));
+            let mut resp = e.into_response();
+            if over {
+                features::clear_cookie(&headers, &mut resp);
+            }
+            resp
+        }
+    }
+}
+
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> AppResult<Response> {
+    features::logout(&state, &headers)?;
+    let mut resp = Json(json!({ "ok": true })).into_response();
+    features::clear_cookie(&headers, &mut resp);
+    Ok(resp)
 }
 
 async fn me(

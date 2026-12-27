@@ -45,13 +45,7 @@ async fn ws_upgrade(
                 .or_else(|| v.strip_prefix("bearer "))
         })
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            state
-                .logs
-                .append(&machine_id, "auth_failed", None, "missing Bearer token");
-            AppError::unauthorized("missing Authorization: Bearer <token> header")
-        })?;
+        .filter(|s| !s.is_empty());
 
     features::authenticate_agent(&state, &machine_id, bearer, &remote_addr)?;
     tracing::info!(

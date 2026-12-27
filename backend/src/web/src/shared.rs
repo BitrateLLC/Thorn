@@ -1,12 +1,14 @@
 //! Shared cross-cutting infrastructure. Must NEVER import from `crate::modules`.
 
 pub mod agent_hub;
+pub mod cookies;
 pub mod embedded_frontend;
 pub mod errors;
 pub mod form;
 pub mod http_client;
 pub mod import_sqlite;
 pub mod logging;
+pub mod page_security;
 pub mod pbac;
 pub mod response;
 pub mod rose_protocol;

@@ -1,7 +1,8 @@
 use super::common::{order_title, to_order_view};
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{ConfirmOrderReq, SubOrderView};
-use crate::shared::errors::AppResult;
+use crate::modules::subscriptions::repositories::BUYER_IS_GONE;
+use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{
     generate_base64_bytes, generate_random_password, generate_sub_token, generate_uuid_v4,
 };
@@ -14,7 +15,10 @@ pub async fn confirm_order_paid(
 ) -> AppResult<SubOrderView> {
     let existing = state.subscriptions.require_order_by_no(order_no)?;
     let plan = state.subscriptions.require_plan(existing.plan_id)?;
-    let user = state.iam.require_user(existing.user_id)?;
+    let buyer = existing
+        .user_id
+        .ok_or_else(|| AppError::conflict(BUYER_IS_GONE))?;
+    let user = state.iam.require_user(buyer)?;
     let (order, _) = state.subscriptions.settle_order_and_activate(
         order_no,
         req.provider_trade_no.as_deref(),

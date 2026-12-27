@@ -17,8 +17,22 @@ pub fn enabled(state: &AppState, user_id: i64) -> AppResult<bool> {
 }
 
 /// Whether `code` is the user's current authenticator code or an unused recovery code.
-/// Either works once.
+/// Either works once. Wrong ones count against the user, wherever they are entered.
 pub fn check(state: &AppState, user_id: i64, code: &str) -> AppResult<bool> {
+    let key = user_id.to_string();
+    if !state.signin.code_limiter.attempt(&key) {
+        return Err(AppError::too_many_requests(
+            "验证码输错次数过多，请 15 分钟后再试",
+        ));
+    }
+    let ok = matches_code(state, user_id, code)?;
+    if ok {
+        state.signin.code_limiter.reset(&key);
+    }
+    Ok(ok)
+}
+
+fn matches_code(state: &AppState, user_id: i64, code: &str) -> AppResult<bool> {
     let Some(row) = state.signin.repo.get_totp(user_id)? else {
         return Ok(false);
     };

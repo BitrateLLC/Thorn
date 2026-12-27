@@ -69,7 +69,7 @@ pub fn update_my_profile(
     if new_hash.is_some() {
         let _ = state
             .iam
-            .delete_other_sessions_for_user(principal.user.id, &principal.session_token_hash);
+            .delete_other_sessions_for_user(principal.user.id, principal.session_id);
     }
 
     build_auth_user_view(

@@ -283,7 +283,7 @@ const sessionOptions = [
                     <section v-else-if="active === 'security'" class="flex flex-col gap-4">
                         <div v-if="site" class="panel divide-y divide-base-300/60">
                             <div class="px-5 py-4">
-                                <label class="field-label !text-[13px] !normal-case">登录会话有效期</label>
+                                <label class="field-label !text-[13px] !normal-case">多久不用后退出登录</label>
                                 <Select v-model="site.session_days" :options="sessionOptions" class="w-40" />
                             </div>
                             <div class="flex items-center justify-between gap-4 px-5 py-4">

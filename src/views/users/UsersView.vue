@@ -210,7 +210,7 @@ async function bulkDelete() {
     const admins = targets.filter((u) => u.group_is_admin)
     const ok = await confirm({
         title: `删除 ${targets.length} 个用户？`,
-        body: '他们的订阅、订单和工单会一起删除，无法恢复。',
+        body: '他们的订阅和工单会一起删除，无法恢复。订单会保留，未支付的自动取消。',
         details: [
             { label: '用户', value: namesOf(targets) },
             ...(admins.length ? [{ label: '其中管理员', value: namesOf(admins) }] : []),
@@ -345,6 +345,7 @@ async function handleUpdateUser(id: number, payload: UpdateUserReq, limits: User
 async function handleDeleteUser(u: UserView) {
     const ok = await confirm({
         title: `删除用户「${u.display_name}」？`,
+        body: '订阅和工单会一起删除，无法恢复。订单会保留，未支付的自动取消。',
         details: [{ label: '用户名', value: u.username }],
         action: '删除',
         danger: true,

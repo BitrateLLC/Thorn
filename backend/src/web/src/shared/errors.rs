@@ -67,10 +67,13 @@ impl fmt::Display for AppError {
     }
 }
 
-fn strip_sql_context(msg: &str) -> String {
-    match msg.find(" [sql=") {
-        Some(idx) => msg[..idx].to_string(),
-        None => msg.to_string(),
+/// Database errors name tables, columns and values; those stay in the server's log.
+fn public_message(msg: String, instead: &str) -> String {
+    let from_db = ["SQLite", "PostgreSQL"].iter().any(|p| msg.starts_with(p));
+    if from_db || msg.contains(" [sql=") {
+        instead.to_string()
+    } else {
+        msg
     }
 }
 
@@ -81,11 +84,17 @@ impl IntoResponse for AppError {
             Self::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
-            Self::Conflict(m) => (StatusCode::CONFLICT, strip_sql_context(&m)),
+            Self::Conflict(m) => (
+                StatusCode::CONFLICT,
+                public_message(m, "和已有的数据重复了"),
+            ),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Internal(m) => {
                 tracing::error!(error = %m, "internal server error");
-                (StatusCode::INTERNAL_SERVER_ERROR, strip_sql_context(&m))
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    public_message(m, "数据库出错，请查看服务端日志"),
+                )
             }
         };
         response::error(status, msg)
@@ -118,13 +127,13 @@ mod tests {
     }
 
     #[test]
-    fn sql_context_is_stripped_from_http_error_messages() {
-        assert_eq!(
-            strip_sql_context(
-                "PostgreSQL error: duplicate key (23505) [sql=INSERT INTO users VALUES ($1)]"
-            ),
-            "PostgreSQL error: duplicate key (23505)"
-        );
-        assert_eq!(strip_sql_context("plain error"), "plain error");
+    fn database_errors_are_not_shown() {
+        for raw in [
+            "PostgreSQL error: duplicate key (23505) [sql=INSERT INTO users VALUES ($1)]",
+            "SQLite step error (rc=19): UNIQUE constraint failed: machines.machine_id",
+        ] {
+            assert_eq!(public_message(raw.into(), "sorry"), "sorry");
+        }
+        assert_eq!(public_message("plain error".into(), "sorry"), "plain error");
     }
 }

@@ -117,7 +117,12 @@ function goAdmin() {
 }
 
 async function handleLogout() {
-    await logout()
+    try {
+        await logout()
+    } catch (err) {
+        pushToast('error', errorText(err))
+        return
+    }
     pushToast('info', t('portal.loggedOut'))
     void router.replace('/login')
 }

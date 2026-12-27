@@ -1,3 +1,4 @@
+use super::features::RefreshToken;
 use crate::shared::pbac::{PermissionGrant, PolicyStatement};
 use serde::{Deserialize, Serialize};
 
@@ -258,10 +259,15 @@ pub struct AuthUserView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthSessionView {
+    /// The access token.
     pub token: String,
-    pub expires_at: i64,
+    /// Seconds until it expires.
+    pub expires_in: i64,
     pub scope: String,
     pub user: AuthUserView,
+    /// Goes into a cookie, never into the answer itself.
+    #[serde(skip)]
+    pub refresh: RefreshToken,
 }
 
 #[derive(Debug, Clone, Serialize)]

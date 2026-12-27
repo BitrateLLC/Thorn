@@ -180,7 +180,7 @@ pub fn login_options(state: &AppState) -> AppResult<PasskeyLoginOptionsView> {
     let challenge = new_challenge();
     let challenge_id = state
         .signin
-        .pending
+        .started
         .insert(
             Pending::PasskeyLogin {
                 challenge: challenge.clone(),
@@ -204,7 +204,7 @@ pub fn login(
 ) -> AppResult<SigninReply> {
     let target = parse_target(&req.target)?;
     let (origin, rp_id) = relying_party(state)?;
-    let Some(Pending::PasskeyLogin { challenge }) = state.signin.pending.take(&req.challenge_id)
+    let Some(Pending::PasskeyLogin { challenge }) = state.signin.started.take(&req.challenge_id)
     else {
         return Err(AppError::unauthorized("登录已过期，请重试"));
     };

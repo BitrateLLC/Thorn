@@ -175,6 +175,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0030_mail",
         sql: include_str!("../../../migrations/0030_mail.sql"),
     },
+    Migration {
+        version: 31,
+        name: "0031_orders_outlive_users",
+        sql: include_str!("../../../migrations/0031_orders_outlive_users.sql"),
+    },
+    Migration {
+        version: 32,
+        name: "0032_refresh_tokens",
+        sql: include_str!("../../../migrations/0032_refresh_tokens.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -227,6 +237,16 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 30,
         name: "0030_mail",
         sql: include_str!("../../../migrations/postgres/0030_mail.sql"),
+    },
+    Migration {
+        version: 31,
+        name: "0031_orders_outlive_users",
+        sql: include_str!("../../../migrations/postgres/0031_orders_outlive_users.sql"),
+    },
+    Migration {
+        version: 32,
+        name: "0032_refresh_tokens",
+        sql: include_str!("../../../migrations/postgres/0032_refresh_tokens.sql"),
     },
 ];
 
@@ -905,5 +925,41 @@ mod tests {
             sqlite_from_baseline, pg_versions,
             "every migration from {baseline} onward must exist for both SQLite and PostgreSQL"
         );
+    }
+
+    #[test]
+    fn orders_survive_the_rebuild_and_then_their_buyers() {
+        let conn = Database::open_sqlite(":memory:").unwrap();
+        let (old, rest) = MIGRATIONS.split_at(30);
+        assert_eq!(rest[0].name, "0031_orders_outlive_users");
+        for m in old {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO users (id, username, display_name, password_hash, group_id, created_at, updated_at)
+             SELECT 7, 'alice', 'Alice', 'x', MIN(id), 0, 0 FROM permission_groups;
+             INSERT INTO sub_plans (id, slug, name, created_at, updated_at) VALUES (3, 'p', 'P', 0, 0);
+             INSERT INTO coupons (id, code, kind, value, created_at, updated_at) VALUES (5, 'C', 'amount', 1, 0, 0);
+             INSERT INTO sub_orders (id, order_no, user_id, plan_id, amount_cents, currency, payment_provider,
+                provider_trade_no, status, paid_at, metadata_json, created_at, updated_at, coupon_id,
+                coupon_code, discount_cents, months)
+             VALUES (9, 'N1', 7, 3, 100, 'USD', 'alipay', 'T1', 'paid', 11, '{\"a\":1}', 12, 13, 5, 'C', 1, 6);",
+        )
+        .unwrap();
+        let orders = || {
+            let sql = "SELECT id || order_no || plan_id || amount_cents || currency || payment_provider
+                    || provider_trade_no || status || paid_at || metadata_json || created_at || updated_at
+                    || coupon_id || coupon_code || discount_cents || months, user_id FROM sub_orders";
+            let row = conn.query_one(sql, &[]).unwrap().unwrap();
+            (row.get_string(0).unwrap(), row.get_opt_i64(1).unwrap())
+        };
+        let before = orders();
+        assert_eq!(before.1, Some(7));
+
+        conn.transaction(|tx| tx.exec_batch(rest[0].sql)).unwrap();
+        assert_eq!(orders(), before);
+
+        conn.execute("DELETE FROM users WHERE id = 7", &[]).unwrap();
+        assert_eq!(orders(), (before.0, None));
     }
 }

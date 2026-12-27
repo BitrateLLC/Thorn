@@ -31,7 +31,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 30);
+    assert_eq!(first.last().unwrap().version, 32);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());
@@ -1420,13 +1420,16 @@ async fn embedded_frontend_serves_index_and_rejects_unknown_api() {
     let conn = test_db();
     run_migrations(&conn).expect("run migrations");
     let state = AppState::from_connection(conn);
+    let mut site = state.site.load().unwrap();
+    site.site_name = "A & B".into();
+    state.site.save(&site).unwrap();
     let app = build_router(state, None);
 
     let root_resp = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri("/")
+                .uri("/login")
                 .body(axum::body::Body::empty())
                 .unwrap(),
         )
@@ -1439,6 +1442,11 @@ async fn embedded_frontend_serves_index_and_rejects_unknown_api() {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
     assert!(ct.contains("text/html"), "expected text/html, got {ct}");
+    let page = axum::body::to_bytes(root_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let page = String::from_utf8(page.to_vec()).unwrap();
+    assert!(page.contains("<title>A &amp; B</title>"), "{page}");
 
     let missing_api = app
         .oneshot(
@@ -4247,6 +4255,58 @@ async fn payment_channels_settle_orders_from_signed_callbacks() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(order_status(second_no).await, "paid");
 
+    // Orders outlive the account of their buyer: the open one is cancelled, and a payment that
+    // still comes in is noted without opening anything up.
+    let (gone, gone_token) = register_user(&app, "gone").await;
+    let mut numbers = Vec::new();
+    for _ in 0..2 {
+        let (_, order) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/portal/orders",
+            &gone_token,
+            json!({ "plan_id": plan["id"], "payment_provider": "alipay" }),
+        )
+        .await;
+        numbers.push(order["order_no"].as_str().unwrap().to_string());
+    }
+    raw_call(&app, "POST", hook, &notify(&numbers[0], "35.00", "s3cret")).await;
+    let uri = format!("/api/v1/users/{gone}");
+    let (status, body) = authed_call(&app, "DELETE", &uri, &admin, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let orders = async || {
+        let uri = "/api/v1/subscriptions/orders";
+        let (_, all) = authed_call(&app, "GET", uri, &admin, Value::Null).await;
+        let find = |no: &String| {
+            let order = all
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|o| o["order_no"] == **no);
+            let o = order.expect("the order is still there");
+            assert_eq!(
+                (&o["user_id"], &o["username"]),
+                (&Value::Null, &json!("gone"))
+            );
+            o["status"].as_str().unwrap().to_string()
+        };
+        numbers.iter().map(find).collect::<Vec<_>>()
+    };
+    assert_eq!(orders().await, ["paid", "cancelled"]);
+    for _ in 0..2 {
+        let (status, _) =
+            raw_call(&app, "POST", hook, &notify(&numbers[1], "35.00", "s3cret")).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(orders().await, ["paid", "paid"]);
+    let uri = format!("/api/v1/subscriptions/plans/{}", plan["id"]);
+    let (status, body) = authed_call(&app, "DELETE", &uri, &admin, Value::Null).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    // The name is free again, and the new account does not get the old orders.
+    let (_, again) = register_user(&app, "gone").await;
+    let (_, own) = authed_call(&app, "GET", "/api/v1/portal/orders", &again, Value::Null).await;
+    assert_eq!(own, json!([]));
+
     // A disabled channel cannot take new orders but still accepts callbacks.
     let (status, _) = authed_call(&app, "PUT", "/api/v1/system/payments", &admin, json!({
         "public_url": "https://panel.example.com",
@@ -4983,7 +5043,16 @@ async fn site_settings_are_enforced_by_the_server() {
     };
     let (status, session) = login("first-admin-pw").await;
     assert_eq!(status, StatusCode::OK, "{session}");
-    let left = session["expires_at"].as_i64().unwrap() - chrono::Utc::now().timestamp();
+    let left = state
+        .db
+        .query_one(
+            "SELECT expires_at - created_at FROM user_sessions ORDER BY id DESC LIMIT 1",
+            &[],
+        )
+        .unwrap()
+        .unwrap()
+        .get_i64(0)
+        .unwrap();
     assert!((86_300..=86_400).contains(&left), "{left}");
     assert_eq!(session["user"]["sub_base"], "https://sub.example.com");
 

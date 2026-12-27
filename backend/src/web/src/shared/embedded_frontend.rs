@@ -4,11 +4,16 @@ use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 
+use crate::modules::system::repositories::SiteSettingsRepository;
+use crate::shared::text::escape_html;
+
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
+
+const INDEX: &str = "index.html";
 
 pub const IS_EMBEDDED: bool = cfg!(feature = "embed-frontend");
 
-pub async fn serve_embedded(uri: Uri) -> Response {
+pub fn serve_embedded(uri: &Uri, site: &SiteSettingsRepository) -> Response {
     let raw_path = uri.path();
 
     // Never serve SPA index.html for unknown /api/* routes.
@@ -17,12 +22,11 @@ pub async fn serve_embedded(uri: Uri) -> Response {
     }
 
     let trimmed = raw_path.trim_start_matches('/');
-    let lookup = if trimmed.is_empty() {
-        "index.html"
-    } else {
-        trimmed
-    };
+    let lookup = if trimmed.is_empty() { INDEX } else { trimmed };
 
+    if lookup == INDEX {
+        return index_response(site);
+    }
     if let Some((_, bytes, mime)) = find_asset(lookup) {
         return asset_response(bytes, mime, lookup.starts_with("assets/"));
     }
@@ -34,11 +38,28 @@ pub async fn serve_embedded(uri: Uri) -> Response {
     }
 
     // SPA client-side route fallback -> index.html.
-    if let Some((_, bytes, mime)) = find_asset("index.html") {
-        return asset_response(bytes, mime, false);
-    }
+    index_response(site)
+}
 
-    StatusCode::NOT_FOUND.into_response()
+/// The page with the name of the site as its title, so that tabs and link previews show it
+/// before any script runs.
+fn index_response(site: &SiteSettingsRepository) -> Response {
+    let Some((_, bytes, mime)) = find_asset(INDEX) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let name = site.load().unwrap_or_default().site_name;
+    let page = with_title(&String::from_utf8_lossy(bytes), &name);
+    respond(Body::from(page), mime, "no-cache")
+}
+
+fn with_title(page: &str, title: &str) -> String {
+    let Some((before, rest)) = page.split_once("<title>") else {
+        return page.to_string();
+    };
+    let Some((_, after)) = rest.split_once("</title>") else {
+        return page.to_string();
+    };
+    format!("{before}<title>{}</title>{after}", escape_html(title))
 }
 
 fn find_asset(path: &str) -> Option<&'static (&'static str, &'static [u8], &'static str)> {
@@ -54,10 +75,29 @@ fn asset_response(bytes: &'static [u8], mime: &'static str, immutable: bool) -> 
     } else {
         "no-cache"
     };
-    let mut resp = Response::new(Body::from(bytes));
+    respond(Body::from(bytes), mime, cache)
+}
+
+fn respond(body: Body, mime: &'static str, cache: &'static str) -> Response {
+    let mut resp = Response::new(body);
     resp.headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_title_is_the_name_of_the_site() {
+        let page = "<head><title>Thorn</title></head><body>x</body>";
+        assert_eq!(
+            with_title(page, "A & <b>"),
+            "<head><title>A &amp; &lt;b&gt;</title></head><body>x</body>"
+        );
+        assert_eq!(with_title("<body></body>", "A"), "<body></body>");
+    }
 }

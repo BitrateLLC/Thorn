@@ -65,21 +65,18 @@ pub fn complete_second_factor(
                 user_id,
                 target,
                 method,
-                ..
-            } => (true, Some((*user_id, *target, method.clone()))),
+                attempts,
+            } => {
+                *attempts += 1;
+                let ok = *attempts <= SECOND_FACTOR_ATTEMPTS;
+                (ok, ok.then(|| (*user_id, *target, method.clone())))
+            }
             _ => (false, None),
         })
         .flatten()
         .ok_or_else(expired)?;
 
     if !second_factor::check(state, user_id, &req.code)? {
-        state.signin.pending.update(&req.ticket, |p| match p {
-            Pending::SecondFactor { attempts, .. } => {
-                *attempts += 1;
-                (*attempts < SECOND_FACTOR_ATTEMPTS, ())
-            }
-            _ => (false, ()),
-        });
         return Err(AppError::unauthorized("验证码不正确"));
     }
     // Used up: the same ticket cannot open a second session.

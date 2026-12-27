@@ -52,8 +52,7 @@ async function handleSubmit() {
 <template>
     <AuthShell
         variant="admin"
-        :title="t(signin.ticket.value ? 'signin.mfa.title' : 'auth.admin.title')"
-        :subtitle="signin.ticket.value ? '' : t('auth.admin.sub')">
+        :title="t(signin.ticket.value ? 'signin.mfa.title' : 'auth.admin.title')">
         <SecondFactorForm v-if="signin.ticket.value" :signin="signin" />
         <EmailCodeLoginForm v-else-if="emailMode" :signin="signin" @back="emailMode = false" />
         <form v-else class="mt-6 flex flex-col gap-4" novalidate @submit.prevent="handleSubmit">

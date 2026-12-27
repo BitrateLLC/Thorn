@@ -1,14 +1,12 @@
 import { computed, ref } from 'vue'
 import type { AuthConfigView, AuthSessionView, AuthUserView, SetupReq } from '../shared/api/models'
 import { authApi } from '../shared/api/modules/auth'
-import { getStoredToken, setStoredToken, setUnauthorizedHandler } from '../shared/http/client'
+import { maySignIn, refreshSession, setAccess, setSessionHandler, setUnauthorizedHandler } from '../shared/http/client'
 import { resetPanelTrafficCache } from './usePanelStore'
 import { setSiteName } from './useSite'
 
 const user = ref<AuthUserView | null>(null)
-const token = ref<string | null>(getStoredToken())
 const initialized = ref(false)
-let inflightLoad: Promise<AuthUserView | null> | null = null
 
 /** 面板是否还在等待首次初始化；null 表示尚未查询。初始化完成后不会再变回 true。 */
 const setupPending = ref<boolean | null>(null)
@@ -37,49 +35,45 @@ export function subscriptionUrl(path: string): string {
 }
 
 export function clearAuthState() {
-    token.value = null
     user.value = null
     initialized.value = true
-    setStoredToken(null)
+    setAccess(null)
     resetPanelTrafficCache()
 }
+
+function showUser(next: AuthUserView) {
+    // 别的标签页可能换了账户登录
+    if (next.id !== user.value?.id || next.session_scope !== user.value.session_scope) resetPanelTrafficCache()
+    user.value = next
+    initialized.value = true
+}
+
+setSessionHandler((session) => showUser(session.user))
 
 /** 任何一种登录方式拿到会话后都走这里 */
 export function applySession(res: AuthSessionView) {
-    resetPanelTrafficCache()
-    token.value = res.token
-    user.value = res.user
-    initialized.value = true
-    setStoredToken(res.token)
+    setAccess(res)
+    showUser(res.user)
 }
 
+/** 当前登录的用户；force 重新读取一次 */
 export async function ensureAuthLoaded(force = false): Promise<AuthUserView | null> {
     if (!force && initialized.value) return user.value
-    if (!token.value) {
-        user.value = null
-        initialized.value = true
+    if (!maySignIn()) {
+        clearAuthState()
         return null
     }
-    if (inflightLoad && !force) return inflightLoad
-    inflightLoad = authApi
-        .me()
-        .then((me) => {
-            user.value = me
-            initialized.value = true
-            return me
-        })
-        .catch(() => {
-            clearAuthState()
-            return null
-        })
-        .finally(() => {
-            inflightLoad = null
-        })
-    return inflightLoad
+    try {
+        if (force && user.value) showUser(await authApi.me())
+        else if (!(await refreshSession())) clearAuthState()
+    } catch {
+        // 断网或服务端出错：不当作退出登录，下次再试
+    }
+    return user.value
 }
 
 export function useAuth() {
-    const isAuthenticated = computed(() => Boolean(token.value && user.value))
+    const isAuthenticated = computed(() => Boolean(user.value))
     const canAccessAdmin = computed(() => Boolean(user.value?.can_access_admin))
     const hasAdminSession = computed(() =>
         Boolean(user.value?.can_access_admin && user.value?.session_scope === 'admin'),
@@ -110,13 +104,9 @@ export function useAuth() {
     }
 
     async function logout() {
-        try {
-            if (token.value) await authApi.logout()
-        } catch {
-            // ignore network errors on logout
-        } finally {
-            clearAuthState()
-        }
+        // 刷新令牌在 Cookie 里，只有服务端能清掉：请求失败就是还没退出
+        await authApi.logout()
+        clearAuthState()
     }
 
     async function updateProfile(payload: {
@@ -133,7 +123,6 @@ export function useAuth() {
 
     return {
         user,
-        token,
         initialized,
         isAuthenticated,
         canAccessAdmin,

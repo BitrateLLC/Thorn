@@ -307,7 +307,8 @@ where
 pub struct SubOrderView {
     pub id: i64,
     pub order_no: String,
-    pub user_id: i64,
+    /// `None` when the account was deleted.
+    pub user_id: Option<i64>,
     pub username: String,
     pub plan_id: i64,
     pub plan_name: String,

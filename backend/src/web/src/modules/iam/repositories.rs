@@ -6,7 +6,7 @@ use thorn_data::entities::{
     GroupPermissionGrantEntity, PermissionEntity, PermissionGroupEntity, UserEntity,
     UserSessionEntity,
 };
-use thorn_data::{Database, SqlRow, SqlValue};
+use thorn_data::{Database, SqlRow, SqlTx, SqlValue};
 
 #[derive(Clone)]
 pub struct IamRepository {
@@ -477,11 +477,7 @@ impl IamRepository {
             .transaction(|tx| {
                 let mut deleted = 0;
                 for (&group_id, users) in by_group {
-                    deleted += tx.execute_for_ids(
-                        "DELETE FROM users WHERE group_id = ?1 AND id IN ({ids})",
-                        &[group_id.into()],
-                        users,
-                    )?;
+                    deleted += delete_users_of_group(tx, group_id, users)?;
                 }
                 Ok(deleted)
             })
@@ -805,14 +801,16 @@ impl IamRepository {
         .transpose()
     }
 
-    pub fn record_email_code_attempt(&self, id: i64) -> AppResult<()> {
-        self.conn
+    /// Counts a guess at a code. False when it has had `max` already.
+    pub fn count_email_code_attempt(&self, id: i64, max: i64) -> AppResult<bool> {
+        let (changed, _) = self
+            .conn
             .execute(
-                "UPDATE email_codes SET attempts = attempts + 1 WHERE id = ?1",
-                &[SqlValue::from(id)],
+                "UPDATE email_codes SET attempts = attempts + 1 WHERE id = ?1 AND attempts < ?2",
+                &[SqlValue::from(id), SqlValue::from(max)],
             )
             .map_err(AppError::internal)?;
-        Ok(())
+        Ok(changed > 0)
     }
 
     /// Marks a code used. Returns false when another request used it first.
@@ -850,71 +848,115 @@ impl IamRepository {
     }
 
     pub fn delete_user(&self, id: i64) -> AppResult<()> {
-        let (changes, _) = self
-            .conn
-            .execute("DELETE FROM users WHERE id = ?1", &[SqlValue::from(id)])
-            .map_err(AppError::internal)?;
-        if changes == 0 {
-            return Err(AppError::not_found(format!("user #{id} not found")));
+        let group_id = self.require_user(id)?.group_id;
+        match self.delete_users(&BTreeMap::from([(group_id, vec![id])]))? {
+            0 => Err(AppError::not_found(format!("user #{id} not found"))),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     // ---- Sessions ----
 
-    pub fn create_session(
-        &self,
-        user_id: i64,
-        token_hash: &str,
-        scope: &str,
-        ip_addr: Option<&str>,
-        user_agent: Option<&str>,
-        expires_at: i64,
-    ) -> AppResult<UserSessionEntity> {
+    /// Returns the id of the new session.
+    pub fn create_session(&self, new: &NewSession<'_>) -> AppResult<i64> {
         let now = Utc::now().timestamp();
         let (_, id) = self
             .conn
             .execute(
-                "INSERT INTO user_sessions (user_id, token_hash, scope, ip_addr, user_agent, expires_at, last_used_at, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                "INSERT INTO user_sessions (user_id, scope, family_hash, refresh_hash, rotation_key, rotated_at,
+                                            ip_addr, user_agent, expires_at, last_used_at, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?6, ?6)",
                 &[
-                    SqlValue::from(user_id),
-                    SqlValue::from(token_hash),
-                    SqlValue::from(scope),
-                    SqlValue::from(ip_addr),
-                    SqlValue::from(user_agent),
-                    SqlValue::from(expires_at),
+                    SqlValue::from(new.user_id),
+                    SqlValue::from(new.scope),
+                    SqlValue::from(new.family_hash),
+                    SqlValue::from(new.refresh_hash),
+                    SqlValue::from(new.rotation_key),
                     SqlValue::from(now),
+                    SqlValue::from(new.ip_addr),
+                    SqlValue::from(new.user_agent),
+                    SqlValue::from(new.expires_at),
                 ],
             )
             .map_err(AppError::internal)?;
-        Ok(UserSessionEntity {
-            id,
-            user_id,
-            token_hash: token_hash.to_string(),
-            scope: scope.to_string(),
-            ip_addr: ip_addr.map(ToOwned::to_owned),
-            user_agent: user_agent.map(ToOwned::to_owned),
-            expires_at,
-            last_used_at: now,
-            created_at: now,
-        })
+        Ok(id)
     }
 
-    pub fn get_session_by_token_hash(
+    pub fn get_session_by_family(&self, family_hash: &str) -> AppResult<Option<UserSessionEntity>> {
+        let row = self
+            .conn
+            .query_one(
+                &format!("SELECT {SESSION_COLUMNS} FROM user_sessions s WHERE s.family_hash = ?1"),
+                &[SqlValue::from(family_hash)],
+            )
+            .map_err(AppError::internal)?;
+        row.map(row_to_session).transpose()
+    }
+
+    /// The session an access token belongs to, unless either has expired.
+    pub fn get_session_by_access_token(
         &self,
         token_hash: &str,
+        now: i64,
     ) -> AppResult<Option<UserSessionEntity>> {
         let row = self
             .conn
             .query_one(
-                "SELECT id, user_id, token_hash, scope, ip_addr, user_agent, expires_at, last_used_at, created_at
-                 FROM user_sessions
-                 WHERE token_hash = ?1",
-                &[SqlValue::from(token_hash)],
+                &format!(
+                    "SELECT {SESSION_COLUMNS} FROM user_access_tokens t
+                     JOIN user_sessions s ON s.id = t.session_id
+                     WHERE t.token_hash = ?1 AND t.expires_at > ?2 AND s.expires_at > ?2"
+                ),
+                &[SqlValue::from(token_hash), SqlValue::from(now)],
             )
             .map_err(AppError::internal)?;
         row.map(row_to_session).transpose()
+    }
+
+    /// Replaces the refresh token `current`. False if it is no longer the current one.
+    pub fn rotate_refresh_token(
+        &self,
+        session_id: i64,
+        current: &str,
+        next: &str,
+        now: i64,
+        expires_at: i64,
+    ) -> AppResult<bool> {
+        let (changed, _) = self
+            .conn
+            .execute(
+                "UPDATE user_sessions
+                 SET refresh_hash = ?3, previous_hash = ?2, rotated_at = ?4, last_used_at = ?4, expires_at = ?5
+                 WHERE id = ?1 AND refresh_hash = ?2",
+                &[
+                    SqlValue::from(session_id),
+                    SqlValue::from(current),
+                    SqlValue::from(next),
+                    SqlValue::from(now),
+                    SqlValue::from(expires_at),
+                ],
+            )
+            .map_err(AppError::internal)?;
+        Ok(changed > 0)
+    }
+
+    pub fn add_access_token(
+        &self,
+        session_id: i64,
+        token_hash: &str,
+        expires_at: i64,
+    ) -> AppResult<()> {
+        self.conn
+            .execute(
+                "INSERT INTO user_access_tokens (session_id, token_hash, expires_at) VALUES (?1, ?2, ?3)",
+                &[
+                    SqlValue::from(session_id),
+                    SqlValue::from(token_hash),
+                    SqlValue::from(expires_at),
+                ],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
     }
 
     pub fn touch_session(&self, id: i64, now: i64) -> AppResult<()> {
@@ -927,11 +969,11 @@ impl IamRepository {
         Ok(())
     }
 
-    pub fn delete_session_by_token_hash(&self, token_hash: &str) -> AppResult<()> {
+    pub fn delete_session(&self, id: i64) -> AppResult<()> {
         self.conn
             .execute(
-                "DELETE FROM user_sessions WHERE token_hash = ?1",
-                &[SqlValue::from(token_hash)],
+                "DELETE FROM user_sessions WHERE id = ?1",
+                &[SqlValue::from(id)],
             )
             .map_err(AppError::internal)?;
         Ok(())
@@ -947,15 +989,11 @@ impl IamRepository {
         Ok(())
     }
 
-    pub fn delete_other_sessions_for_user(
-        &self,
-        user_id: i64,
-        keep_token_hash: &str,
-    ) -> AppResult<()> {
+    pub fn delete_other_sessions_for_user(&self, user_id: i64, keep_session: i64) -> AppResult<()> {
         self.conn
             .execute(
-                "DELETE FROM user_sessions WHERE user_id = ?1 AND token_hash != ?2",
-                &[SqlValue::from(user_id), SqlValue::from(keep_token_hash)],
+                "DELETE FROM user_sessions WHERE user_id = ?1 AND id != ?2",
+                &[SqlValue::from(user_id), SqlValue::from(keep_session)],
             )
             .map_err(AppError::internal)?;
         Ok(())
@@ -991,8 +1029,33 @@ impl IamRepository {
                 &[SqlValue::from(now)],
             )
             .map_err(AppError::internal)?;
+        self.conn
+            .execute(
+                "DELETE FROM user_access_tokens WHERE expires_at <= ?1",
+                &[SqlValue::from(now)],
+            )
+            .map_err(AppError::internal)?;
         Ok(())
     }
+}
+
+/// Deletes those of `users` that are in the group. Their orders stay, with the name of the
+/// buyer on them; those not paid yet are cancelled.
+fn delete_users_of_group(tx: &SqlTx<'_>, group_id: i64, users: &[i64]) -> Result<usize, String> {
+    tx.execute_for_ids(
+        "UPDATE sub_orders
+         SET username = (SELECT u.username FROM users u WHERE u.id = sub_orders.user_id),
+             updated_at = CASE WHEN status = 'pending' THEN ?2 ELSE updated_at END,
+             status = CASE WHEN status = 'pending' THEN 'cancelled' ELSE status END
+         WHERE user_id IN (SELECT id FROM users WHERE group_id = ?1 AND id IN ({ids}))",
+        &[group_id.into(), Utc::now().timestamp().into()],
+        users,
+    )?;
+    tx.execute_for_ids(
+        "DELETE FROM users WHERE group_id = ?1 AND id IN ({ids})",
+        &[group_id.into()],
+        users,
+    )
 }
 
 fn row_to_permission(r: SqlRow) -> AppResult<PermissionEntity> {
@@ -1062,16 +1125,33 @@ fn row_to_user(r: SqlRow) -> AppResult<UserEntity> {
     })
 }
 
+/// What a new session starts with.
+pub struct NewSession<'a> {
+    pub user_id: i64,
+    pub scope: &'a str,
+    pub family_hash: &'a str,
+    pub refresh_hash: &'a str,
+    pub rotation_key: &'a str,
+    pub ip_addr: Option<&'a str>,
+    pub user_agent: Option<&'a str>,
+    pub expires_at: i64,
+}
+
+/// The columns [`row_to_session`] reads, of `user_sessions s`.
+const SESSION_COLUMNS: &str =
+    "s.id, s.user_id, s.scope, s.refresh_hash, s.previous_hash, s.rotation_key,
+    s.rotated_at, s.expires_at, s.last_used_at";
+
 fn row_to_session(r: SqlRow) -> AppResult<UserSessionEntity> {
     Ok(UserSessionEntity {
         id: r.get_i64(0).map_err(AppError::internal)?,
         user_id: r.get_i64(1).map_err(AppError::internal)?,
-        token_hash: r.get_string(2).map_err(AppError::internal)?,
-        scope: r.get_string(3).map_err(AppError::internal)?,
-        ip_addr: r.get_opt_string(4).map_err(AppError::internal)?,
-        user_agent: r.get_opt_string(5).map_err(AppError::internal)?,
-        expires_at: r.get_i64(6).map_err(AppError::internal)?,
-        last_used_at: r.get_i64(7).map_err(AppError::internal)?,
-        created_at: r.get_i64(8).map_err(AppError::internal)?,
+        scope: r.get_string(2).map_err(AppError::internal)?,
+        refresh_hash: r.get_string(3).map_err(AppError::internal)?,
+        previous_hash: r.get_opt_string(4).map_err(AppError::internal)?,
+        rotation_key: r.get_string(5).map_err(AppError::internal)?,
+        rotated_at: r.get_i64(6).map_err(AppError::internal)?,
+        expires_at: r.get_i64(7).map_err(AppError::internal)?,
+        last_used_at: r.get_i64(8).map_err(AppError::internal)?,
     })
 }

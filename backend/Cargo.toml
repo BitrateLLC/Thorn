@@ -59,3 +59,7 @@ tracing-appender = "0.2"                                                        
 http = "1"                                                                           # 集成测试 HTTP Request / StatusCode 类型
 tower = { version = "0.5", features = ["util"] }                                     # 集成测试 Router oneshot 调用
 tokio-tungstenite = "0.26"                                                           # 集成测试模拟 Rose Agent WebSocket 客户端
+
+# 密码哈希要算几十万轮，不优化时一次要好几秒，调试运行和测试都会很慢
+[profile.dev.package.ring]
+opt-level = 3

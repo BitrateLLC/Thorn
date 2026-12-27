@@ -1,13 +1,11 @@
 use super::common::{
-    SYSTEM_ADMIN_GROUP_SLUG, build_auth_user_view, load_subject, session_expiry, validate_username,
+    SYSTEM_ADMIN_GROUP_SLUG, build_auth_user_view, load_subject, validate_username,
 };
+use super::session;
 use crate::AppState;
 use crate::modules::iam::contracts::{AuthSessionView, SetupReq};
 use crate::shared::errors::{AppError, AppResult};
-use crate::shared::security::{
-    constant_time_eq, generate_session_token, hash_password, sha256_hex,
-};
-use chrono::Utc;
+use crate::shared::security::{constant_time_eq, hash_password};
 use std::sync::Mutex;
 
 /// Serializes first-run setup so two concurrent requests cannot both create an admin.
@@ -39,22 +37,21 @@ pub fn setup_admin(
     client_ip: Option<&str>,
     user_agent: Option<&str>,
 ) -> AppResult<AuthSessionView> {
-    let rate_key = format!("setup:{}", client_ip.unwrap_or("unknown"));
-    if !state.login_limiter.check_allowed(&rate_key) {
-        return Err(AppError::too_many_requests("尝试次数过多，请稍后再试"));
-    }
-
     let _guard = SETUP_LOCK
         .lock()
         .map_err(|_| AppError::internal("setup lock poisoned"))?;
     if !needs_setup(state)? {
         return Err(AppError::conflict("面板已完成初始化，请直接登录"));
     }
-    if let Some(expected) = setup_token()
-        && !constant_time_eq(req.setup_token.trim().as_bytes(), expected.as_bytes())
-    {
-        state.login_limiter.record_failure(&rate_key);
-        return Err(AppError::forbidden("初始化令牌不正确"));
+    if let Some(expected) = setup_token() {
+        let rate_key = format!("setup:{}", client_ip.unwrap_or("unknown"));
+        if !state.login_limiter.attempt(&rate_key) {
+            return Err(AppError::too_many_requests("尝试次数过多，请稍后再试"));
+        }
+        if !constant_time_eq(req.setup_token.trim().as_bytes(), expected.as_bytes()) {
+            return Err(AppError::forbidden("初始化令牌不正确"));
+        }
+        state.login_limiter.reset(&rate_key);
     }
 
     let username = validate_username(&req.username)?;
@@ -81,19 +78,8 @@ pub fn setup_admin(
         true,
         "Created during first-run setup",
     )?;
-    state.login_limiter.reset(&rate_key);
 
-    let now = Utc::now().timestamp();
-    let raw_token = generate_session_token();
-    let expires_at = session_expiry(state, now)?;
-    state.iam.create_session(
-        user.id,
-        &sha256_hex(&raw_token),
-        "admin",
-        client_ip,
-        user_agent,
-        expires_at,
-    )?;
+    let tokens = session::start(state, user.id, "admin", client_ip, user_agent)?;
     state.iam.record_login(user.id, client_ip)?;
 
     tracing::info!(
@@ -109,9 +95,10 @@ pub fn setup_admin(
     let auth_user =
         build_auth_user_view(state, &refreshed_user, &group, &subject, "admin", client_ip)?;
     Ok(AuthSessionView {
-        token: raw_token,
-        expires_at,
+        token: tokens.access,
+        expires_in: tokens.access_expires_in,
         scope: "admin".to_string(),
         user: auth_user,
+        refresh: tokens.refresh,
     })
 }

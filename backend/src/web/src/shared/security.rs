@@ -4,14 +4,19 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const PBKDF2_ITERATIONS: u32 = 60_000;
+/// OWASP's minimum for PBKDF2 with SHA-256.
+const PBKDF2_ITERATIONS: u32 = 600_000;
 
 pub fn generate_machine_token() -> String {
     generate_prefixed_token("thorn_", 24)
 }
 
-pub fn generate_session_token() -> String {
-    generate_prefixed_token("thorn_sess_", 32)
+pub fn generate_access_token() -> String {
+    generate_prefixed_token("thorn_at_", 32)
+}
+
+pub fn random_hex(bytes: usize) -> String {
+    generate_prefixed_token("", bytes)
 }
 
 pub fn generate_sub_token() -> String {
@@ -126,7 +131,7 @@ pub fn sha256_hex(input: &str) -> String {
     out
 }
 
-/// Pure-Rust salted PBKDF2-HMAC-SHA256 password hash (`$pbkdf2-sha256$<iters>$<salt_hex>$<dk_hex>`).
+/// Salted PBKDF2-HMAC-SHA256 password hash (`$pbkdf2-sha256$<iters>$<salt_hex>$<dk_hex>`).
 pub fn hash_password(password: &str) -> String {
     let mut salt = [0u8; 16];
     rand::rng().fill_bytes(&mut salt);
@@ -136,6 +141,19 @@ pub fn hash_password(password: &str) -> String {
     encode_hex_into(&salt, &mut salt_hex);
     encode_hex_into(&dk, &mut dk_hex);
     format!("$pbkdf2-sha256${PBKDF2_ITERATIONS}${salt_hex}${dk_hex}")
+}
+
+/// Whether a hash was made with fewer rounds than new ones are.
+pub fn needs_rehash(stored: &str) -> bool {
+    let rounds = stored.split('$').nth(2).and_then(|n| n.parse::<u32>().ok());
+    rounds.is_none_or(|n| n < PBKDF2_ITERATIONS)
+}
+
+/// Takes as long as checking a password, for when there is none to check: a quick answer
+/// would tell that the account does not exist.
+pub fn verify_nothing(password: &str) {
+    static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    verify_password(password, HASH.get_or_init(|| hash_password("")));
 }
 
 pub fn verify_password(password: &str, stored: &str) -> bool {
@@ -159,15 +177,15 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
     constant_time_eq(&actual, &expected)
 }
 
-/// Sliding-window in-memory rate limiter for authentication endpoints.
+/// Limits how often something may be tried within a sliding window, in memory.
 #[derive(Clone)]
-pub struct LoginRateLimiter {
+pub struct AttemptLimiter {
     window: Duration,
     max_attempts: usize,
     buckets: Arc<Mutex<HashMap<String, VecDeque<Instant>>>>,
 }
 
-impl LoginRateLimiter {
+impl AttemptLimiter {
     pub fn new(window: Duration, max_attempts: usize) -> Self {
         Self {
             window,
@@ -176,65 +194,52 @@ impl LoginRateLimiter {
         }
     }
 
-    pub fn check_allowed(&self, key: &str) -> bool {
+    /// Counts an attempt; false once `key` has none left. Call it before checking what was
+    /// sent: counting failures afterwards would let any number of requests through that
+    /// arrive at once.
+    pub fn attempt(&self, key: &str) -> bool {
         let now = Instant::now();
-        let Ok(mut guard) = self.buckets.lock() else {
-            return true;
+        let mut buckets = self.lock();
+        let expire = |q: &mut VecDeque<Instant>| {
+            while q
+                .front()
+                .is_some_and(|&at| now.duration_since(at) >= self.window)
+            {
+                q.pop_front();
+            }
         };
-        if let Some(q) = guard.get_mut(key) {
-            while let Some(&front) = q.front() {
-                if now.duration_since(front) >= self.window {
-                    q.pop_front();
-                } else {
-                    break;
-                }
-            }
-            if q.len() >= self.max_attempts {
-                return false;
-            }
-            if q.is_empty() {
-                guard.remove(key);
-            }
-        }
-        true
-    }
-
-    pub fn record_failure(&self, key: &str) {
-        let now = Instant::now();
-        let Ok(mut guard) = self.buckets.lock() else {
-            return;
-        };
-        if guard.len() > 10_000 {
-            guard.retain(|_, q| {
-                while let Some(&front) = q.front() {
-                    if now.duration_since(front) >= self.window {
-                        q.pop_front();
-                    } else {
-                        break;
-                    }
-                }
+        if buckets.len() > 10_000 {
+            buckets.retain(|_, q| {
+                expire(q);
                 !q.is_empty()
             });
         }
-        let q = guard.entry(key.to_string()).or_default();
-        while let Some(&front) = q.front() {
-            if now.duration_since(front) >= self.window {
-                q.pop_front();
-            } else {
-                break;
-            }
+        let q = buckets.entry(key.to_string()).or_default();
+        expire(q);
+        if q.len() >= self.max_attempts {
+            return false;
         }
         q.push_back(now);
+        true
+    }
+
+    /// Takes the last attempt back: it was fine.
+    pub fn forgive(&self, key: &str) {
+        if let Some(q) = self.lock().get_mut(key) {
+            q.pop_back();
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, VecDeque<Instant>>> {
+        self.buckets.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn reset(&self, key: &str) {
-        if let Ok(mut guard) = self.buckets.lock() {
-            guard.remove(key);
-        }
+        self.lock().remove(key);
     }
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let mut key_block = [0u8; 64];
     if key.len() > 64 {
         let digest = Sha256::digest(key);
@@ -264,18 +269,15 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 }
 
 fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32) -> [u8; 32] {
-    let mut salt_block = Vec::with_capacity(salt.len() + 4);
-    salt_block.extend_from_slice(salt);
-    salt_block.extend_from_slice(&1u32.to_be_bytes());
-
-    let mut u = hmac_sha256(password, &salt_block);
-    let mut out = u;
-    for _ in 1..iterations {
-        u = hmac_sha256(password, &u);
-        for (o, b) in out.iter_mut().zip(u.iter()) {
-            *o ^= *b;
-        }
-    }
+    let mut out = [0u8; 32];
+    let rounds = std::num::NonZeroU32::new(iterations).unwrap_or(std::num::NonZeroU32::MIN);
+    ring::pbkdf2::derive(
+        ring::pbkdf2::PBKDF2_HMAC_SHA256,
+        rounds,
+        salt,
+        password,
+        &mut out,
+    );
     out
 }
 
@@ -333,14 +335,33 @@ mod tests {
     }
 
     #[test]
-    fn rate_limiter_blocks_after_threshold() {
-        let rl = LoginRateLimiter::new(Duration::from_secs(60), 2);
-        assert!(rl.check_allowed("1.2.3.4:admin"));
-        rl.record_failure("1.2.3.4:admin");
-        assert!(rl.check_allowed("1.2.3.4:admin"));
-        rl.record_failure("1.2.3.4:admin");
-        assert!(!rl.check_allowed("1.2.3.4:admin"));
-        rl.reset("1.2.3.4:admin");
-        assert!(rl.check_allowed("1.2.3.4:admin"));
+    fn attempts_run_out_and_come_back() {
+        let limiter = AttemptLimiter::new(Duration::from_secs(60), 2);
+        assert!(limiter.attempt("a") && limiter.attempt("a"));
+        assert!(!limiter.attempt("a") && limiter.attempt("b"));
+        limiter.forgive("a");
+        assert!(limiter.attempt("a") && !limiter.attempt("a"));
+        limiter.reset("a");
+        assert!(limiter.attempt("a"));
+        let none = AttemptLimiter::new(Duration::ZERO, 1);
+        assert!(none.attempt("a") && none.attempt("a"));
+    }
+
+    #[test]
+    fn older_hashes_still_work_and_are_due_for_a_new_one() {
+        // 60 000 rounds, as they were made before.
+        let salt = [7u8; 16];
+        let hex = |b: &[u8]| {
+            let mut s = String::new();
+            encode_hex_into(b, &mut s);
+            s
+        };
+        let old = format!(
+            "$pbkdf2-sha256$60000${}${}",
+            hex(&salt),
+            hex(&pbkdf2_hmac_sha256(b"secret", &salt, 60_000))
+        );
+        assert!(verify_password("secret", &old) && !verify_password("other", &old));
+        assert!(needs_rehash(&old) && !needs_rehash(&hash_password("secret")));
     }
 }

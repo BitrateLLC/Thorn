@@ -82,7 +82,9 @@ pub struct UserSubscriptionEntity {
 pub struct SubOrderEntity {
     pub id: i64,
     pub order_no: String,
-    pub user_id: i64,
+    /// `None` when the account was deleted; `deleted_username` is its name then.
+    pub user_id: Option<i64>,
+    pub deleted_username: String,
     pub plan_id: i64,
     pub amount_cents: i64,
     pub currency: String,

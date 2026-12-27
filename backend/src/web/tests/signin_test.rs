@@ -613,7 +613,7 @@ async fn round_trip(
     token: Option<&str>,
     claims: Value,
     with_cookie: bool,
-) -> String {
+) -> (String, String) {
     let start_uri = if token.is_some() {
         "/api/v1/auth/security/identities/sso/start"
     } else {
@@ -645,18 +645,21 @@ async fn round_trip(
     )
     .await;
     assert!(back.status.is_redirection(), "{}", back.status);
-    back.headers["location"].to_str().unwrap().to_string()
+    let to = back.headers["location"].to_str().unwrap().to_string();
+    (to, cookie)
 }
 
-async fn pick_up(app: &axum::Router, location: &str) -> Reply {
+async fn pick_up(app: &axum::Router, location: &str, cookie: &str) -> Reply {
     let handoff = location
         .split("#handoff=")
         .nth(1)
         .unwrap_or_else(|| panic!("no handoff: {location}"));
-    post(
+    call(
         app,
+        "POST",
         "/api/v1/auth/handoff",
         None,
+        Some(cookie),
         json!({ "handoff": handoff }),
     )
     .await
@@ -715,7 +718,7 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
     };
 
     // Dave never confirmed this address, so its owner does not end up in his account.
-    let to = round_trip(
+    let (to, _) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -726,7 +729,7 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
     .await;
     assert!(to.contains("#error="), "{to}");
     // Linking it while signed in confirms it.
-    let to = round_trip(
+    let (to, cookie) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -735,13 +738,13 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
         true,
     )
     .await;
-    let linked = pick_up(&app, &to).await;
+    let linked = pick_up(&app, &to, &cookie).await;
     assert_eq!(linked.body["linked"], "Company SSO", "{}", linked.body);
 
     // Another account with that address, which it has only claimed, does not get in the way.
     register(&app, "decoy", "dave@example.com").await;
     // A verified address that an account has confirmed signs in to it, and links it.
-    let to = round_trip(
+    let (to, cookie) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -754,11 +757,11 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
         to.starts_with("https://panel.test/auth/callback#handoff="),
         "{to}"
     );
-    let session = pick_up(&app, &to).await;
+    let session = pick_up(&app, &to, &cookie).await;
     assert_eq!(session.status, StatusCode::OK, "{}", session.body);
     assert_eq!(session.body["user"]["username"], "dave");
     assert_eq!(
-        pick_up(&app, &to).await.status,
+        pick_up(&app, &to, &cookie).await.status,
         StatusCode::UNAUTHORIZED,
         "a handoff works once"
     );
@@ -795,7 +798,7 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
     );
 
     // Not without the cookie of the browser that started it.
-    let to = round_trip(
+    let (to, _) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -821,14 +824,14 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
         ("sub-hana", "hana@example.org", false),
     ] {
         let claims = claims(sub, email, verified);
-        let to = round_trip(&app, &idp, &issuer, None, claims, true).await;
+        let (to, _) = round_trip(&app, &idp, &issuer, None, claims, true).await;
         assert!(to.contains("#error="), "{to}");
     }
     limit(json!([])).await;
 
     // An address the provider did not verify finds no one; registration is open, so
     // this is a new account.
-    let to = round_trip(
+    let (to, cookie) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -837,14 +840,14 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
         true,
     )
     .await;
-    let erin = pick_up(&app, &to).await;
+    let erin = pick_up(&app, &to, &cookie).await;
     assert_eq!(erin.status, StatusCode::OK, "{}", erin.body);
     assert_eq!(erin.body["user"]["username"], "erin_q");
     assert_eq!(erin.body["user"]["email"], "");
 
     // Linking from the profile, then signing in with it.
     let frank = register(&app, "frank", "").await;
-    let to = round_trip(
+    let (to, cookie) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -853,9 +856,9 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
         true,
     )
     .await;
-    let linked = pick_up(&app, &to).await;
+    let linked = pick_up(&app, &to, &cookie).await;
     assert_eq!(linked.body["linked"], "Company SSO", "{}", linked.body);
-    let to = round_trip(
+    let (to, cookie) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -864,9 +867,12 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
         true,
     )
     .await;
-    assert_eq!(pick_up(&app, &to).await.body["user"]["username"], "frank");
+    assert_eq!(
+        pick_up(&app, &to, &cookie).await.body["user"]["username"],
+        "frank"
+    );
     // An account linked to someone cannot be linked to another.
-    let to = round_trip(
+    let (to, _) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -898,7 +904,7 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
     )
     .await;
     assert_eq!(r.status, StatusCode::OK);
-    let to = round_trip(
+    let (to, cookie) = round_trip(
         &app,
         &idp,
         &issuer,
@@ -907,7 +913,10 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
         true,
     )
     .await;
-    assert_ne!(pick_up(&app, &to).await.body["user"]["username"], "frank");
+    assert_ne!(
+        pick_up(&app, &to, &cookie).await.body["user"]["username"],
+        "frank"
+    );
 }
 
 #[tokio::test]
@@ -925,12 +934,12 @@ async fn strangers_are_refused_while_registration_is_closed() {
     .await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let claims = json!({ "iss": issuer, "aud": "thorn", "exp": now() + 300, "sub": "x", "email": "x@example.com", "email_verified": true });
-    let to = round_trip(&app, &idp, &issuer, None, claims.clone(), true).await;
+    let (to, _) = round_trip(&app, &idp, &issuer, None, claims.clone(), true).await;
     assert!(to.contains("#error="), "{to}");
     // A token for another client is refused even for a known account.
     let mut other = claims;
     other["aud"] = json!("someone-else");
-    let to = round_trip(&app, &idp, &issuer, None, other, true).await;
+    let (to, _) = round_trip(&app, &idp, &issuer, None, other, true).await;
     assert!(to.contains("#error="), "{to}");
 }
 
@@ -1017,5 +1026,85 @@ async fn telegram_widget_data_must_be_signed_with_the_bot_token() {
     assert_eq!(
         again.body["user"]["id"], ok.body["user"]["id"],
         "the same Telegram account, the same user"
+    );
+}
+
+/// Signed in at the provider in one browser, the result cannot be picked up in another:
+/// a link could otherwise sign someone in to the account of whoever made it.
+#[tokio::test]
+async fn only_the_browser_that_signed_in_picks_up_the_session() {
+    let app = app(true);
+    let admin = setup_admin(&app).await;
+    let (issuer, idp) = mock_idp().await;
+    let settings = json!({ "public_url": "https://panel.test", "providers": [{
+        "code": "sso", "kind": "oidc", "name": "SSO", "enabled": true,
+        "config": { "issuer": issuer, "client_id": "thorn", "client_secret": "s3cret" }
+    }] });
+    let saved = save_signin(&app, &admin, settings).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    let claims = json!({ "iss": issuer, "aud": "thorn", "exp": now() + 300, "sub": "mallory",
+                         "preferred_username": "mallory" });
+    for cookie in ["", "thorn_signin=other"] {
+        let (to, own) = round_trip(&app, &idp, &issuer, None, claims.clone(), true).await;
+        assert_ne!(own, cookie);
+        let victim = pick_up(&app, &to, cookie).await;
+        assert_eq!(victim.status, StatusCode::UNAUTHORIZED);
+        assert!(!victim.headers.contains_key("set-cookie"));
+    }
+    let (to, own) = round_trip(&app, &idp, &issuer, None, claims, true).await;
+    let session = pick_up(&app, &to, &own).await;
+    assert_eq!(session.status, StatusCode::OK, "{}", session.body);
+    let cookie = session.headers["set-cookie"].to_str().unwrap();
+    assert!(cookie.starts_with("thorn_refresh="), "{cookie}");
+}
+
+/// Someone who has the password can start any number of sign-ins; that must not give them
+/// any number of guesses at the code.
+#[tokio::test]
+async fn two_step_codes_cannot_be_tried_out() {
+    let app = app(true);
+    setup_admin(&app).await;
+    let user = register(&app, "alice", "").await;
+    let uri = "/api/v1/auth/security/totp/setup";
+    let setup = post(&app, uri, Some(&user), Value::Null).await.body;
+    let secret = setup["secret"].as_str().unwrap().to_string();
+    let on = post(
+        &app,
+        "/api/v1/auth/security/totp/enable",
+        Some(&user),
+        json!({ "setup_id": setup["setup_id"], "code": app_code(&secret, -1) }),
+    )
+    .await;
+    assert_eq!(on.status, StatusCode::OK, "{}", on.body);
+
+    let ticket = async || {
+        let body = json!({ "username": "alice", "password": "password123" });
+        let r = post(&app, "/api/v1/auth/login", None, body).await;
+        r.body["mfa_ticket"].as_str().unwrap().to_string()
+    };
+    let guess = async |ticket: &str, code: &str| {
+        let body = json!({ "ticket": ticket, "code": code });
+        post(&app, "/api/v1/auth/mfa", None, body).await
+    };
+    // One sign-in allows five, however they arrive.
+    let first = ticket().await;
+    let all = futures_util::future::join_all((0..20).map(|_| guess(&first, "000000"))).await;
+    let looked_at = all
+        .iter()
+        .filter(|r| r.body["message"] == "验证码不正确")
+        .count();
+    assert_eq!(looked_at, 5);
+    // A new sign-in does not start over.
+    let second = ticket().await;
+    for _ in 0..5 {
+        guess(&second, "000000").await;
+    }
+    let third = ticket().await;
+    let right = guess(&third, &app_code(&secret, 0)).await;
+    assert_eq!(
+        right.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "{}",
+        right.body
     );
 }

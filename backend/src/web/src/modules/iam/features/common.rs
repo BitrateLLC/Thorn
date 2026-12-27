@@ -129,9 +129,27 @@ pub(super) fn enforce_rules_within_actor(
     )))
 }
 
-/// When a login made at `now` expires, by the site's session length.
-pub(super) fn session_expiry(state: &AppState, now: i64) -> AppResult<i64> {
-    Ok(now + i64::from(state.site.load()?.session_days) * 86_400)
+/// The account behind a session, refused once it or its group is switched off.
+pub fn load_account(
+    state: &AppState,
+    user_id: i64,
+) -> AppResult<(UserEntity, PermissionGroupEntity, SubjectContext)> {
+    let user = state
+        .iam
+        .get_user(user_id)?
+        .ok_or_else(|| AppError::unauthorized("account not found"))?;
+    if !user.enabled {
+        return Err(AppError::unauthorized("account is disabled"));
+    }
+    let group = state
+        .iam
+        .get_group(user.group_id)?
+        .ok_or_else(|| AppError::unauthorized("permission group not found"))?;
+    if !group.enabled {
+        return Err(AppError::unauthorized("permission group is disabled"));
+    }
+    let subject = load_subject(state, &user, &group)?;
+    Ok((user, group, subject))
 }
 
 pub(super) fn load_group_grants(

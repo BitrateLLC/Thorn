@@ -1193,7 +1193,10 @@ const grantPlanOptions = computed(() =>
                             <tr v-for="o in orders" :key="o.id" class="border-b border-base-300/40">
                                 <td class="num font-medium">{{ o.order_no }}</td>
                                 <td>
-                                    <div>{{ o.username }}</div>
+                                    <div>
+                                        {{ o.username }}
+                                        <span v-if="o.user_id === null" class="text-base-content/55">（已删除）</span>
+                                    </div>
                                     <div class="sub text-[12px]">{{ orderTitle(o.plan_name, o.months) }}</div>
                                 </td>
                                 <td>

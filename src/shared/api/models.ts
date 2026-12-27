@@ -439,8 +439,10 @@ export interface AuthUserView {
 }
 
 export interface AuthSessionView {
+    /** 访问令牌；刷新令牌在 Cookie 里 */
     token: string
-    expires_at: number
+    /** 访问令牌还有多少秒过期 */
+    expires_in: number
     scope: 'portal' | 'admin' | string
     user: AuthUserView
 }
@@ -676,7 +678,8 @@ export interface UpdateSubscriptionReq {
 export interface SubOrderView {
     id: number
     order_no: string
-    user_id: number
+    /** 买家账户已删除时为 null，username 仍是当时的用户名 */
+    user_id: number | null
     username: string
     plan_id: number
     plan_name: string

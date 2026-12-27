@@ -28,6 +28,7 @@ mod update_template;
 
 pub use bulk_subscriptions::{extend_subscriptions, reset_traffic, set_limits};
 pub use cancel_order::cancel_order;
+pub use common::order_title;
 pub use confirm_order::confirm_order_paid;
 pub use coupons::{create_coupon, delete_coupon, list_coupons, quote_coupon, update_coupon};
 pub use create_endpoint::create_endpoint;

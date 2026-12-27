@@ -21,6 +21,7 @@ pub const TABLES: &[&str] = &[
     "permission_group_permissions",
     "users",
     "user_sessions",
+    "user_access_tokens",
     "metrics_batches",
     "sub_plans",
     "user_subscriptions",

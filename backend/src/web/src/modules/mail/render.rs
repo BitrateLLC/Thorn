@@ -2,6 +2,7 @@
 
 use super::contracts::MailFormat;
 use crate::modules::notify::mailer::Body;
+use crate::shared::text::escape_html;
 
 pub type Vars<'a> = [(&'a str, String)];
 
@@ -51,21 +52,13 @@ pub fn body(template: &str, format: MailFormat, vars: &Vars) -> Body {
     match format {
         MailFormat::Text => Body::Text(fill(template, vars, str::to_string)),
         MailFormat::Html => {
-            let html = fill(template, vars, |v| escape(v).replace('\n', "<br>"));
+            let html = fill(template, vars, |v| escape_html(v).replace('\n', "<br>"));
             Body::Html {
                 text: to_text(&html),
                 html,
             }
         }
     }
-}
-
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
 }
 
 /// Readable text of an HTML mail, for programs that do not show HTML. Links keep their

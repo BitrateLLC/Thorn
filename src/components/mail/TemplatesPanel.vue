@@ -133,7 +133,7 @@ defineExpose({
                 <tr class="border-b border-base-300/60 text-[12px] text-base-content/60">
                     <th class="w-32 sm:w-44">模板</th>
                     <th>主题</th>
-                    <th class="hidden w-24 sm:table-cell">类型</th>
+                    <th class="hidden w-32 sm:table-cell">类型</th>
                     <th class="w-14 text-right">操作</th>
                 </tr>
             </thead>
@@ -145,7 +145,7 @@ defineExpose({
                         </button>
                     </td>
                     <td class="truncate text-base-content/75">{{ x.subject }}</td>
-                    <td class="hidden sm:table-cell">{{ x.customized ? '系统 · 已修改' : '系统' }}</td>
+                    <td class="hidden whitespace-nowrap sm:table-cell">{{ x.customized ? '系统 · 已修改' : '系统' }}</td>
                     <td class="text-right">
                         <RowActions
                             :items="[

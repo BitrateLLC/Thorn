@@ -234,10 +234,9 @@ async fn portal_reset_token(
     if q.rotate_credentials {
         // New credentials go out to every node of the plan.
         let key = format!("rotate-credentials:{}", principal.user.id);
-        if !state.login_limiter.check_allowed(&key) {
+        if !state.login_limiter.attempt(&key) {
             return Err(AppError::too_many_requests("重置过于频繁，请稍后再试"));
         }
-        state.login_limiter.record_failure(&key);
     }
     let view =
         features::reset_subscription_token(&state, principal.user.id, q.rotate_credentials).await?;

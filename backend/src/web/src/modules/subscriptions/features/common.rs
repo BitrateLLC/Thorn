@@ -474,7 +474,7 @@ pub(super) fn to_plan_view(p: SubPlanEntity) -> SubPlanView {
 }
 
 /// A plan as payment pages and notifications name it, with the months bought.
-pub(super) fn order_title(plan_name: &str, months: i64) -> String {
+pub fn order_title(plan_name: &str, months: i64) -> String {
     if months > 0 {
         format!("{plan_name} · {months} 个月")
     } else {
@@ -594,7 +594,10 @@ pub(super) fn to_order_view(
         id: o.id,
         order_no: o.order_no,
         user_id: o.user_id,
-        username: users_by_id.get(&o.user_id).cloned().unwrap_or_default(),
+        username: match o.user_id {
+            Some(id) => users_by_id.get(&id).cloned().unwrap_or_default(),
+            None => o.deleted_username,
+        },
         plan_id: o.plan_id,
         plan_name: plans_by_id.get(&o.plan_id).cloned().unwrap_or_default(),
         amount_cents: o.amount_cents,

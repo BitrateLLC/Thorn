@@ -23,10 +23,12 @@ pub mod totp;
 pub mod webauthn;
 
 use crate::shared::errors::AppError;
+use crate::shared::security::AttemptLimiter;
 use crate::shared::ttl_store::TtlStore;
 use contracts::SigninReply;
 use providers::Providers;
 use repositories::SigninRepository;
+use std::time::Duration;
 use thorn_data::Database;
 
 /// What a sign-in started in one request and finishes in another.
@@ -41,7 +43,11 @@ pub enum Pending {
         nonce: String,
     },
     /// The result of a provider callback, for the page it lands on to pick up.
-    Handoff(SigninReply),
+    Handoff {
+        reply: SigninReply,
+        /// SHA-256 of the browser cookie: only the browser that signed in may pick it up.
+        browser: String,
+    },
     /// Signed in with the first factor; the second is to come.
     SecondFactor {
         user_id: i64,
@@ -79,6 +85,12 @@ pub struct Signin {
     pub repo: SigninRepository,
     pub providers: Providers,
     pub pending: TtlStore<Pending>,
+    /// What anyone can start without an account. Kept apart, so that filling it up does not
+    /// get in the way of those already past the first step.
+    pub started: TtlStore<Pending>,
+    /// Two-step codes tried per user. A sign-in allows a few, but someone with the password
+    /// could start any number of them.
+    pub code_limiter: AttemptLimiter,
     pub http: reqwest::Client,
 }
 
@@ -88,6 +100,8 @@ impl Signin {
             repo: SigninRepository::new(conn),
             providers: Providers::new(providers::builtin()),
             pending: TtlStore::default(),
+            started: TtlStore::default(),
+            code_limiter: AttemptLimiter::new(Duration::from_secs(15 * 60), 10),
             http: crate::shared::http_client::outbound(),
         }
     }

@@ -18,6 +18,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from 'reka-ui'
+import { errorText } from '../../i18n/server'
 import { useI18n } from '../../i18n'
 
 const { t } = useI18n()
@@ -37,7 +38,12 @@ const displayName = computed(() => user.value?.display_name ?? '')
 const avatarChar = computed(() => displayName.value.slice(0, 1).toUpperCase() || 'A')
 
 async function handleLogout() {
-    await logout()
+    try {
+        await logout()
+    } catch (err) {
+        pushToast('error', errorText(err))
+        return
+    }
     pushToast('info', t('topbar.loggedOut'))
     void router.replace('/admin/login')
 }

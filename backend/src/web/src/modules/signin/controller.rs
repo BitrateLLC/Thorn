@@ -9,8 +9,9 @@ use super::{Intent, email_code, flow, passkeys, profile, second_factor, settings
 use crate::AppState;
 use crate::modules::iam::contracts::EmailCodeSentView;
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
-use crate::modules::iam::features::{check_password, parse_target};
+use crate::modules::iam::features::{check_password, parse_target, set_cookie};
 use crate::modules::turnstile::HumanCheck;
+use crate::shared::cookies;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::response::Json;
 use axum::Router;
@@ -79,21 +80,13 @@ struct Client {
 
 fn client(state: &AppState, extensions: &Extensions, headers: &HeaderMap) -> Client {
     let peer = extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
-    let browser = headers
-        .get_all(header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .flat_map(|v| v.split(';'))
-        .filter_map(|c| c.trim().split_once('='))
-        .find(|(k, _)| *k == BROWSER_COOKIE)
-        .map(|(_, v)| v.to_string());
     Client {
         ip: extract_client_ip(headers, peer, state.trust_proxy),
         agent: headers
             .get(header::USER_AGENT)
             .and_then(|v| v.to_str().ok())
             .map(ToOwned::to_owned),
-        browser,
+        browser: cookies::get(headers, BROWSER_COOKIE).map(ToOwned::to_owned),
     }
 }
 
@@ -105,13 +98,26 @@ async fn methods(State(state): State<AppState>) -> AppResult<Json<SigninMethodsV
     Ok(Json(settings::methods(&state)?))
 }
 
+/// A session's refresh token goes along as a cookie.
+fn answer(headers: &HeaderMap, reply: SigninReply) -> Response {
+    let refresh = match &reply {
+        SigninReply::Session(s) => Some(s.refresh.clone()),
+        _ => None,
+    };
+    let mut resp = Json(reply).into_response();
+    if let Some(token) = refresh {
+        set_cookie(headers, &mut resp, &token);
+    }
+    resp
+}
+
 async fn password_login(
     State(state): State<AppState>,
     extensions: Extensions,
     headers: HeaderMap,
     _: HumanCheck,
     Json(req): Json<PasswordLoginReq>,
-) -> AppResult<Json<SigninReply>> {
+) -> AppResult<Response> {
     let c = client(&state, &extensions, &headers);
     // Password hashing is slow on purpose; keep it off the async workers.
     let reply = tokio::task::spawn_blocking(move || {
@@ -129,7 +135,7 @@ async fn password_login(
     })
     .await
     .map_err(worker_failed)??;
-    Ok(Json(reply))
+    Ok(answer(&headers, reply))
 }
 
 async fn second_step(
@@ -137,14 +143,10 @@ async fn second_step(
     extensions: Extensions,
     headers: HeaderMap,
     Json(req): Json<MfaReq>,
-) -> AppResult<Json<SigninReply>> {
+) -> AppResult<Response> {
     let c = client(&state, &extensions, &headers);
-    Ok(Json(flow::complete_second_factor(
-        &state,
-        req,
-        c.ip.as_deref(),
-        c.agent.as_deref(),
-    )?))
+    let reply = flow::complete_second_factor(&state, req, c.ip.as_deref(), c.agent.as_deref())?;
+    Ok(answer(&headers, reply))
 }
 
 async fn email_login_code(
@@ -165,14 +167,10 @@ async fn email_login(
     extensions: Extensions,
     headers: HeaderMap,
     Json(req): Json<EmailLoginReq>,
-) -> AppResult<Json<SigninReply>> {
+) -> AppResult<Response> {
     let c = client(&state, &extensions, &headers);
-    Ok(Json(email_code::login(
-        &state,
-        req,
-        c.ip.as_deref(),
-        c.agent.as_deref(),
-    )?))
+    let reply = email_code::login(&state, req, c.ip.as_deref(), c.agent.as_deref())?;
+    Ok(answer(&headers, reply))
 }
 
 async fn passkey_login_options(
@@ -186,14 +184,10 @@ async fn passkey_login(
     extensions: Extensions,
     headers: HeaderMap,
     Json(req): Json<PasskeyLoginReq>,
-) -> AppResult<Json<SigninReply>> {
+) -> AppResult<Response> {
     let c = client(&state, &extensions, &headers);
-    Ok(Json(passkeys::login(
-        &state,
-        req,
-        c.ip.as_deref(),
-        c.agent.as_deref(),
-    )?))
+    let reply = passkeys::login(&state, req, c.ip.as_deref(), c.agent.as_deref())?;
+    Ok(answer(&headers, reply))
 }
 
 /// The start view, with the cookie that ties the callback to this browser.
@@ -244,26 +238,29 @@ async fn external_widget(
     extensions: Extensions,
     headers: HeaderMap,
     Json(req): Json<WidgetReq>,
-) -> AppResult<Json<SigninReply>> {
+) -> AppResult<Response> {
     let c = client(&state, &extensions, &headers);
-    Ok(Json(
-        external::widget(
-            &state,
-            &code,
-            req,
-            c.browser.as_deref(),
-            c.ip.as_deref(),
-            c.agent.as_deref(),
-        )
-        .await?,
-    ))
+    let reply = external::widget(
+        &state,
+        &code,
+        req,
+        c.browser.as_deref(),
+        c.ip.as_deref(),
+        c.agent.as_deref(),
+    )
+    .await?;
+    Ok(answer(&headers, reply))
 }
 
 async fn handoff(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<HandoffReq>,
-) -> AppResult<Json<SigninReply>> {
-    Ok(Json(external::handoff(&state, &req.handoff)?))
+) -> AppResult<Response> {
+    Ok(answer(
+        &headers,
+        external::handoff(&state, &req.handoff, cookies::get(&headers, BROWSER_COOKIE))?,
+    ))
 }
 
 async fn security(

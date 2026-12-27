@@ -141,7 +141,13 @@ pub fn init_logging(cfg: &LogConfig) -> Result<LogGuard, String> {
 /// The path as it is logged: the token of a subscription link is a credential (whoever
 /// has it pulls that subscription), so it is replaced.
 fn loggable_path(path: &str) -> String {
-    for prefix in ["/sub/", "/api/v1/sub/"] {
+    for prefix in [
+        "/sub/",
+        "/api/v1/sub/",
+        "/unsubscribe/",
+        "/api/v1/public/mail/unsubscribe/",
+        "/api/v1/public/mail/subscribers/",
+    ] {
         if let Some(rest) = path.strip_prefix(prefix)
             && !rest.is_empty()
         {
@@ -222,7 +228,8 @@ mod tests {
     use super::loggable_path;
 
     #[test]
-    fn subscription_tokens_stay_out_of_the_log() {
+    fn tokens_stay_out_of_the_log() {
+        assert_eq!(loggable_path("/unsubscribe/abc"), "/unsubscribe/[token]");
         assert_eq!(loggable_path("/sub/abcDEF123"), "/sub/[token]");
         assert_eq!(
             loggable_path("/api/v1/sub/abcDEF123"),

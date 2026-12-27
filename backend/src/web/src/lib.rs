@@ -2,7 +2,7 @@ pub mod modules;
 pub mod shared;
 
 use axum::Router;
-use axum::http::HeaderValue;
+use axum::http::{HeaderValue, Uri};
 use modules::announcements::repositories::AnnouncementRepository;
 use modules::faqs::repositories::FaqRepository;
 use modules::iam::repositories::IamRepository;
@@ -25,7 +25,7 @@ use modules::turnstile::Turnstile;
 use modules::upgrades::Upgrades;
 use shared::agent_hub::AgentHub;
 use shared::errors::AppResult;
-use shared::security::LoginRateLimiter;
+use shared::security::AttemptLimiter;
 use shared::startup::env_bool;
 use shared::sync_queue::SyncQueue;
 use std::path::PathBuf;
@@ -60,9 +60,13 @@ pub struct AppState {
     pub trust_proxy: bool,
     /// `THORN_ALLOW_REGISTER`; see [`AppState::registration_open`] for what applies.
     pub allow_register: bool,
-    pub login_limiter: LoginRateLimiter,
+    pub login_limiter: AttemptLimiter,
+    /// Failed logins per address, whatever the username.
+    pub login_ip_limiter: AttemptLimiter,
     /// Wrong coupon codes per user, so codes cannot be found by trying them out.
-    pub coupon_limiter: LoginRateLimiter,
+    pub coupon_limiter: AttemptLimiter,
+    /// Refused agent connections written to the log, per machine.
+    pub agent_log_limiter: AttemptLimiter,
     pub notify: Notifier,
     /// Passkeys, identity providers, email codes and two-step verification.
     pub signin: Signin,
@@ -114,8 +118,10 @@ impl AppState {
             sync: SyncQueue::default(),
             trust_proxy,
             allow_register,
-            login_limiter: LoginRateLimiter::new(Duration::from_secs(60), 10),
-            coupon_limiter: LoginRateLimiter::new(Duration::from_secs(3600), 10),
+            login_limiter: AttemptLimiter::new(Duration::from_secs(15 * 60), 10),
+            login_ip_limiter: AttemptLimiter::new(Duration::from_secs(15 * 60), 100),
+            agent_log_limiter: AttemptLimiter::new(Duration::from_secs(60), 3),
+            coupon_limiter: AttemptLimiter::new(Duration::from_secs(3600), 10),
             agent_idle_timeout: AGENT_IDLE_TIMEOUT,
         }
     }
@@ -136,6 +142,7 @@ impl AppState {
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     modules::delivery::spawn_worker(&state);
     modules::mail::worker::spawn(&state);
+    let site = state.site.clone();
     let api_routes = Router::new()
         .merge(modules::agent::controller::routes())
         .merge(modules::iam::controller::routes())
@@ -159,7 +166,9 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         let static_service = ServeDir::new(dir).not_found_service(ServeFile::new(index));
         api_routes.fallback_service(static_service)
     } else if shared::embedded_frontend::IS_EMBEDDED {
-        api_routes.fallback(shared::embedded_frontend::serve_embedded)
+        api_routes.fallback(move |uri: Uri| async move {
+            shared::embedded_frontend::serve_embedded(&uri, &site)
+        })
     } else {
         api_routes
     };
@@ -168,6 +177,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .layer(axum::middleware::from_fn(
             shared::response::wrap_plain_errors,
         ))
+        .layer(axum::middleware::from_fn(shared::page_security::headers))
         .layer(axum::middleware::from_fn(shared::logging::http_access_log));
 
     if let Some(cors) = build_cors_layer() {
