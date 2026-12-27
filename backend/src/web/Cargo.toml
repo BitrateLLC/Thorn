@@ -52,6 +52,7 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 # 测试专用依赖
 http.workspace = true
 tower.workspace = true

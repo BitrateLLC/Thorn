@@ -20,7 +20,7 @@ use axum::response::Response;
 use chrono::Utc;
 
 const COOKIE: &str = "thorn_refresh";
-const ACCESS_TTL_SECS: i64 = 15 * 60;
+pub const ACCESS_TTL_SECS: i64 = 15 * 60;
 /// How long a refresh token stays before it is replaced, and how long the replaced one is
 /// still taken: tabs refresh at the same time, and answers get lost.
 const ROTATION_SECS: i64 = 60;

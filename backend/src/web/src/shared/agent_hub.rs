@@ -8,6 +8,7 @@
 //!   immediately terminates both read and write halves of the old WebSocket.
 //! - ACKs are delivered only to the exact session that submitted the report.
 
+use crate::shared::live::{Live, Topic};
 use crate::shared::rose_protocol::PanelMessage;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -125,11 +126,15 @@ pub struct ConnectedSession {
 pub struct AgentHub {
     next_session_id: Arc<AtomicU64>,
     sessions: Arc<RwLock<HashMap<String, AgentSession>>>,
+    live: Live,
 }
 
 impl AgentHub {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(live: Live) -> Self {
+        Self {
+            live,
+            ..Self::default()
+        }
     }
 
     pub async fn register(&self, machine_id: String) -> (u64, OutboxReader, watch::Receiver<bool>) {
@@ -147,6 +152,7 @@ impl AgentHub {
         ) {
             let _ = prev.shutdown_tx.send(true);
         }
+        self.live.changed(Topic::Machines);
         (session_id, OutboxReader { outbox }, shutdown_rx)
     }
 
@@ -158,6 +164,7 @@ impl AgentHub {
             && let Some(removed) = map.remove(machine_id)
         {
             let _ = removed.shutdown_tx.send(true);
+            self.live.changed(Topic::Machines);
         }
     }
 
@@ -166,6 +173,7 @@ impl AgentHub {
         let mut map = self.sessions.write().await;
         if let Some(removed) = map.remove(machine_id) {
             let _ = removed.shutdown_tx.send(true);
+            self.live.changed(Topic::Machines);
             true
         } else {
             false
@@ -265,7 +273,7 @@ mod tests {
 
     #[tokio::test]
     async fn unsent_state_is_replaced_by_newer_state() {
-        let hub = AgentHub::new();
+        let hub = AgentHub::default();
         let (sid, mut outbox, _shutdown) = hub.register("m".into()).await;
         let deliver = |full: Option<u64>, lists: Vec<(u64, Vec<Value>)>| {
             hub.deliver(
@@ -307,7 +315,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_replaced_session_gets_nothing_more() {
-        let hub = AgentHub::new();
+        let hub = AgentHub::default();
         let (old, _old_outbox, old_shutdown) = hub.register("m".into()).await;
         let (new, _new_outbox, new_shutdown) = hub.register("m".into()).await;
         assert!(*old_shutdown.borrow());

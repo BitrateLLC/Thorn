@@ -99,20 +99,10 @@ async function accessToken(): Promise<string | null> {
     return (await refreshSession())?.token ?? null
 }
 
-/** 返回响应里的 data；出错时抛出带 message 的 HttpError */
-export async function httpRequest<T>(url: string, init?: RequestInit & { skipAuth?: boolean }): Promise<T> {
-    const { skipAuth, headers, ...rest } = init ?? {}
+/** 带上访问令牌请求；令牌失效时换新的再试一次 */
+async function authorizedFetch(url: string, init: RequestInit): Promise<Response> {
     const send = (token: string | null) =>
-        fetch(url, {
-            ...rest,
-            headers: {
-                'Content-Type': 'application/json',
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                ...((headers as Record<string, string> | undefined) ?? {}),
-            },
-        })
-    if (skipAuth) return read<T>(await send(null))
-
+        fetch(url, { ...init, headers: { ...init.headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) } })
     const token = await accessToken()
     let res = await send(token)
     if (res.status === 401) {
@@ -121,5 +111,54 @@ export async function httpRequest<T>(url: string, init?: RequestInit & { skipAut
         if (fresh) res = await send(fresh)
         if (res.status === 401) unauthorizedHandler?.()
     }
-    return read<T>(res)
+    return res
+}
+
+/** 返回响应里的 data；出错时抛出带 message 的 HttpError */
+export async function httpRequest<T>(url: string, init?: RequestInit & { skipAuth?: boolean }): Promise<T> {
+    const { skipAuth, headers, ...rest } = init ?? {}
+    const request = {
+        ...rest,
+        headers: { 'Content-Type': 'application/json', ...((headers as Record<string, string> | undefined) ?? {}) },
+    }
+    return read<T>(await (skipAuth ? fetch(url, request) : authorizedFetch(url, request)))
+}
+
+/** 逐条读服务端推送（SSE），直到连接断开。EventSource 带不了访问令牌，所以自己读 */
+export async function readEvents(
+    url: string,
+    signal: AbortSignal,
+    onEvent: (event: { type: string; data: string }) => void,
+): Promise<void> {
+    // 服务端每 15 秒至少发一次心跳；电脑休眠或换网络后，连接可能断了却没有任何提示
+    const silence = new AbortController()
+    let timer = 0
+    const heard = () => {
+        window.clearTimeout(timer)
+        timer = window.setTimeout(() => silence.abort(), 45_000)
+    }
+    heard()
+    try {
+        const res = await authorizedFetch(url, { signal: AbortSignal.any([signal, silence.signal]) })
+        if (!res.ok || !res.body) return void (await read(res))
+        const reader = res.body.pipeThrough(new TextDecoderStream()).getReader()
+        let rest = ''
+        for (;;) {
+            const { done, value } = await reader.read()
+            if (done) return
+            heard()
+            const messages = (rest + value).split('\n\n')
+            rest = messages.pop() ?? ''
+            for (const message of messages) {
+                const event = { type: 'message', data: '' }
+                for (const line of message.split('\n')) {
+                    if (line.startsWith('event:')) event.type = line.slice(6).trim()
+                    else if (line.startsWith('data:')) event.data += line.slice(5).trim()
+                }
+                if (event.data) onEvent(event) // 没有内容的是心跳
+            }
+        }
+    } finally {
+        window.clearTimeout(timer)
+    }
 }

@@ -50,7 +50,7 @@ pub use login::{admit, check_password, open_session, parse_target};
 pub use move_users::move_users;
 pub use register::register;
 pub use register_group::{register_group, set_register_group};
-pub use session::{RefreshToken, clear_cookie, logout, refresh, set_cookie};
+pub use session::{ACCESS_TTL_SECS, RefreshToken, clear_cookie, logout, refresh, set_cookie};
 pub use setup_admin::{needs_setup, setup_admin};
 pub use sync_admin_groups::sync_admin_groups;
 pub use update_group::update_group;

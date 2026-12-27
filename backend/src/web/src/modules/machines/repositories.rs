@@ -1,5 +1,6 @@
 use crate::modules::subscriptions::repositories::credit_usage;
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::live::{Live, Topic};
 use crate::shared::rose_protocol::{HostInfo, NodeMetricsDelta, SystemStats};
 use chrono::{Local, Utc};
 use std::sync::Arc;
@@ -38,13 +39,15 @@ const METRICS_DEDUP_PRUNE_INTERVAL_SECS: i64 = 3600;
 #[derive(Clone)]
 pub struct MachineRepository {
     conn: Database,
+    live: Live,
     last_dedup_prune_at: Arc<AtomicI64>,
 }
 
 impl MachineRepository {
-    pub fn new(conn: Database) -> Self {
+    pub fn new(conn: Database, live: Live) -> Self {
         Self {
             conn,
+            live,
             last_dedup_prune_at: Arc::new(AtomicI64::new(0)),
         }
     }
@@ -104,6 +107,7 @@ impl MachineRepository {
                 ],
             )
             .map_err(AppError::from_db)?;
+        self.live.changed(Topic::Machines);
         self.require(machine_id)
     }
 
@@ -142,6 +146,7 @@ impl MachineRepository {
                 ],
             )
             .map_err(AppError::internal)?;
+        self.live.changed(Topic::Machines);
         self.require(machine_id)
     }
 
@@ -157,6 +162,7 @@ impl MachineRepository {
                 ],
             )
             .map_err(AppError::internal)?;
+        self.live.changed(Topic::Machines);
         self.require(machine_id)
     }
 
@@ -178,6 +184,7 @@ impl MachineRepository {
                 ],
             )
             .map_err(AppError::internal)?;
+        self.live.changed(Topic::Machines);
         self.require(machine_id)
     }
 
@@ -191,6 +198,7 @@ impl MachineRepository {
                 &[SqlValue::from(now), SqlValue::from(machine_id)],
             )
             .map_err(AppError::internal)?;
+        self.live.changed(Topic::Machines);
         Ok(())
     }
 
@@ -215,6 +223,7 @@ impl MachineRepository {
                 "machine '{machine_id}' not found"
             )));
         }
+        self.live.changed(Topic::Machines);
         Ok(())
     }
 
@@ -311,6 +320,7 @@ impl MachineRepository {
                 ],
             )
             .map_err(AppError::internal)?;
+        self.live.changed(Topic::Machines);
         Ok(())
     }
 
@@ -330,7 +340,8 @@ impl MachineRepository {
         sync_errors_json: &str,
     ) -> AppResult<MetricsOutcome> {
         let now = Utc::now().timestamp();
-        self.conn
+        let outcome = self
+            .conn
             .transaction(|tx| {
                 tx.execute(
                     "UPDATE machines
@@ -495,7 +506,9 @@ impl MachineRepository {
                     evict: credit_usage(tx, usage, now)?,
                 })
             })
-            .map_err(AppError::internal)
+            .map_err(AppError::internal)?;
+        self.live.changed(Topic::Metrics);
+        Ok(outcome)
     }
 }
 

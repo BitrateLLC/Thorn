@@ -7,6 +7,7 @@ pub mod errors;
 pub mod form;
 pub mod http_client;
 pub mod import_sqlite;
+pub mod live;
 pub mod logging;
 pub mod page_security;
 pub mod pbac;

@@ -1,5 +1,6 @@
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
+use crate::modules::iam::features::ACCESS_TTL_SECS;
 use crate::modules::system::contracts::{
     DashboardQuery, DashboardView, LogListQuery, OverviewResponse, SiteSettingsView, SyncLogView,
 };
@@ -8,8 +9,16 @@ use crate::shared::errors::AppResult;
 use crate::shared::response::Json;
 use axum::Router;
 use axum::extract::{Query, State};
+use axum::response::IntoResponse;
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::routing::get;
+use futures_util::{StreamExt, stream};
 use serde_json::Value;
+use std::time::Duration;
+use tokio::time::{Instant, timeout_at};
+
+/// Proxies drop connections that stay silent, and the page takes silence for a lost one.
+const KEEP_ALIVE: Duration = Duration::from_secs(15);
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -18,6 +27,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/overview", get(overview))
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/logs", get(logs))
+        .route("/api/v1/events", get(events))
         .route(
             "/api/v1/system/site",
             get(site_settings).put(update_site_settings),
@@ -61,6 +71,38 @@ async fn overview(
     })
     .await?;
     Ok(Json(ov))
+}
+
+/// Server-sent events: the kinds of things that changed, as a JSON list, for as long as an
+/// access token lasts. The page then connects again with a new one.
+async fn events(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    let shown = [
+        ("nodes:read", "nodes"),
+        ("logs:read", "logs"),
+        ("machines:read", "machines"),
+    ];
+    let mut allowed = Ok(());
+    for (action, resource) in shown {
+        allowed = principal.require_scoped_admin(action, resource);
+        if allowed.is_ok() {
+            break;
+        }
+    }
+    allowed?;
+
+    let end = Instant::now() + Duration::from_secs(ACCESS_TTL_SECS as u64);
+    // Lets the page know that it hears of every change from here on.
+    let open = stream::iter([Ok(Event::default().event("open").data("open"))]);
+    let changes = stream::unfold(state.live.subscribe(), move |mut changes| async move {
+        let topics = timeout_at(end, changes.next()).await.ok()??;
+        Some((Event::default().json_data(topics), changes))
+    });
+    let events = Sse::new(open.chain(changes)).keep_alive(KeepAlive::new().interval(KEEP_ALIVE));
+    // Nginx would hold the messages back otherwise.
+    Ok(([("x-accel-buffering", "no")], events))
 }
 
 async fn dashboard(

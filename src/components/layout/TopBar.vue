@@ -8,7 +8,6 @@ import { useToast } from '../../composables/useToast'
 import SecurityPanel from '../account/SecurityPanel.vue'
 import LocaleMenu from '../common/LocaleMenu.vue'
 import ModalShell from './ModalShell.vue'
-import Switch from '../ui/Switch.vue'
 import Tooltip from '../ui/Tooltip.vue'
 import {
     DropdownMenuContent,
@@ -20,6 +19,9 @@ import {
 } from 'reka-ui'
 import { errorText } from '../../i18n/server'
 import { useI18n } from '../../i18n'
+
+/** 只有节点管理的数据能在这里手动刷新 */
+defineProps<{ refreshable: boolean }>()
 
 const { t } = useI18n()
 const router = useRouter()
@@ -59,13 +61,7 @@ function goPortal() {
     <header class="sticky top-0 z-30 border-b border-base-300 bg-base-100">
         <div class="page-shell flex h-12 items-center justify-end gap-2">
             <div class="flex items-center gap-2">
-                <!-- 自动刷新 -->
-                <div class="flex items-center gap-2" :title="t('topbar.autoTitle')">
-                    <Switch v-model="store.autoRefresh.value" size="sm" :label="t('topbar.autoTitle')" />
-                    <span class="micro">5s</span>
-                </div>
-
-                <Tooltip :content="t('topbar.refreshTitle')">
+                <Tooltip v-if="refreshable" :content="t('topbar.refreshTitle')">
                     <button
                         class="flex h-8 items-center gap-1.5 rounded-md px-2 text-[12px] text-base-content/70 transition-colors hover:bg-base-200 hover:text-base-content disabled:opacity-40"
                         :disabled="store.refreshing.value"
@@ -88,7 +84,7 @@ function goPortal() {
                     </button>
                 </Tooltip>
 
-                <span class="mx-1 h-5 w-px bg-base-300" />
+                <span v-if="refreshable" class="mx-1 h-5 w-px bg-base-300" />
 
                 <LocaleMenu />
 

@@ -1,4 +1,5 @@
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::live::{Live, Topic};
 use chrono::Utc;
 use thorn_data::entities::NodeEntity;
 use thorn_data::{Database, SqlRow, SqlTx, SqlValue};
@@ -6,11 +7,12 @@ use thorn_data::{Database, SqlRow, SqlTx, SqlValue};
 #[derive(Clone)]
 pub struct NodeRepository {
     conn: Database,
+    live: Live,
 }
 
 impl NodeRepository {
-    pub fn new(conn: Database) -> Self {
-        Self { conn }
+    pub fn new(conn: Database, live: Live) -> Self {
+        Self { conn, live }
     }
 
     pub fn list(&self, machine_id: Option<&str>) -> AppResult<Vec<NodeEntity>> {
@@ -104,6 +106,7 @@ impl NodeRepository {
             })
             .map_err(AppError::from_db)?;
 
+        self.live.changed(Topic::Nodes);
         Ok((self.require(node_id)?, new_rev))
     }
 
@@ -153,6 +156,7 @@ impl NodeRepository {
             })
             .map_err(AppError::from_db)?;
 
+        self.live.changed(Topic::Nodes);
         Ok((self.require(id)?, new_rev))
     }
 
@@ -185,6 +189,7 @@ impl NodeRepository {
             })
             .map_err(AppError::internal)?;
 
+        self.live.changed(Topic::Nodes);
         Ok((self.require(id)?, new_rev))
     }
 
@@ -210,12 +215,14 @@ impl NodeRepository {
             })
             .map_err(AppError::internal)?;
 
+        self.live.changed(Topic::Nodes);
         Ok((self.require(id)?, new_rev))
     }
 
     pub fn delete_and_bump_revision(&self, id: u64, machine_id: &str) -> AppResult<u64> {
         let now = Utc::now().timestamp();
-        self.conn
+        let new_rev = self
+            .conn
             .transaction(|tx| {
                 // Preserve historical traffic accounting on the machine before deleting the node row.
                 if let Some(row) = tx.query_one(
@@ -241,7 +248,9 @@ impl NodeRepository {
                 tx.execute("DELETE FROM nodes WHERE id = ?1", &[SqlValue::from(id)])?;
                 bump_machine_revision(tx, machine_id, now)
             })
-            .map_err(AppError::internal)
+            .map_err(AppError::internal)?;
+        self.live.changed(Topic::Nodes);
+        Ok(new_rev)
     }
 }
 

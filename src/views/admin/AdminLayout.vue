@@ -39,7 +39,7 @@ function navigate(moduleId: string, childId?: string) {
         <ModuleRail :modules="modules" :active-module="activeModule" :active-child="activeChild" @navigate="navigate" />
 
         <div class="flex min-w-0 flex-1 flex-col pb-14 md:min-h-0 md:pb-0">
-            <TopBar />
+            <TopBar :refreshable="activeModule === 'nodes'" />
             <div class="flex min-h-0 flex-1 flex-col md:overflow-y-auto">
                 <RouterView />
             </div>

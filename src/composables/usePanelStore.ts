@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue'
 import type {
     CreateNodeReq,
     MachineView,
@@ -14,6 +14,7 @@ import { systemApi } from '../shared/api/modules/system'
 import { upgradeApi } from '../shared/api/modules/upgrades'
 import { useAuth } from './useAuth'
 import { useConfirm } from './useConfirm'
+import { useLiveEvents, type LiveTopic } from './useLiveEvents'
 import { useToast } from './useToast'
 
 /**
@@ -36,8 +37,14 @@ const traffic = ref<
 const trafficHistory = new Map<string, { at: number; up: number; down: number }[]>()
 const nicRateHistory = new Map<string, { seenAt: number | null; up: number; down: number }[]>()
 
-/** 退出登录或切换账号时清空模块级速率缓存，避免残留上一个账号的流量状态 */
-export function resetPanelTrafficCache() {
+/** 退出登录或切换账号时清空，避免残留上一个账号看到的数据 */
+export function resetPanelData() {
+    overview.value = null
+    machines.value = []
+    nodes.value = []
+    logs.value = []
+    upgrades.value = null
+    selectedMachineId.value = null
     traffic.value = {}
     trafficHistory.clear()
     nicRateHistory.clear()
@@ -77,7 +84,7 @@ function trackTraffic(list: MachineView[]) {
             const downBps = m.net_rx_bps ?? 0
             const hist = nicRateHistory.get(m.machine_id) ?? []
             const last = hist[hist.length - 1]
-            // 按 Agent 的 last_seen_at 去重，避免 3 秒轮询把同一帧 15 秒上报重复写入曲线
+            // 按 Agent 的 last_seen_at 去重，避免同一次上报重复写入曲线
             const isNewFrame =
                 !last ||
                 (m.last_seen_at !== null ? m.last_seen_at !== last.seenAt : upBps !== last.up || downBps !== last.down)
@@ -105,7 +112,7 @@ function trackTraffic(list: MachineView[]) {
         const last = h[h.length - 1]
         // 累计值回退说明 Agent 重启或计数重置；间隔太久（切页面回来）也重开一段
         if (last && (m.total_up < last.up || m.total_down < last.down)) h.length = 0
-        if (last && now - last.at > 35) h.length = 0
+        if (last && now - last.at > 75) h.length = 0
         // 间隔太短的样本会把差分放大成假峰值，一秒内只记一次
         const since = last ? now - last.at : Infinity
         if (since >= 1) h.push({ at: now, up: m.total_up, down: m.total_down })
@@ -147,7 +154,6 @@ function trackTraffic(list: MachineView[]) {
 }
 
 const selectedMachineId = ref<string | null>(null)
-const autoRefresh = ref(true)
 const refreshing = ref(false)
 const busyMachineId = ref<string | null>(null)
 const togglingNodeId = ref<number | null>(null)
@@ -158,74 +164,98 @@ const startingUpgrades = ref(false)
 
 const selectedMachine = computed(() => machines.value.find((m) => m.machine_id === selectedMachineId.value) ?? null)
 
-let pollTimer: number | null = null
-let refreshSeq = 0
-let manualRefreshSeq = 0
-let silentInflight = false
+type Part = 'overview' | 'machines' | 'nodes' | 'logs' | 'upgrades'
 
-async function refreshAll(silent = false) {
-    if (silent && (silentInflight || refreshing.value)) return
-    const seq = ++refreshSeq
-    if (silent) {
-        silentInflight = true
-    } else {
-        manualRefreshSeq = seq
-        refreshing.value = true
-    }
+const PART_NAMES: Record<Part, string> = {
+    overview: '概览',
+    machines: '机器',
+    nodes: '节点',
+    logs: '日志',
+    upgrades: '升级',
+}
 
+/** 节点管理各页面用到的数据；机器详情里要列出节点 */
+const PAGE_PARTS: Record<string, Part[]> = {
+    machines: ['overview', 'machines', 'nodes', 'upgrades'],
+    nodes: ['overview', 'machines', 'nodes'],
+    logs: ['machines', 'logs'],
+}
+
+/** 每种变化影响哪些数据 */
+const TOPIC_PARTS: Record<LiveTopic, Part[]> = {
+    machines: ['overview', 'machines', 'upgrades'],
+    metrics: ['overview', 'machines', 'nodes'],
+    nodes: ['overview', 'machines', 'nodes'],
+    logs: ['logs'],
+    upgrades: ['upgrades'],
+}
+
+/** 当前页面要用的数据 */
+let wanted: Part[] = PAGE_PARTS.machines
+/** 每种数据最近一次请求的编号，晚到的旧结果不要 */
+const requests: Record<Part, number> = { overview: 0, machines: 0, nodes: 0, logs: 0, upgrades: 0 }
+
+async function load(part: Part) {
+    const request = ++requests[part]
     const mid = selectedMachineId.value ?? undefined
     // useAuth 与本模块存在循环依赖，只能在运行时调用，不能提到模块顶层
     const { hasPermission } = useAuth()
-    try {
-        const canMachines = hasPermission('machines:read')
-        const canNodes = hasPermission('nodes:read')
-        const canLogs = hasPermission('logs:read')
-        const [ovRes, msRes, nsRes, lsRes, upRes] = await Promise.allSettled([
-            canMachines || canLogs ? systemApi.getOverview() : Promise.resolve(null),
-            canMachines ? machineApi.list() : Promise.resolve([] as MachineView[]),
-            canNodes ? nodeApi.list(mid) : Promise.resolve([] as NodeView[]),
-            canLogs ? systemApi.listLogs(mid, LOG_LIMIT) : Promise.resolve([] as SyncLogView[]),
-            canMachines ? upgradeApi.get() : Promise.resolve(null),
-        ])
-
-        // Discard stale out-of-order response if user switched machines or triggered a newer refresh.
-        if (seq !== refreshSeq || (selectedMachineId.value ?? undefined) !== mid) {
-            return
-        }
-
-        const failed: string[] = []
-        if (ovRes.status === 'fulfilled') overview.value = ovRes.value
-        else failed.push(`概览(${ovRes.reason instanceof Error ? ovRes.reason.message : String(ovRes.reason)})`)
-
-        if (msRes.status === 'fulfilled') {
-            machines.value = msRes.value
-            trackTraffic(msRes.value)
-            if (selectedMachineId.value && !msRes.value.some((m) => m.machine_id === selectedMachineId.value)) {
-                selectedMachineId.value = null
-            }
-        } else {
-            failed.push(`机器(${msRes.reason instanceof Error ? msRes.reason.message : String(msRes.reason)})`)
-        }
-
-        if (upRes.status === 'fulfilled') upgrades.value = upRes.value
-
-        if (nsRes.status === 'fulfilled') nodes.value = nsRes.value
-        else failed.push(`节点(${nsRes.reason instanceof Error ? nsRes.reason.message : String(nsRes.reason)})`)
-
-        if (lsRes.status === 'fulfilled') logs.value = lsRes.value
-        else failed.push(`日志(${lsRes.reason instanceof Error ? lsRes.reason.message : String(lsRes.reason)})`)
-
-        if (failed.length > 0 && !silent) {
-            pushToast('error', `部分数据拉取失败: ${failed.join('；')}`)
-        }
-    } catch (err) {
-        if (!silent) {
-            pushToast('error', `拉取数据失败: ${err instanceof Error ? err.message : String(err)}`)
-        }
-    } finally {
-        if (silent) silentInflight = false
-        else if (seq === manualRefreshSeq) refreshing.value = false
+    const canMachines = hasPermission('machines:read')
+    /** 读取数据；期间又读了一次、或换了筛选的机器，就不用这次的结果 */
+    async function fetchInto<T>(target: Ref<T>, allowed: boolean, none: T, fetch: () => Promise<T>) {
+        const value = allowed ? await fetch() : none
+        if (request !== requests[part] || (selectedMachineId.value ?? undefined) !== mid) return false
+        target.value = value
+        return true
     }
+    switch (part) {
+        case 'overview':
+            return fetchInto(overview, canMachines || hasPermission('logs:read'), null, systemApi.getOverview)
+        case 'nodes':
+            return fetchInto(nodes, hasPermission('nodes:read'), [], () => nodeApi.list(mid))
+        case 'logs':
+            return fetchInto(logs, hasPermission('logs:read'), [], () => systemApi.listLogs(mid, LOG_LIMIT))
+        case 'upgrades':
+            return fetchInto(upgrades, canMachines, null, upgradeApi.get)
+        case 'machines':
+            if (!(await fetchInto(machines, canMachines, [], machineApi.list))) return
+            trackTraffic(machines.value)
+            if (selectedMachineId.value && !selectedMachine.value) selectedMachineId.value = null
+    }
+}
+
+let manualRefreshes = 0
+
+/** 重新读取当前页面的数据；silent 时不显示加载状态，也不提示失败 */
+async function refreshAll(silent = false) {
+    if (silent) return refreshParts(wanted)
+    manualRefreshes++
+    refreshing.value = true
+    const parts = wanted
+    const results = await Promise.allSettled(parts.map(load))
+    refreshing.value = --manualRefreshes > 0
+    const failed = results.flatMap((r, i) =>
+        r.status === 'rejected'
+            ? [`${PART_NAMES[parts[i]]}(${r.reason instanceof Error ? r.reason.message : String(r.reason)})`]
+            : [],
+    )
+    if (failed.length > 0) pushToast('error', `部分数据拉取失败: ${failed.join('；')}`)
+}
+
+const waiting = new Set<Part>()
+let working = false
+
+/** 后台读取有变化的数据。上一轮没读完就先记着，读完再读，服务端慢的时候不会越积越多 */
+async function refreshParts(parts: Part[]) {
+    for (const part of parts) if (wanted.includes(part)) waiting.add(part)
+    if (working) return
+    working = true
+    while (waiting.size > 0) {
+        const batch = [...waiting]
+        waiting.clear()
+        await Promise.allSettled(batch.map(load))
+    }
+    working = false
 }
 
 function selectMachine(machineId: string | null) {
@@ -469,28 +499,24 @@ async function deleteNode(node: NodeView) {
     }
 }
 
-// 全局单例：轮询与状态只初始化一次，顶部栏与各页面共享同一份数据
-let storeReady = false
-
-/** 停止全局轮询（目前常驻运行，预留退出登录时清理使用） */
-export function stopPanelPolling() {
-    if (pollTimer !== null) {
-        window.clearInterval(pollTimer)
-        pollTimer = null
-    }
+/** 节点管理页面显示期间，服务端有变化就读取对应的数据。page 是当前子页面 */
+export function usePanelLive(page: () => string) {
+    watch(page, (id) => {
+        wanted = PAGE_PARTS[id] ?? PAGE_PARTS.machines
+        void refreshAll()
+    })
+    wanted = PAGE_PARTS[page()] ?? PAGE_PARTS.machines
+    useLiveEvents(
+        (topics) => void refreshParts(topics.flatMap((topic) => TOPIC_PARTS[topic] ?? [])),
+        () => void refreshAll(true),
+    )
+    onBeforeUnmount(() => {
+        waiting.clear()
+    })
 }
 
+/** 顶部栏与各页面共享同一份数据 */
 export function usePanelStore() {
-    if (!storeReady) {
-        storeReady = true
-        void refreshAll()
-        pollTimer = window.setInterval(() => {
-            if (autoRefresh.value) {
-                void refreshAll(true)
-            }
-        }, 5000)
-    }
-
     return {
         overview,
         machines,
@@ -502,7 +528,6 @@ export function usePanelStore() {
         startingUpgrades,
         selectedMachineId,
         selectedMachine,
-        autoRefresh,
         refreshing,
         busyMachineId,
         togglingNodeId,

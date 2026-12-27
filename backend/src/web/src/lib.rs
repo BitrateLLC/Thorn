@@ -25,6 +25,7 @@ use modules::turnstile::Turnstile;
 use modules::upgrades::Upgrades;
 use shared::agent_hub::AgentHub;
 use shared::errors::AppResult;
+use shared::live::Live;
 use shared::security::AttemptLimiter;
 use shared::startup::env_bool;
 use shared::sync_queue::SyncQueue;
@@ -55,6 +56,8 @@ pub struct AppState {
     pub mail: Outbox,
     pub payments: Payments,
     pub hub: AgentHub,
+    /// Tells open admin pages what changed.
+    pub live: Live,
     /// Changes that agents have yet to hear about; see [`modules::delivery`].
     pub sync: SyncQueue,
     pub trust_proxy: bool,
@@ -88,12 +91,13 @@ impl AppState {
     }
 
     pub fn with_options(conn: Database, trust_proxy: bool, allow_register: bool) -> Self {
+        let live = Live::default();
         let mail = Outbox::new(MailRepository::new(conn.clone()));
         Self {
             db: conn.clone(),
-            machines: MachineRepository::new(conn.clone()),
-            nodes: NodeRepository::new(conn.clone()),
-            logs: SyncLogRepository::new(conn.clone()),
+            machines: MachineRepository::new(conn.clone(), live.clone()),
+            nodes: NodeRepository::new(conn.clone(), live.clone()),
+            logs: SyncLogRepository::new(conn.clone(), live.clone()),
             dashboard: DashboardRepository::new(conn.clone()),
             site: SiteSettingsRepository::new(conn.clone()),
             iam: IamRepository::new(conn.clone()),
@@ -113,7 +117,8 @@ impl AppState {
                 mail.clone(),
             ),
             mail,
-            hub: AgentHub::new(),
+            hub: AgentHub::new(live.clone()),
+            live,
             upgrades: Upgrades::default(),
             sync: SyncQueue::default(),
             trust_proxy,

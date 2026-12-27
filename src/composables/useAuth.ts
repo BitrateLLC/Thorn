@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import type { AuthConfigView, AuthSessionView, AuthUserView, SetupReq } from '../shared/api/models'
 import { authApi } from '../shared/api/modules/auth'
 import { maySignIn, refreshSession, setAccess, setSessionHandler, setUnauthorizedHandler } from '../shared/http/client'
-import { resetPanelTrafficCache } from './usePanelStore'
+import { resetPanelData } from './usePanelStore'
 import { setSiteName } from './useSite'
 
 const user = ref<AuthUserView | null>(null)
@@ -38,12 +38,12 @@ export function clearAuthState() {
     user.value = null
     initialized.value = true
     setAccess(null)
-    resetPanelTrafficCache()
+    resetPanelData()
 }
 
 function showUser(next: AuthUserView) {
     // 别的标签页可能换了账户登录
-    if (next.id !== user.value?.id || next.session_scope !== user.value.session_scope) resetPanelTrafficCache()
+    if (next.id !== user.value?.id || next.session_scope !== user.value.session_scope) resetPanelData()
     user.value = next
     initialized.value = true
 }

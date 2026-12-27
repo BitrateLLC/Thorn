@@ -148,8 +148,6 @@ export const portalZh: Record<string, string> = {
     'portal.link.resetAllDone': '已重置订阅链接与代理密钥',
     'portal.route.title': '可用线路',
     'portal.route.empty': '当前套餐还没有可用线路，请联系管理员。',
-    'portal.route.snellV6':
-        'Snell v6 线路需要较新的客户端：sing-box 1.14 以上，或使用 mihomo Alpha 内核的 Clash 客户端。旧版客户端里看不到这些线路。',
     'portal.route.direct': '直连',
     'portal.route.chain': '{n} 跳中转',
     'portal.route.forward': '中转',
@@ -367,8 +365,6 @@ export const portalEn: Record<string, string> = {
     'portal.link.resetAllDone': 'Subscription link and node keys reset',
     'portal.route.title': 'Available routes',
     'portal.route.empty': 'This plan has no routes yet. Please contact the administrator.',
-    'portal.route.snellV6':
-        'Snell v6 routes need a recent client: sing-box 1.14 or later, or a Clash client on the mihomo Alpha core. Older clients will not show them.',
     'portal.route.direct': 'Direct',
     'portal.route.chain': '{n}-hop relay',
     'portal.route.forward': 'Relayed',

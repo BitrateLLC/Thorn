@@ -2,6 +2,7 @@
 //! (the GitHub API would limit the panel to 60 requests an hour).
 
 use crate::shared::http_client;
+use crate::shared::live::{Live, Topic};
 use chrono::Utc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -92,15 +93,17 @@ impl Releases {
     }
 
     /// What is known now. An old answer is refreshed in the background.
-    pub fn current(&self) -> Checked {
+    pub fn current(&self, live: &Live) -> Checked {
         let known = self.known();
         if known.is_due()
             && let Ok(guard) = self.checking.clone().try_lock_owned()
         {
             let releases = self.clone();
+            let live = live.clone();
             tokio::spawn(async move {
                 releases.fetch().await;
                 drop(guard);
+                live.changed(Topic::Upgrades);
             });
         }
         known

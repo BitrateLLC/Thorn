@@ -104,9 +104,6 @@ const links = computed(() => {
     ]
 })
 
-/** Snell v6 只有较新的内核认识，旧客户端拉到的订阅里不会有这些线路 */
-const hasSnellV6 = computed(() => props.view?.endpoints.some((e) => e.exit_protocol === 'snell-v6') ?? false)
-
 async function copyUrl(path: string, label: string) {
     try {
         await navigator.clipboard.writeText(subscriptionUrl(path))
@@ -302,9 +299,6 @@ async function handleResetToken(rotateCreds: boolean) {
             </div>
             <p v-if="view.endpoints.length === 0" class="px-6 py-10 text-center text-[14px] text-base-content/60">
                 {{ t('portal.route.empty') }}
-            </p>
-            <p v-if="hasSnellV6" class="px-6 pt-4 text-[13.5px] leading-relaxed text-base-content/60">
-                {{ t('portal.route.snellV6') }}
             </p>
             <ul v-if="view.endpoints.length > 0" class="grid grid-cols-1 gap-x-10 px-6 py-2 sm:grid-cols-2">
                 <li

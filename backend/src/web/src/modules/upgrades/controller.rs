@@ -55,7 +55,7 @@ async fn overview(
     principal: AuthPrincipal,
 ) -> AppResult<Json<UpgradeOverview>> {
     principal.require_scoped_admin("machines:read", "machines")?;
-    let checked = state.upgrades.releases.current();
+    let checked = state.upgrades.releases.current(&state.live);
     Ok(Json(build(&state, &principal, checked)?))
 }
 
@@ -90,7 +90,7 @@ async fn start(
             )));
         }
     }
-    let mut checked = state.upgrades.releases.current();
+    let mut checked = state.upgrades.releases.current(&state.live);
     if checked.latest.is_none() {
         checked = state.upgrades.releases.refresh().await;
     }

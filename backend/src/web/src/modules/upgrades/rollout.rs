@@ -4,6 +4,7 @@
 use super::contracts::{JobState, JobView, Reason};
 use super::releases::{LATEST_URL, Releases, is_outdated};
 use crate::AppState;
+use crate::shared::live::Topic;
 use crate::shared::ttl_store::random_id;
 use chrono::Utc;
 use futures_util::future::join_all;
@@ -110,6 +111,8 @@ impl Upgrades {
             inner.working = true;
             tokio::spawn(work(state.clone()));
         }
+        drop(inner);
+        state.live.changed(Topic::Upgrades);
     }
 
     /// Takes in an agent's `upgrade_status`.
@@ -172,6 +175,7 @@ impl Upgrades {
             job.view.at = Utc::now().timestamp();
             job.view.clone()
         };
+        state.live.changed(Topic::Upgrades);
         let version = &view.version;
         let why = match (&view.error, reason) {
             (Some(error), _) => error.clone(),
@@ -247,6 +251,8 @@ async fn work(state: AppState) {
                 }
             }
             inner.working = false;
+            drop(inner);
+            state.live.changed(Topic::Upgrades);
             return;
         }
     }
@@ -263,6 +269,7 @@ async fn upgrade_one(state: &AppState, machine_id: &str) -> JobState {
         job.view.state = JobState::Running;
         (job.id.clone(), job.view.version.clone())
     };
+    state.live.changed(Topic::Upgrades);
     let end = |job_state, reason| {
         upgrades.finish(state, machine_id, &id, job_state, Some(reason), None);
         job_state

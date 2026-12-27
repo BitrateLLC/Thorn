@@ -78,7 +78,6 @@ const zh: Dict = {
     // ── 顶栏 ──
     'topbar.refresh': '刷新',
     'topbar.refreshTitle': '立即刷新数据',
-    'topbar.autoTitle': '每 5 秒自动刷新',
     'topbar.themeToLight': '切换到浅色主题',
     'topbar.themeToDark': '切换到深色主题',
     'topbar.langZh': '简体中文',
@@ -185,7 +184,6 @@ const en: Dict = {
     // ── Top bar ──
     'topbar.refresh': 'Refresh',
     'topbar.refreshTitle': 'Refresh now',
-    'topbar.autoTitle': 'Auto refresh every 5s',
     'topbar.themeToLight': 'Switch to light theme',
     'topbar.themeToDark': 'Switch to dark theme',
     'topbar.langZh': '简体中文',

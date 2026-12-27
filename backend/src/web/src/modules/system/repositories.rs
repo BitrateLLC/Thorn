@@ -1,5 +1,6 @@
 use super::contracts::SiteSettings;
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::live::{Live, Topic};
 use chrono::Utc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,13 +10,15 @@ use thorn_data::{AppliedMigration, Database, SqlValue, list_applied_migrations};
 #[derive(Clone)]
 pub struct SyncLogRepository {
     conn: Database,
+    live: Live,
     write_failures: Arc<AtomicU64>,
 }
 
 impl SyncLogRepository {
-    pub fn new(conn: Database) -> Self {
+    pub fn new(conn: Database, live: Live) -> Self {
         Self {
             conn,
+            live,
             write_failures: Arc::new(AtomicU64::new(0)),
         }
     }
@@ -57,6 +60,7 @@ impl SyncLogRepository {
                 "failed to persist sync_log entry"
             );
         }
+        self.live.changed(Topic::Logs);
     }
 
     pub fn list(&self, machine_id: Option<&str>, limit: usize) -> AppResult<Vec<SyncLogEntity>> {

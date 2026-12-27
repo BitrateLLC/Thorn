@@ -1,3 +1,4 @@
+import { ref } from 'vue'
 import { locale, t } from '../../i18n'
 
 function fillCryptoRandom(buf: Uint8Array): Uint8Array {
@@ -53,9 +54,13 @@ export function formatRate(bytesPerSec: number): string {
     return `${formatBytes(bytesPerSec)}/s`
 }
 
+/** 当前时间，每 10 秒更新，页面上的「几分钟前」跟着走 */
+const now = ref(Date.now())
+window.setInterval(() => (now.value = Date.now()), 10_000)
+
 export function formatTimeAgo(unixSecs: number | null): string {
     if (!unixSecs) return t('time.never')
-    const diff = Math.max(0, Math.floor(Date.now() / 1000) - unixSecs)
+    const diff = Math.max(0, Math.floor(now.value / 1000) - unixSecs)
     if (diff < 5) return t('time.now')
     if (diff < 60) return t('time.s', { n: diff })
     if (diff < 3600) return t('time.m', { n: Math.floor(diff / 60) })

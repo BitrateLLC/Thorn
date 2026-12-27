@@ -9,7 +9,7 @@ import UpgradeModal from '../components/machines/UpgradeModal.vue'
 import NodeEditorModal from '../components/nodes/NodeEditorModal.vue'
 import { useAuth } from '../composables/useAuth'
 import { useI18n } from '../i18n'
-import { usePanelStore } from '../composables/usePanelStore'
+import { usePanelLive, usePanelStore } from '../composables/usePanelStore'
 import { useToast } from '../composables/useToast'
 import { findModule } from '../shared/constants/modules'
 import LogsPage from './nodes/LogsPage.vue'
@@ -29,6 +29,7 @@ const children = computed(() =>
     (findModule('nodes')?.children ?? []).filter((c) => !c.permission || hasPermission(c.permission)),
 )
 const childId = computed(() => route.meta.child || 'machines')
+usePanelLive(() => childId.value)
 
 /** 页面标题跟随当前二级页面 */
 const pageTitle = computed(() => {
