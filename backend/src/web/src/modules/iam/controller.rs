@@ -1,19 +1,21 @@
 use crate::AppState;
 use crate::modules::iam::contracts::{
     AuthConfigView, AuthSessionView, AuthUserView, BindEmailCodeReq, CreateGroupReq,
-    CreatePermissionReq, CreateUserReq, EmailCodeSentView, EvaluatePbacReq, MoveUsersReq,
-    PermissionGroupView, PermissionView, PortalSummaryView, RegisterReq, ResetPasswordReq,
-    SendEmailCodeReq, SetupReq, UpdateGroupReq, UpdateProfileReq, UpdateUserReq, UserView,
+    CreatePermissionReq, CreateUserReq, DeleteUsersReq, EmailCodeSentView, EvaluatePbacReq,
+    MoveUsersReq, PermissionGroupView, PermissionView, PortalSummaryView, RegisterReq,
+    ResetPasswordReq, SendEmailCodeReq, SetUsersEnabledReq, SetupReq, UpdateGroupReq,
+    UpdateProfileReq, UpdateUserReq, UserView,
 };
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
 use crate::modules::iam::features;
 use crate::modules::turnstile::HumanCheck;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::pbac::EvalDecision;
+use crate::shared::response::Json;
+use axum::Router;
 use axum::extract::{ConnectInfo, Path, State};
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::routing::{delete, get, post, put};
-use axum::{Json, Router};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 
@@ -34,6 +36,8 @@ pub fn routes() -> Router<AppState> {
         // Admin IAM: Users
         .route("/api/v1/users", get(list_users).post(create_user))
         .route("/api/v1/users/move", post(move_users))
+        .route("/api/v1/users/enabled", post(set_users_enabled))
+        .route("/api/v1/users/delete", post(delete_users))
         .route("/api/v1/users/{id}", put(update_user).delete(delete_user))
         // Admin IAM: Permission Groups (PBAC)
         .route("/api/v1/groups", get(list_groups).post(create_group))
@@ -197,6 +201,26 @@ async fn move_users(
     principal.require_admin("users:update", "users")?;
     let moved = features::move_users(&state, &principal, req)?;
     Ok(Json(json!({ "moved": moved })))
+}
+
+async fn set_users_enabled(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<SetUsersEnabledReq>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("users:update", "users")?;
+    let changed = features::set_users_enabled(&state, &principal, req)?;
+    Ok(Json(json!({ "changed": changed })))
+}
+
+async fn delete_users(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<DeleteUsersReq>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("users:delete", "users")?;
+    let deleted = features::delete_users(&state, &principal, req)?;
+    Ok(Json(json!({ "deleted": deleted })))
 }
 
 async fn update_user(

@@ -34,6 +34,14 @@ export function setStoredToken(token: string | null) {
     }
 }
 
+/** 后端所有接口的统一格式；code 为 0 表示成功，出错时等于 HTTP 状态码 */
+interface ApiReply<T> {
+    code: number
+    message: string
+    data: T
+}
+
+/** 返回响应里的 data；出错时抛出带 message 的 HttpError */
 export async function httpRequest<T>(url: string, init?: RequestInit & { skipAuth?: boolean }): Promise<T> {
     const token = init?.skipAuth ? null : getStoredToken()
     const headers: Record<string, string> = {
@@ -46,24 +54,13 @@ export async function httpRequest<T>(url: string, init?: RequestInit & { skipAut
         ...init,
         headers,
     })
-    const text = await res.text()
-    let data: unknown = null
-    if (text) {
-        try {
-            data = JSON.parse(text)
-        } catch {
-            data = text
-        }
-    }
-    if (!res.ok) {
-        const errMsg =
-            typeof data === 'object' && data !== null && 'error' in data
-                ? String((data as { error: unknown }).error)
-                : `HTTP ${res.status}`
+    // 反向代理自己返回的错误页（如 502）不是这个格式
+    const reply = (await res.json().catch(() => null)) as ApiReply<T> | null
+    if (!res.ok || reply?.code !== 0) {
         if (res.status === 401 && !init?.skipAuth && unauthorizedHandler) {
             unauthorizedHandler()
         }
-        throw new HttpError(res.status, errMsg)
+        throw new HttpError(res.status, reply?.message || `HTTP ${res.status}`)
     }
-    return data as T
+    return reply.data
 }

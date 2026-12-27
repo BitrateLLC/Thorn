@@ -109,6 +109,8 @@ pub struct SiteSettings {
     pub login_lock: bool,
     /// Whether anyone may register. `None` until saved once: `THORN_ALLOW_REGISTER` decides.
     pub register_open: Option<bool>,
+    /// Email domains new accounts may use, lower case; empty allows any, or no email.
+    pub register_email_domains: Vec<String>,
 }
 
 impl Default for SiteSettings {
@@ -119,6 +121,7 @@ impl Default for SiteSettings {
             session_days: 7,
             login_lock: true,
             register_open: None,
+            register_email_domains: Vec::new(),
         }
     }
 }
@@ -131,4 +134,6 @@ pub struct SiteSettingsView {
     pub session_days: u32,
     pub login_lock: bool,
     pub register_open: bool,
+    #[serde(default)]
+    pub register_email_domains: Vec<String>,
 }

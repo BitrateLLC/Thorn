@@ -39,6 +39,10 @@ pub const TABLES: &[&str] = &[
     "user_totp",
     "faqs",
     "announcements",
+    "mail_templates",
+    "mail_campaigns",
+    "mail_log",
+    "mail_subscribers",
 ];
 
 /// Filled by the PostgreSQL migrations themselves; the source's own rows replace them.

@@ -15,6 +15,7 @@ import { locale, localized, useI18n } from '../i18n'
 import type { PublicFaqView, PublicPlanView, PublicRegionView } from '../shared/api/models'
 import { faqApi } from '../shared/api/modules/faqs'
 import { subscriptionApi } from '../shared/api/modules/subscriptions'
+import { toMbps } from '../shared/utils/limits'
 import { planPerks, pricePeriod } from '../shared/utils/plan'
 import { formatPrice } from '../shared/utils/price'
 import gsap from 'gsap'
@@ -110,7 +111,7 @@ function planLines(p: PublicPlanView): string[] {
     return [
         ...planPerks(p).map(trimZeros),
         ...(p.speed_limit_bps
-            ? [t('home.pricing.speed', { n: Number(((p.speed_limit_bps * 8) / 1_000_000).toFixed(2)) })]
+            ? [t('home.pricing.speed', { n: toMbps(p.speed_limit_bps) })]
             : []),
     ]
 }
@@ -346,7 +347,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
                             </RouterLink>
                             <!-- 窄屏放不下，正下方就有同样的按钮 -->
                             <RouterLink
-                                to="/login?mode=register"
+                                to="/register"
                                 class="hidden h-10 items-center gap-1.5 rounded-xl bg-primary px-5 text-[14.5px] whitespace-nowrap font-medium text-primary-content shadow-[0_10px_30px_-14px_rgba(59,130,246,0.8)] transition-opacity hover:opacity-90 sm:inline-flex">
                                 {{ t('home.register') }}
                                 <svg
@@ -395,7 +396,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
 
                     <div class="hero-cta mt-8 flex flex-wrap items-center justify-center gap-2.5 lg:justify-start">
                         <RouterLink
-                            :to="isLoggedIn ? '/portal' : '/login?mode=register'"
+                            :to="isLoggedIn ? '/portal' : '/register'"
                             class="hero-cta-item inline-flex h-12 items-center gap-2 rounded-xl bg-primary px-7 text-[15px] font-medium text-primary-content shadow-[0_10px_30px_-12px_rgba(59,130,246,0.7)] transition-transform hover:-translate-y-0.5">
                             <svg
                                 viewBox="0 0 24 24"
@@ -641,7 +642,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
                             :to="
                                 isLoggedIn
                                     ? '/portal?tab=plans'
-                                    : { path: '/login', query: { mode: 'register', redirect: '/portal?tab=plans' } }
+                                    : { path: '/register', query: { redirect: '/portal?tab=plans' } }
                             "
                             class="mt-auto inline-flex h-10 items-center justify-center rounded-xl bg-primary text-[13px] font-medium text-primary-content transition-opacity hover:opacity-90">
                             {{ t('home.pricing.start') }}
@@ -709,7 +710,7 @@ const isLoggedIn = computed(() => Boolean(user.value))
                     </p>
                     <div class="relative mt-7 flex flex-wrap items-center justify-center gap-2.5">
                         <RouterLink
-                            :to="isLoggedIn ? '/portal' : '/login?mode=register'"
+                            :to="isLoggedIn ? '/portal' : '/register'"
                             class="inline-flex h-11 items-center rounded-xl bg-white px-6 text-[14px] font-medium text-[#1d4ed8] transition-transform hover:-translate-y-0.5">
                             {{ t(isLoggedIn ? 'home.userCenter' : 'home.register') }}
                         </RouterLink>

@@ -5,7 +5,7 @@ use crate::modules::subscriptions::contracts::{
 };
 use crate::modules::subscriptions::forward;
 use crate::modules::subscriptions::projection::{
-    endpoint_hop_ids, is_subscription_effectively_active, plan_endpoint_ids,
+    effective_limits, endpoint_hop_ids, is_subscription_effectively_active, plan_endpoint_ids,
 };
 use crate::modules::subscriptions::renderer::{
     ClientTarget, LEGACY_SINGBOX_TEMPLATE, RenderMode, build_userinfo_header, client_limit_notice,
@@ -531,8 +531,6 @@ pub(super) fn activate_plan_for_user(
         &proxy_password,
         &ss16,
         &ss32,
-        plan.speed_limit_bps,
-        plan.device_limit,
         now,
         &activation,
     )?;
@@ -549,6 +547,7 @@ pub(super) fn to_sub_view(
     now: i64,
 ) -> UserSubscriptionView {
     let effective_active = is_subscription_effectively_active(&s, now);
+    let limits = effective_limits(&s, plan);
     UserSubscriptionView {
         id: s.id,
         user_id: s.user_id,
@@ -563,8 +562,10 @@ pub(super) fn to_sub_view(
         traffic_limit_bytes: s.traffic_limit_bytes,
         used_up: s.used_up,
         used_down: s.used_down,
-        speed_limit_bps: s.speed_limit_bps,
-        device_limit: s.device_limit,
+        speed_limit_bps: limits.speed_bps,
+        device_limit: limits.devices,
+        own_speed_limit_bps: s.speed_limit_bps,
+        own_device_limit: s.device_limit,
         started_at: s.started_at,
         expires_at: s.expires_at,
         reset: TrafficReset::from_columns(&s.reset_kind, s.reset_value),

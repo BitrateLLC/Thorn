@@ -1,5 +1,7 @@
 //! Upgrading Rose from the panel, with fake agents and a fake releases page.
 
+mod common;
+
 use futures_util::{SinkExt, StreamExt};
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -63,7 +65,7 @@ async fn call(
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+    (status, common::open(status, &bytes))
 }
 
 async fn panel(machines: &[&str]) -> Panel {

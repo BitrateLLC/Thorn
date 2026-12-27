@@ -1,7 +1,6 @@
-use axum::Json;
+use super::response;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
 use std::fmt;
 
 #[derive(Debug)]
@@ -89,7 +88,7 @@ impl IntoResponse for AppError {
                 (StatusCode::INTERNAL_SERVER_ERROR, strip_sql_context(&m))
             }
         };
-        (status, Json(json!({ "error": msg }))).into_response()
+        response::error(status, msg)
     }
 }
 

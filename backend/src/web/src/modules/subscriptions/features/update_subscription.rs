@@ -29,8 +29,6 @@ pub async fn update_subscription(
         None => None,
     };
     let traffic_limit_bytes = validate_opt_traffic_limit(req.traffic_limit_bytes)?;
-    let speed_limit_bps = req.speed_limit_bps.filter(|&v| v > 0);
-    let device_limit = req.device_limit.filter(|&v| v > 0);
 
     // Another plan brings its own reset rule; otherwise the running one goes on.
     let now = Utc::now().timestamp();
@@ -54,8 +52,6 @@ pub async fn update_subscription(
         &existing.proxy_password,
         &existing.ss2022_key_16,
         &existing.ss2022_key_32,
-        speed_limit_bps,
-        device_limit,
         existing.started_at,
         &Activation {
             expires_at: req.expires_at.filter(|&v| v > 0),

@@ -6,6 +6,7 @@ import type {
     EvalDecisionView,
     EvaluatePbacReq,
     MoveUsersReq,
+    SetUsersEnabledReq,
     PermissionGroupView,
     PermissionView,
     UpdateGroupReq,
@@ -29,6 +30,16 @@ export const iamApi = {
         httpRequest<{ moved: number }>('/api/v1/users/move', {
             method: 'POST',
             body: JSON.stringify(body),
+        }),
+    setUsersEnabled: (body: SetUsersEnabledReq) =>
+        httpRequest<{ changed: number }>('/api/v1/users/enabled', {
+            method: 'POST',
+            body: JSON.stringify(body),
+        }),
+    deleteUsers: (userIds: number[]) =>
+        httpRequest<{ deleted: number }>('/api/v1/users/delete', {
+            method: 'POST',
+            body: JSON.stringify({ user_ids: userIds }),
         }),
     deleteUser: (id: number) =>
         httpRequest<{ deleted: boolean }>(`/api/v1/users/${id}`, {

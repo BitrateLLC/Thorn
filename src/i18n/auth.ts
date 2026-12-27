@@ -1,10 +1,13 @@
 /** 登录、注册、初始化页和路由提示的文案。两种语言的 key 必须一致。 */
 export const authZh: Record<string, string> = {
+    'unsubscribe.title': '退订推广邮件',
+    'unsubscribe.submit': '退订',
+    'unsubscribe.done': '已退订',
+    'unsubscribe.undo': '重新订阅',
     'auth.home': '返回 {site} 首页',
     'auth.tagline': 'Thorn · Rose 代理控制面板',
     'auth.username': '用户名',
     'auth.usernamePh': '请输入用户名',
-    'auth.usernameHint': '小写字母、数字、_ - .，3~48 位',
     'auth.displayName': '显示名称',
     'auth.displayNamePh': '默认同用户名',
     'auth.email': '邮箱',
@@ -63,6 +66,8 @@ export const authZh: Record<string, string> = {
     'auth.captcha.failed': '人机验证加载失败，请检查网络后刷新页面',
     'auth.err.code': '请输入 6 位验证码',
     'auth.err.emailRequired': '请填写邮箱',
+    'auth.listSeparator': '、',
+    'auth.err.emailDomain': '仅支持 {domains} 邮箱',
     'auth.err.account': '请填写用户名或邮箱',
     'auth.forgot': '忘记密码？',
     'auth.reset.title': '找回密码',
@@ -107,11 +112,14 @@ export const authZh: Record<string, string> = {
 }
 
 export const authEn: Record<string, string> = {
+    'unsubscribe.title': 'Unsubscribe from promotional mail',
+    'unsubscribe.submit': 'Unsubscribe',
+    'unsubscribe.done': 'You are unsubscribed',
+    'unsubscribe.undo': 'Subscribe again',
     'auth.home': 'Back to the {site} homepage',
     'auth.tagline': 'Thorn · Control panel for Rose',
     'auth.username': 'Username',
     'auth.usernamePh': 'Enter your username',
-    'auth.usernameHint': '3–48 characters: lowercase letters, digits, _ - .',
     'auth.displayName': 'Display name',
     'auth.displayNamePh': 'Same as username',
     'auth.email': 'Email',
@@ -171,6 +179,8 @@ export const authEn: Record<string, string> = {
     'auth.captcha.failed': 'The human check did not load. Check your network and refresh the page',
     'auth.err.code': 'Enter the 6-digit code',
     'auth.err.emailRequired': 'Enter your email',
+    'auth.listSeparator': ', ',
+    'auth.err.emailDomain': 'Only {domains} addresses are accepted',
     'auth.err.account': 'Enter your username or email',
     'auth.forgot': 'Forgot password?',
     'auth.reset.title': 'Reset password',

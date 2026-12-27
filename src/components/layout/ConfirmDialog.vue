@@ -6,7 +6,10 @@ import { useConfirm } from '../../composables/useConfirm'
 import { useI18n } from '../../i18n'
 import { keepPageStill } from '../../shared/utils/scroll'
 
-/** 全站唯一的确认框，挂在 App 上；用 useConfirm().confirm() 打开 */
+/**
+ * 全站唯一的确认框，挂在 App 上；用 useConfirm().confirm() 打开。
+ * 它比页面里的弹窗更早挂到 body 上，层级要更高，否则从弹窗里打开时会被压在下面。
+ */
 const { current, settle } = useConfirm()
 const { t } = useI18n()
 const route = useRoute()
@@ -30,13 +33,13 @@ watch(
     <DialogRoot :open="current !== null" @update:open="(v: boolean) => !v && settle(false)">
         <DialogPortal>
             <DialogOverlay
-                class="modal-overlay fixed inset-0 z-50 bg-black/50"
+                class="modal-overlay fixed inset-0 z-[100] bg-black/50"
                 @wheel="keepPageStill"
                 @touchmove="keepPageStill" />
             <DialogContent
                 v-if="current"
                 role="alertdialog"
-                class="modal-panel fixed top-1/2 left-1/2 z-50 flex max-h-[85vh] w-11/12 max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-base-300 bg-base-100 shadow-xl outline-none"
+                class="modal-panel fixed top-1/2 left-1/2 z-[100] flex max-h-[85vh] w-11/12 max-w-md -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl border border-base-300 bg-base-100 shadow-xl outline-none"
                 @open-auto-focus="handleAutoFocus"
                 @wheel="keepPageStill"
                 @touchmove="keepPageStill">

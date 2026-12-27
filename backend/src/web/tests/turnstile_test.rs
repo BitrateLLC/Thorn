@@ -1,5 +1,7 @@
 //! Cloudflare Turnstile end to end, against a local stand-in for Cloudflare.
 
+mod common;
+
 use axum::Json;
 use http::StatusCode;
 use serde_json::{Value, json};
@@ -71,10 +73,7 @@ async fn call(
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    (status, common::open(status, &bytes))
 }
 
 async fn setup_admin(app: &axum::Router) -> String {
@@ -158,7 +157,7 @@ async fn public_forms_need_a_fresh_token_once_it_is_on() {
     for (uri, body) in public {
         let (status, reply) = call(&app, "POST", uri, None, None, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{uri}");
-        assert_eq!(reply["error"], "请先完成人机验证", "{uri}");
+        assert_eq!(reply["message"], "请先完成人机验证", "{uri}");
     }
     let (status, body) = call(
         &app,

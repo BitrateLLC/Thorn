@@ -1,10 +1,19 @@
 <script setup lang="ts">
 import { useToast } from '../../composables/useToast'
 import { computed, ref, watch } from 'vue'
-import type { CreateUserReq, PermissionGroupView, UpdateUserReq, UserView } from '../../shared/api/models'
+import type {
+    CreateUserReq,
+    PermissionGroupView,
+    UpdateUserReq,
+    UserLimits,
+    UserSubscriptionView,
+    UserView,
+} from '../../shared/api/models'
 import type { UserSigninView } from '../../shared/api/modules/signin'
+import { type LimitChoice, limitValid, limitValue, MBPS, ownLimits } from '../../shared/utils/limits'
 import ModalShell from '../layout/ModalShell.vue'
 import Select from '../ui/Select.vue'
+import LimitField from './LimitField.vue'
 import UserAccountInfo from './UserAccountInfo.vue'
 
 const { pushToast } = useToast()
@@ -14,6 +23,8 @@ const props = defineProps<{
     editing: UserView | null
     /** 正在编辑的用户的登录方式；没读到时为 null，不显示 */
     signin: UserSigninView | null
+    /** 正在编辑的用户的订阅；没有订阅或没有权限修改时为 null，不显示限速 */
+    sub: UserSubscriptionView | null
     groups: PermissionGroupView[]
     saving: boolean
 }>()
@@ -21,7 +32,8 @@ const props = defineProps<{
 const emit = defineEmits<{
     (e: 'close'): void
     (e: 'create', payload: CreateUserReq): void
-    (e: 'update', id: number, payload: UpdateUserReq): void
+    /** 限速和设备数没改时 limits 为 null */
+    (e: 'update', id: number, payload: UpdateUserReq, limits: UserLimits | null): void
 }>()
 
 const username = ref('')
@@ -37,6 +49,7 @@ const groupOptions = computed(() =>
 const savedEmail = computed(() => Boolean(props.editing?.email) && email.value.trim() === props.editing?.email)
 const enabled = ref(true)
 const remark = ref('')
+const limits = ref<{ speed: LimitChoice; devices: LimitChoice } | null>(null)
 
 watch(
     () => [props.open, props.editing] as const,
@@ -50,6 +63,7 @@ watch(
             groupId.value = item.group_id
             enabled.value = item.enabled
             remark.value = item.remark
+            limits.value = props.sub && ownLimits(props.sub)
         } else {
             username.value = ''
             displayName.value = ''
@@ -58,6 +72,7 @@ watch(
             groupId.value = props.groups.find((g) => g.register_default)?.id ?? 0
             enabled.value = true
             remark.value = ''
+            limits.value = null
         }
     },
     { immediate: true },
@@ -71,6 +86,15 @@ watch(
         }
     },
 )
+
+function changedLimits(): UserLimits | null {
+    if (!limits.value || !props.sub) return null
+    if (JSON.stringify(limits.value) === JSON.stringify(ownLimits(props.sub))) return null
+    return {
+        speed_limit_bps: limitValue(limits.value.speed, MBPS),
+        device_limit: limitValue(limits.value.devices, 1),
+    }
+}
 
 function submit() {
     if (!groupId.value) {
@@ -86,14 +110,19 @@ function submit() {
             pushToast('error', '重置密码至少需要 6 位字符')
             return
         }
-        emit('update', props.editing.id, {
+        if (limits.value && !(limitValid(limits.value.speed, MBPS) && limitValid(limits.value.devices, 1))) {
+            pushToast('error', '自定义的限速和设备数要大于 0')
+            return
+        }
+        const payload: UpdateUserReq = {
             display_name: displayName.value.trim(),
             email: email.value.trim(),
             group_id: groupId.value,
             enabled: enabled.value,
             remark: remark.value.trim(),
             password: password.value.trim() || undefined,
-        })
+        }
+        emit('update', props.editing.id, payload, changedLimits())
         return
     }
 
@@ -183,6 +212,11 @@ function submit() {
                     class="input input-sm w-full"
                     :placeholder="editing ? '留空保持原密码' : '至少 6 位字符'"
                     :required="!editing" />
+            </div>
+
+            <div v-if="limits" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <LimitField v-model="limits.speed" label="限速" unit="Mbps" step="any" />
+                <LimitField v-model="limits.devices" label="同时在线" unit="台" step="1" />
             </div>
 
             <div>

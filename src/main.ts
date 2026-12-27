@@ -11,10 +11,14 @@ import { setUnauthorizedHandler } from './shared/http/client'
 
 setUnauthorizedHandler(() => {
     clearAuthState()
+    // 第一次打开页面时还没有当前路由，去哪由路由守卫决定
+    if (router.currentRoute.value.matched.length === 0) return
     const currentPath = router.currentRoute.value.fullPath
-    if (currentPath.startsWith('/admin') && !currentPath.startsWith('/admin/login')) {
+    const signingIn = ['/login', '/register', '/admin/login'].some((path) => currentPath.startsWith(path))
+    if (signingIn) return
+    if (currentPath.startsWith('/admin')) {
         void router.replace({ name: 'admin-login', query: { redirect: currentPath } })
-    } else if (!currentPath.startsWith('/login') && !currentPath.startsWith('/admin/login')) {
+    } else {
         void router.replace({ name: 'portal-login', query: { redirect: currentPath } })
     }
 })

@@ -1,10 +1,8 @@
 //! Serves frontend `dist` assets embedded into the binary when `--features embed-frontend` is enabled.
 
-use axum::Json;
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
 
 include!(concat!(env!("OUT_DIR"), "/embedded_assets.rs"));
 
@@ -15,11 +13,7 @@ pub async fn serve_embedded(uri: Uri) -> Response {
 
     // Never serve SPA index.html for unknown /api/* routes.
     if raw_path == "/api" || raw_path.starts_with("/api/") {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "endpoint not found" })),
-        )
-            .into_response();
+        return StatusCode::NOT_FOUND.into_response();
     }
 
     let trimmed = raw_path.trim_start_matches('/');

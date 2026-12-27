@@ -1,3 +1,4 @@
+mod bulk_subscriptions;
 mod cancel_order;
 mod common;
 mod confirm_order;
@@ -25,6 +26,7 @@ mod update_plan;
 mod update_subscription;
 mod update_template;
 
+pub use bulk_subscriptions::{extend_subscriptions, reset_traffic, set_limits};
 pub use cancel_order::cancel_order;
 pub use confirm_order::confirm_order_paid;
 pub use coupons::{create_coupon, delete_coupon, list_coupons, quote_coupon, update_coupon};

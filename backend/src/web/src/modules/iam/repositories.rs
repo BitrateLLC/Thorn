@@ -1,7 +1,7 @@
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::pbac::PermissionGrant;
 use chrono::Utc;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use thorn_data::entities::{
     GroupPermissionGrantEntity, PermissionEntity, PermissionGroupEntity, UserEntity,
     UserSessionEntity,
@@ -411,45 +411,79 @@ impl IamRepository {
         moves: &[(PermissionGroupEntity, Vec<i64>)],
         target: &PermissionGroupEntity,
     ) -> AppResult<usize> {
-        /// Users per statement, far below either database's parameter limit.
-        const CHUNK: usize = 500;
         let now = Utc::now().timestamp();
         self.conn
             .transaction(|tx| {
                 let mut moved = 0;
                 for (source, users) in moves {
-                    for chunk in users.chunks(CHUNK) {
-                        let ids: Vec<SqlValue> = chunk.iter().map(|id| (*id).into()).collect();
-                        let marks = |first: usize| {
-                            let marks: Vec<String> = (first..first + ids.len())
-                                .map(|n| format!("?{n}"))
-                                .collect();
-                            marks.join(", ")
-                        };
-                        if source.is_admin && !target.is_admin {
-                            tx.execute(
-                                &format!(
-                                    "DELETE FROM user_sessions WHERE user_id IN ({})",
-                                    marks(1)
-                                ),
-                                &ids,
-                            )?;
-                        }
-                        let mut params: Vec<SqlValue> =
-                            vec![target.id.into(), now.into(), source.id.into()];
-                        params.extend(ids.iter().cloned());
-                        let (changed, _) = tx.execute(
-                            &format!(
-                                "UPDATE users SET group_id = ?1, updated_at = ?2
-                                 WHERE group_id = ?3 AND id IN ({})",
-                                marks(4)
-                            ),
-                            &params,
+                    if source.is_admin && !target.is_admin {
+                        tx.execute_for_ids(
+                            "DELETE FROM user_sessions WHERE user_id IN ({ids})",
+                            &[],
+                            users,
                         )?;
-                        moved += changed;
                     }
+                    moved += tx.execute_for_ids(
+                        "UPDATE users SET group_id = ?1, updated_at = ?2
+                         WHERE group_id = ?3 AND id IN ({ids})",
+                        &[target.id.into(), now.into(), source.id.into()],
+                        users,
+                    )?;
                 }
                 Ok(moved)
+            })
+            .map_err(AppError::from_db)
+    }
+
+    /// Switches accounts on or off, all or nothing, and signs out those switched off. Users
+    /// are listed by group; one who left it in the meantime is skipped. Returns how many
+    /// changed.
+    pub fn set_users_enabled(
+        &self,
+        by_group: &BTreeMap<i64, Vec<i64>>,
+        enabled: bool,
+    ) -> AppResult<usize> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .transaction(|tx| {
+                let mut changed = 0;
+                for (&group_id, users) in by_group {
+                    changed += tx.execute_for_ids(
+                        "UPDATE users SET enabled = ?1, updated_at = ?2
+                         WHERE group_id = ?3 AND enabled <> ?1 AND id IN ({ids})",
+                        &[enabled.into(), now.into(), group_id.into()],
+                        users,
+                    )?;
+                    if !enabled {
+                        tx.execute_for_ids(
+                            "DELETE FROM user_sessions
+                             WHERE user_id IN (
+                                 SELECT id FROM users WHERE enabled = 0 AND id IN ({ids})
+                             )",
+                            &[],
+                            users,
+                        )?;
+                    }
+                }
+                Ok(changed)
+            })
+            .map_err(AppError::from_db)
+    }
+
+    /// Deletes accounts, all or nothing. Users are listed by group; one who left it in the
+    /// meantime is skipped. Returns how many were deleted.
+    pub fn delete_users(&self, by_group: &BTreeMap<i64, Vec<i64>>) -> AppResult<usize> {
+        self.conn
+            .transaction(|tx| {
+                let mut deleted = 0;
+                for (&group_id, users) in by_group {
+                    deleted += tx.execute_for_ids(
+                        "DELETE FROM users WHERE group_id = ?1 AND id IN ({ids})",
+                        &[group_id.into()],
+                        users,
+                    )?;
+                }
+                Ok(deleted)
             })
             .map_err(AppError::from_db)
     }

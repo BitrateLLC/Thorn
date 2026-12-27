@@ -5,9 +5,10 @@ use super::features;
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::AppResult;
+use crate::shared::response::Json;
+use axum::Router;
 use axum::extract::State;
 use axum::routing::{get, post};
-use axum::{Json, Router};
 use serde_json::{Value, json};
 
 pub fn routes() -> Router<AppState> {

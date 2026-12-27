@@ -37,6 +37,26 @@ pub fn is_subscription_effectively_active(sub: &UserSubscriptionEntity, now: i64
     true
 }
 
+/// Limits in force; `None` = no limit.
+pub struct Limits {
+    pub speed_bps: Option<u64>,
+    pub devices: Option<u32>,
+}
+
+/// The user's own limits, else the plan's.
+pub fn effective_limits(sub: &UserSubscriptionEntity, plan: Option<&SubPlanEntity>) -> Limits {
+    let speed = sub
+        .speed_limit_bps
+        .or_else(|| plan.and_then(|p| p.speed_limit_bps));
+    let devices = sub
+        .device_limit
+        .or_else(|| plan.and_then(|p| p.device_limit));
+    Limits {
+        speed_bps: speed.filter(|&v| v > 0),
+        devices: devices.filter(|&v| v > 0),
+    }
+}
+
 pub fn ss2022_key_for_method<'a>(sub: &'a UserSubscriptionEntity, method: &str) -> &'a str {
     match method.trim().to_ascii_lowercase().as_str() {
         "2022-blake3-aes-128-gcm" => sub.ss2022_key_16.as_str(),
@@ -84,6 +104,7 @@ pub fn is_single_user_only(protocol: &str, node_config: &Value) -> bool {
             })
 }
 
+/// `sub` carries the limits in force (see `effective_limits`), not only the user's own.
 pub fn project_subscription_user(
     sub: &UserSubscriptionEntity,
     protocol: &str,
@@ -144,14 +165,10 @@ pub fn project_subscription_user(
     }
 
     if let Some(speed) = sub.speed_limit_bps {
-        if speed > 0 {
-            map.insert("speed_limit_bps".into(), Value::from(speed));
-        }
+        map.insert("speed_limit_bps".into(), Value::from(speed));
     }
     if let Some(dev) = sub.device_limit {
-        if dev > 0 {
-            map.insert("device_limit".into(), Value::from(dev));
-        }
+        map.insert("device_limit".into(), Value::from(dev));
     }
     Some(Value::Object(map))
 }
@@ -187,10 +204,10 @@ impl SubscriptionProjection {
         // Disabling a plan prevents new purchases/grants, but existing active subscriptions
         // continue to be honored until expiry/quota/suspension (consistent with /sub/:token).
         let plan_nodes: HashMap<i64, HashSet<i64>> = plans
-            .into_iter()
+            .iter()
             .map(|p| {
                 let mut node_ids = HashSet::new();
-                for ep_id in plan_endpoint_ids(&p) {
+                for ep_id in plan_endpoint_ids(p) {
                     if let Some(hops) = ep_hops.get(&ep_id) {
                         for &nid in hops {
                             node_ids.insert(nid);
@@ -201,8 +218,10 @@ impl SubscriptionProjection {
             })
             .collect();
 
+        let plan_by_id: HashMap<i64, &SubPlanEntity> = plans.iter().map(|p| (p.id, p)).collect();
+
         let mut subs_by_node: HashMap<i64, Vec<UserSubscriptionEntity>> = HashMap::new();
-        for sub in subs {
+        for mut sub in subs {
             if !enabled_users.contains(&sub.user_id)
                 || !is_subscription_effectively_active(&sub, now)
             {
@@ -214,6 +233,9 @@ impl SubscriptionProjection {
             let Some(node_ids) = plan_nodes.get(&plan_id) else {
                 continue;
             };
+            let limits = effective_limits(&sub, plan_by_id.get(&plan_id).copied());
+            sub.speed_limit_bps = limits.speed_bps;
+            sub.device_limit = limits.devices;
             for &nid in node_ids {
                 subs_by_node.entry(nid).or_default().push(sub.clone());
             }

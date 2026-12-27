@@ -64,7 +64,9 @@ pub struct UserSubscriptionEntity {
     pub traffic_limit_bytes: Option<u64>,
     pub used_up: u64,
     pub used_down: u64,
+    /// Set for this user by an administrator: `None` follows the plan, 0 means no limit.
     pub speed_limit_bps: Option<u64>,
+    /// As `speed_limit_bps`.
     pub device_limit: Option<u32>,
     pub started_at: i64,
     pub expires_at: Option<i64>,

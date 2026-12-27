@@ -1,6 +1,10 @@
 //! Sign-in methods end to end: two-step verification, email codes, passkeys, an OIDC
 //! provider (a local mock), Telegram, and the settings that switch them on.
 
+mod common;
+#[path = "common/smtp.rs"]
+mod smtp;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
@@ -50,7 +54,11 @@ async fn call(
     Reply {
         status,
         headers,
-        body: serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        body: if status.is_redirection() {
+            Value::Null
+        } else {
+            common::open(status, &bytes)
+        },
     }
 }
 
@@ -292,66 +300,9 @@ async fn two_step_verification_guards_password_logins() {
     assert!(login("password123").await.body["token"].as_str().is_some());
 }
 
-/// A local SMTP server that keeps the last code it was asked to send.
-async fn smtp_sink() -> (u16, Arc<Mutex<Vec<String>>>) {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-    let mails: Arc<Mutex<Vec<String>>> = Arc::default();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let store = mails.clone();
-    tokio::spawn(async move {
-        while let Ok((stream, _)) = listener.accept().await {
-            let store = store.clone();
-            tokio::spawn(async move {
-                let (read, mut write) = stream.into_split();
-                let mut lines = BufReader::new(read).lines();
-                write.write_all(b"220 sink\r\n").await.unwrap();
-                let (mut data, mut body) = (false, String::new());
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if data {
-                        if line == "." {
-                            data = false;
-                            store.lock().unwrap().push(std::mem::take(&mut body));
-                            write.write_all(b"250 ok\r\n").await.unwrap();
-                        } else {
-                            body.push_str(&line);
-                            body.push('\n');
-                        }
-                        continue;
-                    }
-                    let verb = line.get(..4).unwrap_or("").to_ascii_uppercase();
-                    let reply: &[u8] = match verb.as_str() {
-                        "EHLO" | "HELO" => b"250-sink\r\n250 8BITMIME\r\n",
-                        "DATA" => {
-                            data = true;
-                            b"354 go\r\n"
-                        }
-                        "QUIT" => break,
-                        _ => b"250 ok\r\n",
-                    };
-                    write.write_all(reply).await.unwrap();
-                }
-            });
-        }
-    });
-    (port, mails)
-}
-
-/// The six-digit code in the last mail. Its body (after the headers) is base64.
+/// The six-digit code in the last mail.
 fn last_code(mails: &Mutex<Vec<String>>) -> String {
-    let raw = mails.lock().unwrap().last().cloned().expect("a mail");
-    let body: String = raw
-        .split_once("\n\n")
-        .expect("headers")
-        .1
-        .split_whitespace()
-        .collect();
-    let text = String::from_utf8(
-        base64::engine::general_purpose::STANDARD
-            .decode(body)
-            .unwrap(),
-    )
-    .unwrap();
+    let text = smtp::text(mails.lock().unwrap().last().expect("a mail"));
     let after = text
         .split("验证码是：")
         .nth(1)
@@ -364,7 +315,7 @@ async fn email_codes_sign_in_without_a_password() {
     let app = app(true);
     let admin = setup_admin(&app).await;
     register(&app, "bob", "bob@example.com").await;
-    let (port, mails) = smtp_sink().await;
+    let (port, mails) = smtp::sink().await;
     let r = call(
         &app,
         "PUT",
@@ -854,6 +805,26 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
     )
     .await;
     assert!(to.contains("#error="), "{to}");
+
+    // Only addresses in the allowed domains get a new account, so not one without any.
+    let site_uri = "/api/v1/system/site";
+    let site = call(&app, "GET", site_uri, Some(&admin), None, Value::Null).await;
+    let limit = async |domains: Value| {
+        let mut site = site.body.clone();
+        site["register_email_domains"] = domains;
+        let r = call(&app, "PUT", site_uri, Some(&admin), None, site).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    };
+    limit(json!(["example.org"])).await;
+    for (sub, email, verified) in [
+        ("sub-gina", "gina@example.com", true),
+        ("sub-hana", "hana@example.org", false),
+    ] {
+        let claims = claims(sub, email, verified);
+        let to = round_trip(&app, &idp, &issuer, None, claims, true).await;
+        assert!(to.contains("#error="), "{to}");
+    }
+    limit(json!([])).await;
 
     // An address the provider did not verify finds no one; registration is open, so
     // this is a new account.

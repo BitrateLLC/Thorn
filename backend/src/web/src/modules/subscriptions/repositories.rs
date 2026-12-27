@@ -651,8 +651,6 @@ impl SubscriptionRepository {
         proxy_password: &str,
         ss2022_key_16: &str,
         ss2022_key_32: &str,
-        speed_limit_bps: Option<u64>,
-        device_limit: Option<u32>,
         started_at: i64,
         activation: &Activation,
     ) -> AppResult<UserSubscriptionEntity> {
@@ -663,18 +661,16 @@ impl SubscriptionRepository {
                 "INSERT INTO user_subscriptions (
                     user_id, plan_id, status, sub_token, proxy_uuid, proxy_password,
                     ss2022_key_16, ss2022_key_32, traffic_limit_bytes, used_up, used_down,
-                    speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at,
+                    started_at, expires_at, created_at, updated_at,
                     reset_kind, reset_value, next_reset_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 0, ?10, ?11, ?12, ?13, ?14, ?14,
-                    ?16, ?17, ?18)
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 0, ?10, ?11, ?12, ?12,
+                    ?14, ?15, ?16)
                  ON CONFLICT(user_id) DO UPDATE SET
                     plan_id = excluded.plan_id,
                     status = excluded.status,
                     traffic_limit_bytes = excluded.traffic_limit_bytes,
-                    speed_limit_bps = excluded.speed_limit_bps,
-                    device_limit = excluded.device_limit,
-                    used_up = CASE WHEN ?15 = 1 THEN 0 ELSE user_subscriptions.used_up END,
-                    used_down = CASE WHEN ?15 = 1 THEN 0 ELSE user_subscriptions.used_down END,
+                    used_up = CASE WHEN ?13 = 1 THEN 0 ELSE user_subscriptions.used_up END,
+                    used_down = CASE WHEN ?13 = 1 THEN 0 ELSE user_subscriptions.used_down END,
                     started_at = excluded.started_at,
                     expires_at = excluded.expires_at,
                     reset_kind = excluded.reset_kind,
@@ -691,8 +687,6 @@ impl SubscriptionRepository {
                     SqlValue::from(ss2022_key_16),
                     SqlValue::from(ss2022_key_32),
                     SqlValue::from(activation.traffic_limit),
-                    SqlValue::from(speed_limit_bps),
-                    SqlValue::from(device_limit),
                     SqlValue::from(started_at),
                     SqlValue::from(activation.expires_at),
                     SqlValue::from(now),
@@ -772,18 +766,16 @@ impl SubscriptionRepository {
                     "INSERT INTO user_subscriptions (
                         user_id, plan_id, status, sub_token, proxy_uuid, proxy_password,
                         ss2022_key_16, ss2022_key_32, traffic_limit_bytes, used_up, used_down,
-                        speed_limit_bps, device_limit, started_at, expires_at, created_at, updated_at,
+                        started_at, expires_at, created_at, updated_at,
                         reset_kind, reset_value, next_reset_at
-                     ) VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9, ?10, ?11, ?12, ?11, ?11,
-                        ?14, ?15, ?16)
+                     ) VALUES (?1, ?2, 'active', ?3, ?4, ?5, ?6, ?7, ?8, 0, 0, ?9, ?10, ?9, ?9,
+                        ?12, ?13, ?14)
                      ON CONFLICT(user_id) DO UPDATE SET
                         plan_id = excluded.plan_id,
                         status = 'active',
                         traffic_limit_bytes = excluded.traffic_limit_bytes,
-                        speed_limit_bps = excluded.speed_limit_bps,
-                        device_limit = excluded.device_limit,
-                        used_up = CASE WHEN ?13 = 1 THEN 0 ELSE user_subscriptions.used_up END,
-                        used_down = CASE WHEN ?13 = 1 THEN 0 ELSE user_subscriptions.used_down END,
+                        used_up = CASE WHEN ?11 = 1 THEN 0 ELSE user_subscriptions.used_up END,
+                        used_down = CASE WHEN ?11 = 1 THEN 0 ELSE user_subscriptions.used_down END,
                         started_at = excluded.started_at,
                         expires_at = excluded.expires_at,
                         reset_kind = excluded.reset_kind,
@@ -799,8 +791,6 @@ impl SubscriptionRepository {
                         SqlValue::from(fallback_ss16),
                         SqlValue::from(fallback_ss32),
                         SqlValue::from(activation.traffic_limit),
-                        SqlValue::from(plan.speed_limit_bps),
-                        SqlValue::from(plan.device_limit),
                         SqlValue::from(now),
                         SqlValue::from(activation.expires_at),
                         SqlValue::from(activation.clear_usage),
@@ -896,6 +886,74 @@ impl SubscriptionRepository {
         self.conn
             .transaction(|tx| credit_usage(tx, deltas, now))
             .map_err(AppError::internal)
+    }
+
+    /// Adds `seconds` to these users' subscriptions, counted from now where the time is up,
+    /// which turns those back on. Endless ones stay as they are. Returns how many changed.
+    pub fn extend_subscriptions(&self, user_ids: &[i64], seconds: i64) -> AppResult<usize> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .transaction(|tx| {
+                tx.execute_for_ids(
+                    "UPDATE user_subscriptions
+                     SET expires_at = CASE WHEN expires_at > ?1 THEN expires_at ELSE ?1 END + ?2,
+                         status = CASE WHEN status = 'expired' THEN 'active' ELSE status END,
+                         updated_at = ?1
+                     WHERE expires_at IS NOT NULL AND user_id IN ({ids})",
+                    &[now.into(), seconds.into()],
+                    user_ids,
+                )
+            })
+            .map_err(AppError::from_db)
+    }
+
+    /// Starts the traffic of these users over and turns those that had run out back on. The
+    /// regular resets stay on schedule. Returns how many have a subscription.
+    pub fn reset_traffic(&self, user_ids: &[i64]) -> AppResult<usize> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .transaction(|tx| {
+                tx.execute_for_ids(
+                    "UPDATE user_subscriptions
+                     SET used_up = 0, used_down = 0,
+                         status = CASE WHEN status = 'quota_exceeded' THEN 'active' ELSE status END,
+                         updated_at = ?1
+                     WHERE user_id IN ({ids})",
+                    &[now.into()],
+                    user_ids,
+                )
+            })
+            .map_err(AppError::from_db)
+    }
+
+    /// Sets these users' own limits; `None` leaves that limit alone, `Some(None)` goes back
+    /// to the plan's. Returns how many have a subscription.
+    pub fn set_own_limits(
+        &self,
+        user_ids: &[i64],
+        speed_limit_bps: Option<Option<u64>>,
+        device_limit: Option<Option<u32>>,
+    ) -> AppResult<usize> {
+        let now = Utc::now().timestamp();
+        self.conn
+            .transaction(|tx| {
+                tx.execute_for_ids(
+                    "UPDATE user_subscriptions
+                     SET speed_limit_bps = CASE WHEN ?2 = 1 THEN ?3 ELSE speed_limit_bps END,
+                         device_limit = CASE WHEN ?4 = 1 THEN ?5 ELSE device_limit END,
+                         updated_at = ?1
+                     WHERE user_id IN ({ids})",
+                    &[
+                        now.into(),
+                        speed_limit_bps.is_some().into(),
+                        speed_limit_bps.flatten().into(),
+                        device_limit.is_some().into(),
+                        device_limit.flatten().into(),
+                    ],
+                    user_ids,
+                )
+            })
+            .map_err(AppError::from_db)
     }
 
     pub fn expire_due_subscriptions(&self) -> AppResult<usize> {

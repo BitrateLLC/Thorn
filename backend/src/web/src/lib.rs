@@ -7,6 +7,8 @@ use modules::announcements::repositories::AnnouncementRepository;
 use modules::faqs::repositories::FaqRepository;
 use modules::iam::repositories::IamRepository;
 use modules::machines::repositories::MachineRepository;
+use modules::mail::outbox::Outbox;
+use modules::mail::repositories::MailRepository;
 use modules::nodes::repositories::NodeRepository;
 use modules::notify::notifier::Notifier;
 use modules::notify::repositories::NotifyRepository;
@@ -49,6 +51,8 @@ pub struct AppState {
     pub tickets: TicketRepository,
     pub faqs: FaqRepository,
     pub announcements: AnnouncementRepository,
+    /// Sends and logs mails.
+    pub mail: Outbox,
     pub payments: Payments,
     pub hub: AgentHub,
     /// Changes that agents have yet to hear about; see [`modules::delivery`].
@@ -80,6 +84,7 @@ impl AppState {
     }
 
     pub fn with_options(conn: Database, trust_proxy: bool, allow_register: bool) -> Self {
+        let mail = Outbox::new(MailRepository::new(conn.clone()));
         Self {
             db: conn.clone(),
             machines: MachineRepository::new(conn.clone()),
@@ -101,7 +106,9 @@ impl AppState {
             notify: Notifier::new(
                 NotifyRepository::new(conn.clone()),
                 SiteSettingsRepository::new(conn),
+                mail.clone(),
             ),
+            mail,
             hub: AgentHub::new(),
             upgrades: Upgrades::default(),
             sync: SyncQueue::default(),
@@ -124,10 +131,11 @@ impl AppState {
     }
 }
 
-/// The panel's HTTP and agent API. Also starts the worker that keeps agents up to date, so
-/// this must run inside a Tokio runtime.
+/// The panel's HTTP and agent API. Also starts the workers that keep agents up to date and
+/// send mail campaigns, so this must run inside a Tokio runtime.
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     modules::delivery::spawn_worker(&state);
+    modules::mail::worker::spawn(&state);
     let api_routes = Router::new()
         .merge(modules::agent::controller::routes())
         .merge(modules::iam::controller::routes())
@@ -142,6 +150,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::tickets::controller::routes())
         .merge(modules::faqs::controller::routes())
         .merge(modules::announcements::controller::routes())
+        .merge(modules::mail::controller::routes())
         .merge(modules::upgrades::controller::routes())
         .with_state(state);
 
@@ -155,7 +164,11 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         api_routes
     };
 
-    let router = router.layer(axum::middleware::from_fn(shared::logging::http_access_log));
+    let router = router
+        .layer(axum::middleware::from_fn(
+            shared::response::wrap_plain_errors,
+        ))
+        .layer(axum::middleware::from_fn(shared::logging::http_access_log));
 
     if let Some(cors) = build_cors_layer() {
         router.layer(cors)

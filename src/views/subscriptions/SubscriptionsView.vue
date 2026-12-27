@@ -515,8 +515,6 @@ async function toggleSubSuspend(sub: UserSubscriptionView) {
             plan_id: sub.plan_id,
             status: nextStatus,
             traffic_limit_bytes: sub.traffic_limit_bytes,
-            speed_limit_bps: sub.speed_limit_bps,
-            device_limit: sub.device_limit,
             expires_at: sub.expires_at,
             reset_usage: false,
         })

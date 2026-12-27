@@ -1,5 +1,7 @@
 //! Home page questions and announcements: who may read and write them, and what readers get.
 
+mod common;
+
 use http::StatusCode;
 use serde_json::{Value, json};
 use thorn_data::{Database, run_migrations};
@@ -29,10 +31,7 @@ async fn call(
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    (status, common::open(status, &bytes))
 }
 
 /// The app with an administrator and an ordinary user signed in.

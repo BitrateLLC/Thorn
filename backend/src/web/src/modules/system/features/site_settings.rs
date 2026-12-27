@@ -4,6 +4,7 @@ use crate::shared::errors::{AppError, AppResult};
 
 const MAX_SITE_NAME_CHARS: usize = 40;
 const MAX_SESSION_DAYS: u32 = 365;
+const MAX_EMAIL_DOMAINS: usize = 200;
 
 pub fn get_site_settings(state: &AppState) -> AppResult<SiteSettingsView> {
     let s = state.site.load()?;
@@ -13,6 +14,7 @@ pub fn get_site_settings(state: &AppState) -> AppResult<SiteSettingsView> {
         sub_base: s.sub_base,
         session_days: s.session_days,
         login_lock: s.login_lock,
+        register_email_domains: s.register_email_domains,
     })
 }
 
@@ -43,8 +45,39 @@ pub fn update_site_settings(
         session_days: req.session_days,
         login_lock: req.login_lock,
         register_open: Some(req.register_open),
+        register_email_domains: normalize_domains(&req.register_email_domains)?,
     })?;
     get_site_settings(state)
+}
+
+/// Lower-cases and checks email domains, dropping a leading `@`, blanks and repeats.
+fn normalize_domains(raw: &[String]) -> AppResult<Vec<String>> {
+    let mut domains: Vec<String> = Vec::new();
+    for entry in raw {
+        let trimmed = entry.trim();
+        let domain = trimmed
+            .strip_prefix('@')
+            .unwrap_or(trimmed)
+            .to_ascii_lowercase();
+        if domain.is_empty() || domains.contains(&domain) {
+            continue;
+        }
+        let valid = domain.contains('.')
+            && !domain.contains('[')
+            && format!("a@{domain}").parse::<lettre::Address>().is_ok();
+        if !valid {
+            return Err(AppError::bad_request(format!(
+                "「{trimmed}」不是有效的邮箱域名，例如 gmail.com"
+            )));
+        }
+        domains.push(domain);
+    }
+    if domains.len() > MAX_EMAIL_DOMAINS {
+        return Err(AppError::bad_request(format!(
+            "邮箱白名单最多 {MAX_EMAIL_DOMAINS} 个域名"
+        )));
+    }
+    Ok(domains)
 }
 
 /// Checks a base URL links are appended to and drops its trailing slashes; empty stays empty.
@@ -69,7 +102,21 @@ fn normalize_base_url(raw: &str) -> AppResult<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_base_url;
+    use super::{normalize_base_url, normalize_domains};
+
+    #[test]
+    fn email_domains_are_checked_and_cleaned() {
+        let clean = |list: &[&str]| {
+            normalize_domains(&list.iter().map(ToString::to_string).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            clean(&[" Gmail.com ", "@gmail.com", "", "mail.example.co.uk"]).unwrap(),
+            ["gmail.com", "mail.example.co.uk"]
+        );
+        for bad in ["gmail", "a@gmail.com", "gmail .com", "*.com", "[127.0.0.1]"] {
+            assert!(clean(&[bad]).is_err(), "{bad} was accepted");
+        }
+    }
 
     #[test]
     fn base_urls_are_checked_and_trimmed() {

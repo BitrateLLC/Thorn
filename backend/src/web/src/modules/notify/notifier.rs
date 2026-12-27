@@ -5,10 +5,11 @@
 //! change on the settings page applies right away.
 
 use super::contracts::NotificationSettings;
-use super::mailer;
 use super::repositories::{EXPIRY_REMINDER, NotifyRepository};
 use super::telegram::{TelegramClient, escape};
 use crate::AppState;
+use crate::modules::mail::outbox::Outbox;
+use crate::modules::mail::templates::SystemMail;
 use crate::modules::system::repositories::SiteSettingsRepository;
 use crate::modules::tickets::repositories::TicketEntity;
 use chrono::{Local, TimeZone, Utc};
@@ -26,16 +27,18 @@ const REMINDER_BATCH: usize = 50;
 pub struct Notifier {
     repo: NotifyRepository,
     site: SiteSettingsRepository,
+    outbox: Outbox,
     telegram: TelegramClient,
     /// Machines an offline alert was sent for, so the recovery alert pairs with it.
     offline_alerted: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Notifier {
-    pub fn new(repo: NotifyRepository, site: SiteSettingsRepository) -> Self {
+    pub fn new(repo: NotifyRepository, site: SiteSettingsRepository, outbox: Outbox) -> Self {
         Self {
             repo,
             site,
+            outbox,
             telegram: TelegramClient::new(),
             offline_alerted: Arc::default(),
         }
@@ -262,21 +265,22 @@ impl Notifier {
         {
             return;
         }
-        let site = self.sender_name(&settings);
-        let greeting = match ticket.display_name.trim() {
-            "" => "你好",
-            name => name,
-        };
-        let subject = format!("【{site}】你的工单有新回复：{}", ticket.subject);
-        let text = format!(
-            "{greeting}：\n\n你的工单「{}」有新回复：\n\n{body}\n\n登录用户中心即可查看和回复。\n\n—— {site}\n",
-            ticket.subject,
-        );
-        let mail = settings.mail.clone();
+        let vars = [
+            ("site", self.sender_name(&settings)),
+            ("name", greeting(&ticket.display_name)),
+            ("ticket", ticket.subject.clone()),
+            ("reply", body.to_string()),
+        ];
+        let outbox = self.outbox.clone();
+        let mail = settings.mail;
         let to = ticket.email.clone();
+        let user_id = ticket.user_id;
         let ticket_id = ticket.id;
         tokio::spawn(async move {
-            match mailer::send(&mail, &to, &subject, text).await {
+            match outbox
+                .send_system(&mail, SystemMail::TicketReply, &to, Some(user_id), &vars)
+                .await
+            {
                 Ok(()) => tracing::info!(
                     event = "notify.mail_sent",
                     kind = "ticket_reply",
@@ -320,18 +324,19 @@ impl Notifier {
         let mut sent = 0;
         for sub in due {
             let left_days = ((sub.expires_at - now) as f64 / 86_400.0).ceil().max(1.0) as i64;
-            let plan = sub.plan_name.as_deref().unwrap_or("订阅");
-            let greeting = if sub.display_name.trim().is_empty() {
-                "你好"
-            } else {
-                sub.display_name.trim()
-            };
-            let body = format!(
-                "{greeting}：\n\n你的「{plan}」将于 {} 到期（剩余约 {left_days} 天）。\n到期后将无法继续使用，请及时续费。\n\n—— {site}\n",
-                format_time(sub.expires_at),
-            );
-            let subject = format!("【{site}】你的订阅将在 {left_days} 天后到期");
-            match mailer::send(&settings.mail, &sub.email, &subject, body).await {
+            let vars = [
+                ("site", site.clone()),
+                ("name", greeting(&sub.display_name)),
+                ("plan", sub.plan_name.unwrap_or_else(|| "订阅".into())),
+                ("expires_at", format_time(sub.expires_at)),
+                ("days", left_days.to_string()),
+            ];
+            let mail = SystemMail::Expiry;
+            match self
+                .outbox
+                .send_system(&settings.mail, mail, &sub.email, Some(sub.user_id), &vars)
+                .await
+            {
                 Ok(()) => {
                     sent += 1;
                     if let Err(err) = self.repo.mark_reminded(
@@ -343,7 +348,7 @@ impl Notifier {
                     }
                 }
                 Err(err) => {
-                    // Not recorded, so the next pass tries again.
+                    // Not recorded, so a later pass tries again.
                     tracing::warn!(
                         event = "notify.mail_failed",
                         subscription_id = sub.subscription_id,
@@ -361,6 +366,13 @@ impl Notifier {
             );
         }
         sent
+    }
+}
+
+fn greeting(display_name: &str) -> String {
+    match display_name.trim() {
+        "" => "你好".into(),
+        name => name.into(),
     }
 }
 

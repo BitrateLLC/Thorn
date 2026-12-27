@@ -4,12 +4,13 @@ use super::gateway::{WebhookReply, WebhookRequest};
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::AppResult;
+use crate::shared::response::Json;
+use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, Method, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Json, Router};
 
 pub fn routes() -> Router<AppState> {
     Router::new()
@@ -64,7 +65,7 @@ async fn webhook(
     };
     Ok(
         match features::handle_webhook(&state, &channel, request).await? {
-            WebhookReply::Json(v) => Json(v).into_response(),
+            WebhookReply::Json(v) => axum::Json(v).into_response(),
             WebhookReply::Text(t) => {
                 ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], t).into_response()
             }

@@ -3,7 +3,9 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import { useI18n } from '../../i18n'
+import ExtendUsersModal from '../../components/users/ExtendUsersModal.vue'
 import MoveUsersModal from '../../components/users/MoveUsersModal.vue'
+import SetLimitsModal from '../../components/users/SetLimitsModal.vue'
 import UserEditorModal from '../../components/users/UserEditorModal.vue'
 import { useAuth } from '../../composables/useAuth'
 import { useConfirm } from '../../composables/useConfirm'
@@ -15,6 +17,7 @@ import type {
     CreateUserReq,
     PermissionGroupView,
     UpdateUserReq,
+    UserLimits,
     UserSubscriptionView,
     UserView,
 } from '../../shared/api/models'
@@ -23,6 +26,7 @@ import { type UserSigninView, signinApi } from '../../shared/api/modules/signin'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
 import { findModule } from '../../shared/constants/modules'
 import { formatBytes, formatTimeAgo } from '../../shared/utils/format'
+import { toMbps } from '../../shared/utils/limits'
 import { subscriptionIssue } from '../../shared/utils/plan'
 
 const route = useRoute()
@@ -91,6 +95,9 @@ const canCreateUser = computed(() => hasPermission('users:create'))
 const canUpdateUser = computed(() => hasPermission('users:update'))
 const canDeleteUser = computed(() => hasPermission('users:delete'))
 const canReadSubs = computed(() => hasPermission('orders:read'))
+/** 改有效期、流量和限速要先知道谁有订阅 */
+const canUpdateSubs = computed(() => canReadSubs.value && hasPermission('orders:update'))
+const canBulk = computed(() => canUpdateUser.value || canDeleteUser.value || canUpdateSubs.value)
 
 const filteredUsers = computed(() => {
     const q = search.value.trim().toLowerCase()
@@ -110,11 +117,14 @@ const filteredUsers = computed(() => {
     })
 })
 
-// ---- 批量转移权限组 ----
+// ---- 批量操作 ----
 const checkedIds = ref(new Set<number>())
 const moveModalOpen = ref(false)
+const extendModalOpen = ref(false)
+const limitsModalOpen = ref(false)
+const bulkBusy = ref(false)
 
-/** 当前筛选结果里能勾选的用户；自己的权限组不能自己改 */
+/** 当前筛选结果里能勾选的用户；不能停用、删除自己或改自己的权限组 */
 const checkableUsers = computed(() => filteredUsers.value.filter((u) => u.id !== currentUser.value?.id))
 /** 只算筛选结果里看得见的，避免带上被筛掉的人 */
 const checkedUsers = computed(() => checkableUsers.value.filter((u) => checkedIds.value.has(u.id)))
@@ -132,11 +142,131 @@ function toggleAll() {
     checkedIds.value = new Set(allChecked.value ? [] : checkableUsers.value.map((u) => u.id))
 }
 
-function handleMoved() {
+/** 改完后保留勾选，方便接着做别的操作 */
+function handleBulkDone() {
     moveModalOpen.value = false
-    checkedIds.value = new Set()
+    extendModalOpen.value = false
+    limitsModalOpen.value = false
     void refreshAll()
 }
+
+const checkedSubs = computed(() => checkedUsers.value.filter((u) => subs.value?.has(u.id)))
+/** 有到期时间、可以延长的；永久有效的不用延长 */
+const extendable = computed(() => checkedSubs.value.filter((u) => subs.value?.get(u.id)?.expires_at))
+
+const idsOf = (list: UserView[]) => list.map((u) => u.id)
+
+/** 确认框里列出是哪些人，太多时只列前几个 */
+function namesOf(list: UserView[]): string {
+    const names = list.slice(0, 5).map((u) => u.username)
+    return list.length > 5 ? `${names.join('、')} 等 ${list.length} 人` : names.join('、')
+}
+
+async function runBulk(run: () => Promise<string>) {
+    if (bulkBusy.value) return
+    bulkBusy.value = true
+    try {
+        pushToast('success', await run())
+        handleBulkDone()
+    } catch (err) {
+        pushToast('error', err instanceof Error ? err.message : String(err))
+    } finally {
+        bulkBusy.value = false
+    }
+}
+
+async function bulkSetEnabled(enabled: boolean) {
+    const targets = checkedUsers.value.filter((u) => u.enabled !== enabled)
+    if (!enabled) {
+        const ok = await confirm({
+            title: `禁用 ${targets.length} 个用户？`,
+            body: '他们会立即退出登录，节点也会断开。',
+            details: [{ label: '用户', value: namesOf(targets) }],
+            action: '禁用',
+            danger: true,
+        })
+        if (!ok) return
+    }
+    await runBulk(async () => {
+        const { changed } = await iamApi.setUsersEnabled({ user_ids: idsOf(targets), enabled })
+        return `已${enabled ? '启用' : '禁用'} ${changed} 个用户`
+    })
+}
+
+async function bulkResetTraffic() {
+    const targets = checkedSubs.value
+    const ok = await confirm({
+        title: `重置 ${targets.length} 个用户的流量？`,
+        body: '已用流量会清零，因流量用完而停用的订阅会恢复。',
+        details: [{ label: '用户', value: namesOf(targets) }],
+        action: '重置',
+    })
+    if (!ok) return
+    await runBulk(async () => `已重置 ${(await subscriptionApi.resetTraffic(idsOf(targets))).reset} 个用户的流量`)
+}
+
+async function bulkDelete() {
+    const targets = checkedUsers.value
+    const admins = targets.filter((u) => u.group_is_admin)
+    const ok = await confirm({
+        title: `删除 ${targets.length} 个用户？`,
+        body: '他们的订阅、订单和工单会一起删除，无法恢复。',
+        details: [
+            { label: '用户', value: namesOf(targets) },
+            ...(admins.length ? [{ label: '其中管理员', value: namesOf(admins) }] : []),
+        ],
+        action: '删除',
+        danger: true,
+    })
+    if (!ok) return
+    await runBulk(async () => {
+        const { deleted } = await iamApi.deleteUsers(idsOf(targets))
+        checkedIds.value = new Set()
+        return `已删除 ${deleted} 个用户`
+    })
+}
+
+const bulkActions = computed(() =>
+    [
+        {
+            label: '转移权限组',
+            show: canUpdateUser.value,
+            disabled: false,
+            run: () => void (moveModalOpen.value = true),
+        },
+        {
+            label: '延长有效期',
+            show: canUpdateSubs.value,
+            disabled: extendable.value.length === 0,
+            run: () => void (extendModalOpen.value = true),
+        },
+        {
+            label: '设置限速',
+            show: canUpdateSubs.value,
+            disabled: checkedSubs.value.length === 0,
+            run: () => void (limitsModalOpen.value = true),
+        },
+        {
+            label: '重置流量',
+            show: canUpdateSubs.value,
+            disabled: checkedSubs.value.length === 0,
+            run: bulkResetTraffic,
+        },
+        {
+            label: '启用',
+            show: canUpdateUser.value,
+            disabled: checkedUsers.value.every((u) => u.enabled),
+            run: () => bulkSetEnabled(true),
+        },
+        {
+            label: '禁用',
+            show: canUpdateUser.value,
+            disabled: checkedUsers.value.every((u) => !u.enabled),
+            run: () => bulkSetEnabled(false),
+        },
+        { label: '删除', show: canDeleteUser.value, disabled: false, danger: true, run: bulkDelete },
+    ].filter((a) => a.show),
+)
 
 async function refreshAll() {
     loading.value = true
@@ -194,10 +324,11 @@ async function handleCreateUser(payload: CreateUserReq) {
     }
 }
 
-async function handleUpdateUser(id: number, payload: UpdateUserReq) {
+async function handleUpdateUser(id: number, payload: UpdateUserReq, limits: UserLimits | null) {
     saving.value = true
     try {
         await iamApi.updateUser(id, payload)
+        if (limits) await subscriptionApi.setLimits([id], limits)
         pushToast('success', `已更新用户 ${payload.display_name}`)
         userModalOpen.value = false
         if (id === currentUser.value?.id) {
@@ -299,7 +430,26 @@ onMounted(() => {
 
         <main class="page-shell flex flex-1 flex-col gap-4 pt-4 pb-5">
             <section class="panel rise overflow-hidden">
-                <div class="flex flex-wrap items-center gap-2.5 border-b border-base-300/60 px-4 py-3">
+                <!-- 勾选后换成批量操作，高度不变，表格不会跳动 -->
+                <div
+                    v-if="checkedUsers.length > 0"
+                    class="flex flex-wrap items-center gap-2 border-b border-base-300/60 bg-primary/[0.04] px-4 py-3">
+                    <span class="mr-1.5 text-[13.5px] font-medium">已选 {{ checkedUsers.length }} 个用户</span>
+                    <button
+                        v-for="a in bulkActions"
+                        :key="a.label"
+                        type="button"
+                        class="btn btn-sm h-9 min-h-9 border-base-300 bg-base-100 px-3 text-[13px] font-normal shadow-none"
+                        :class="a.danger ? 'text-error hover:border-error/40 hover:bg-error/10' : 'hover:bg-base-200'"
+                        :disabled="a.disabled || bulkBusy"
+                        @click="a.run">
+                        {{ a.label }}
+                    </button>
+                    <button type="button" class="act ml-auto !text-[13px]" @click="checkedIds = new Set()">
+                        取消选择
+                    </button>
+                </div>
+                <div v-else class="flex flex-wrap items-center gap-2.5 border-b border-base-300/60 px-4 py-3">
                     <input
                         v-model="search"
                         type="text"
@@ -307,17 +457,6 @@ onMounted(() => {
                         placeholder="搜索用户名 / 名称 / 邮箱" />
                     <Select v-model="filterGroupId" size="md" class="w-48" :options="groupFilterOptions" />
                     <Select v-if="subs" v-model="filterPlanId" size="md" class="w-48" :options="planFilterOptions" />
-                    <div v-if="checkedUsers.length > 0" class="flex items-center gap-1.5">
-                        <button
-                            type="button"
-                            class="btn btn-sm h-9 min-h-9 border-base-300 bg-base-100 px-3 text-[13px] font-normal shadow-none hover:bg-base-200"
-                            @click="moveModalOpen = true">
-                            转移 {{ checkedUsers.length }} 个用户
-                        </button>
-                        <button type="button" class="act !text-[12.5px]" @click="checkedIds = new Set()">
-                            取消选择
-                        </button>
-                    </div>
                     <button
                         v-if="canCreateUser"
                         type="button"
@@ -331,7 +470,7 @@ onMounted(() => {
                     <table class="w-full text-[14px]">
                         <thead>
                             <tr>
-                                <th v-if="canUpdateUser" class="th w-10 !pr-0">
+                                <th v-if="canBulk" class="th w-10 !pr-0">
                                     <input
                                         type="checkbox"
                                         class="checkbox checkbox-xs checkbox-primary block"
@@ -356,7 +495,7 @@ onMounted(() => {
                                 v-for="u in filteredUsers"
                                 :key="u.id"
                                 class="border-b border-base-300/50 transition-colors last:border-0 hover:bg-base-200/40">
-                                <td v-if="canUpdateUser" class="td w-10 !pr-0">
+                                <td v-if="canBulk" class="td w-10 !pr-0">
                                     <input
                                         type="checkbox"
                                         class="checkbox checkbox-xs checkbox-primary block"
@@ -414,6 +553,15 @@ onMounted(() => {
                                                     class="inline-flex items-center rounded bg-error/10 px-1.5 py-0.5 text-[12.5px] font-medium text-error">
                                                     {{ subscriptionIssue(s) }}
                                                 </span>
+                                                <span
+                                                    v-if="s.own_speed_limit_bps !== null"
+                                                    class="num inline-flex items-center rounded bg-base-200 px-1.5 py-0.5 text-[12.5px] font-medium text-base-content/55">
+                                                    {{
+                                                        s.own_speed_limit_bps
+                                                            ? `限速 ${toMbps(s.own_speed_limit_bps)} Mbps`
+                                                            : '不限速'
+                                                    }}
+                                                </span>
                                             </div>
                                             <div class="num text-[13px] text-base-content/50">{{ subDetail(s) }}</div>
                                         </template>
@@ -449,7 +597,7 @@ onMounted(() => {
                                 </td>
                                 <td class="td">
                                     <span
-                                        class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] font-medium"
+                                        class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] font-medium whitespace-nowrap"
                                         :class="u.enabled ? 'bg-success/10 text-success' : 'bg-error/10 text-error'">
                                         <span
                                             class="dot !h-1.5 !w-1.5"
@@ -495,12 +643,25 @@ onMounted(() => {
             :users="checkedUsers"
             :groups="groups"
             @close="moveModalOpen = false"
-            @moved="handleMoved" />
+            @moved="handleBulkDone" />
+
+        <ExtendUsersModal
+            :open="extendModalOpen"
+            :users="extendable"
+            @close="extendModalOpen = false"
+            @extended="handleBulkDone" />
+
+        <SetLimitsModal
+            :open="limitsModalOpen"
+            :users="checkedSubs"
+            @close="limitsModalOpen = false"
+            @saved="handleBulkDone" />
 
         <UserEditorModal
             :open="userModalOpen"
             :editing="editingUser"
             :signin="editingUser && signinOf(editingUser.id)"
+            :sub="(canUpdateSubs && editingUser && subs?.get(editingUser.id)) || null"
             :groups="groups"
             :saving="saving"
             @close="userModalOpen = false"

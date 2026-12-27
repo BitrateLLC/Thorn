@@ -1,6 +1,7 @@
 use super::common::{validate_password, validate_username};
 use super::email_code::{
-    CodePurpose, consume_email_code, normalize_email, register_email_required,
+    CodePurpose, check_register_domain, consume_email_code, normalize_email,
+    register_email_required,
 };
 use super::register_group::register_group;
 use crate::AppState;
@@ -39,6 +40,7 @@ pub fn register(
     } else {
         req.email.trim().to_string()
     };
+    check_register_domain(state, &email)?;
 
     if state.iam.get_user_by_username(&username)?.is_some() {
         return Err(AppError::conflict(format!("用户名 '{username}' 已被占用")));

@@ -5,7 +5,8 @@ use super::common::validate_password;
 use crate::AppState;
 use crate::modules::iam::contracts::{EmailCodeSentView, ResetPasswordReq, SendEmailCodeReq};
 use crate::modules::iam::extractor::AuthPrincipal;
-use crate::modules::notify::{contracts::NotificationSettings, mailer};
+use crate::modules::mail::templates::SystemMail;
+use crate::modules::notify::contracts::NotificationSettings;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{hash_password, sha256_hex};
 use chrono::Utc;
@@ -69,6 +70,22 @@ pub fn register_email_required(state: &AppState) -> bool {
         .load()
         .map(|s| s.mail.enabled && s.mail.verify_register)
         .unwrap_or(false)
+}
+
+/// Checks an address someone wants to register with against the domains the site allows.
+/// With any set, registering without an email is refused too.
+pub fn check_register_domain(state: &AppState, email: &str) -> AppResult<()> {
+    let allowed = state.site.load()?.register_email_domains;
+    if allowed.is_empty() {
+        return Ok(());
+    }
+    let domain = email.trim().rsplit_once('@').map(|(_, domain)| domain);
+    if domain.is_some_and(|d| allowed.iter().any(|a| a.eq_ignore_ascii_case(d))) {
+        return Ok(());
+    }
+    Err(AppError::bad_request(
+        "本站不支持使用这个邮箱注册，请更换邮箱",
+    ))
 }
 
 /// Lower-cases and checks an address.
@@ -170,14 +187,17 @@ async fn issue(
         now + CODE_TTL_SECS,
     )?;
 
-    let site = state.notify.sender_name(settings);
-    let body = format!(
-        "你正在{action}，验证码是：\n\n    {code}\n\n验证码 {minutes} 分钟内有效，请勿告诉他人。\n如果这不是你本人的操作，请忽略这封邮件。\n\n— {site}\n",
-        action = purpose.action(),
-        minutes = CODE_TTL_SECS / 60,
-    );
-    let subject = format!("【{site}】{}验证码：{code}", purpose.action());
-    if let Err(e) = mailer::send(&settings.mail, email, &subject, body).await {
+    let vars = [
+        ("site", state.notify.sender_name(settings)),
+        ("action", purpose.action().to_string()),
+        ("code", code),
+        ("minutes", (CODE_TTL_SECS / 60).to_string()),
+    ];
+    if let Err(e) = state
+        .mail
+        .send_system(&settings.mail, SystemMail::Code, email, user_id, &vars)
+        .await
+    {
         // Not sent, so it should not count against the limits either.
         let _ = iam.delete_email_code(id);
         tracing::warn!(
@@ -214,6 +234,7 @@ pub async fn send_email_code(
                 return Err(AppError::bad_request("注册无需验证邮箱"));
             }
             let email = normalize_email(&req.email)?;
+            check_register_domain(state, &email)?;
             if state.iam.email_in_use(&email, None)? {
                 return Err(AppError::conflict("该邮箱已被其他账户使用"));
             }

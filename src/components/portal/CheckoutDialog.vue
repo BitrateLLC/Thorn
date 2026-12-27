@@ -14,6 +14,7 @@ import {
     termName,
     termPrice,
 } from '../../shared/utils/plan'
+import { toMbps } from '../../shared/utils/limits'
 import { formatPrice } from '../../shared/utils/price'
 import PaymentIcon from '../common/PaymentIcon.vue'
 import ModalShell from '../layout/ModalShell.vue'
@@ -116,7 +117,7 @@ const facts = computed(() => {
             ? [
                   {
                       label: t('portal.checkout.speed'),
-                      value: `${Number(((p.speed_limit_bps * 8) / 1_000_000).toFixed(2))} Mbps`,
+                      value: `${toMbps(p.speed_limit_bps)} Mbps`,
                   },
               ]
             : []),

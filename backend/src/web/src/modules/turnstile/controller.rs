@@ -2,9 +2,10 @@ use super::contracts::{TurnstileReq, TurnstileView};
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::AppResult;
+use crate::shared::response::Json;
+use axum::Router;
 use axum::extract::State;
 use axum::routing::get;
-use axum::{Json, Router};
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(

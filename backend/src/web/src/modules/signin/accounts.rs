@@ -4,7 +4,9 @@
 use super::contracts::ProviderConfig;
 use super::providers::ExternalAccount;
 use crate::AppState;
-use crate::modules::iam::features::{register_email_required, register_group, validate_username};
+use crate::modules::iam::features::{
+    check_register_domain, register_email_required, register_group, validate_username,
+};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{generate_random_password, hash_password};
 use thorn_data::entities::UserEntity;
@@ -69,6 +71,7 @@ pub fn resolve(
             provider.name
         )));
     }
+    check_register_domain(state, email)?;
     let user = create(state, provider, account)?;
     link(state, user.id, provider, account)?;
     Ok(user)

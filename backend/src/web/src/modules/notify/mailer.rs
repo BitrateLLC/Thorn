@@ -1,8 +1,8 @@
 //! SMTP delivery over rustls (ring) with the bundled Mozilla root certificates.
 
 use super::contracts::{MailSecurity, MailSettings};
-use lettre::message::header::ContentType;
-use lettre::message::{Mailbox, Message};
+use lettre::message::header::{ContentType, HeaderName, HeaderValue};
+use lettre::message::{Mailbox, Message, MultiPart};
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Tokio1Executor};
 use std::time::Duration;
@@ -36,20 +36,53 @@ fn sender(cfg: &MailSettings) -> Result<Mailbox, String> {
     ))
 }
 
-/// Sends one plain-text message.
-pub async fn send(cfg: &MailSettings, to: &str, subject: &str, body: String) -> Result<(), String> {
+pub enum Body {
+    Text(String),
+    /// `text` is the same for programs that do not show HTML.
+    Html {
+        html: String,
+        text: String,
+    },
+}
+
+pub struct Outgoing {
+    pub to: String,
+    pub subject: String,
+    pub body: Body,
+    /// Address for the unsubscribe button of mail programs (RFC 8058).
+    pub unsubscribe: Option<String>,
+}
+
+pub async fn send(cfg: &MailSettings, mail: Outgoing) -> Result<(), String> {
     validate(cfg)?;
+    let to = &mail.to;
     let to: Mailbox = to
         .trim()
         .parse()
         .map_err(|_| format!("收件地址「{}」格式不正确", to.trim()))?;
-    let message = Message::builder()
+    let mut message = Message::builder()
         .from(sender(cfg)?)
         .to(to)
-        .subject(subject)
-        .header(ContentType::TEXT_PLAIN)
-        .body(body)
-        .map_err(|e| format!("邮件内容无效: {e}"))?;
+        .subject(mail.subject);
+    if let Some(url) = mail.unsubscribe {
+        for (name, value) in [
+            ("List-Unsubscribe", format!("<{url}>")),
+            (
+                "List-Unsubscribe-Post",
+                "List-Unsubscribe=One-Click".to_string(),
+            ),
+        ] {
+            let name = HeaderName::new_from_ascii_str(name);
+            message = message.raw_header(HeaderValue::new(name, value));
+        }
+    }
+    let message = match mail.body {
+        Body::Text(text) => message.header(ContentType::TEXT_PLAIN).body(text),
+        Body::Html { html, text } => {
+            message.multipart(MultiPart::alternative_plain_html(text, html))
+        }
+    }
+    .map_err(|e| format!("邮件内容无效: {e}"))?;
 
     let host = cfg.host.trim();
     let builder = match cfg.security {

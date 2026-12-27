@@ -295,6 +295,30 @@ impl SqlTx<'_> {
         }
     }
 
+    /// Runs `sql` for any number of ids, `{ids}` in it standing for their placeholders, in
+    /// batches that stay far below either database's parameter limit. `params` fill the
+    /// placeholders before them. Returns the rows changed in all.
+    pub fn execute_for_ids(
+        &self,
+        sql: &str,
+        params: &[SqlValue],
+        ids: &[i64],
+    ) -> Result<usize, String> {
+        const BATCH: usize = 500;
+        let mut changed = 0;
+        for batch in ids.chunks(BATCH) {
+            let marks: Vec<String> = (1..=batch.len())
+                .map(|n| format!("?{}", params.len() + n))
+                .collect();
+            let mut all = params.to_vec();
+            all.extend(batch.iter().map(|&id| SqlValue::from(id)));
+            changed += self
+                .execute(&sql.replace("{ids}", &marks.join(", ")), &all)?
+                .0;
+        }
+        Ok(changed)
+    }
+
     /// Bulk DML execution that skips PostgreSQL `RETURNING id` rewriting and statement caching.
     pub(crate) fn execute_bulk(&self, sql: &str, params: &[SqlValue]) -> Result<usize, String> {
         match &self.inner {

@@ -21,6 +21,9 @@ export interface SelectOption {
     label: string
 }
 
+// aria-label 等属性给按钮，外层没有自己的元素
+defineOptions({ inheritAttrs: false })
+
 const props = withDefaults(
     defineProps<{
         options: SelectOption[]
@@ -52,6 +55,7 @@ const triggerClass = computed(
 <template>
     <SelectRoot v-model="model" :disabled="disabled">
         <SelectTrigger
+            v-bind="$attrs"
             class="input flex items-center justify-between gap-1.5 text-left whitespace-nowrap focus:outline-none data-[placeholder]:text-base-content/50 disabled:cursor-not-allowed disabled:opacity-50"
             :class="[triggerClass, props.class]">
             <SelectValue :placeholder="placeholder" />

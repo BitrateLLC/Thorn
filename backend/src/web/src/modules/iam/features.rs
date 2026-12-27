@@ -1,4 +1,5 @@
 mod bootstrap_admin;
+mod bulk_users;
 mod common;
 mod create_group;
 mod create_permission;
@@ -26,6 +27,7 @@ mod update_my_profile;
 mod update_user;
 
 pub use bootstrap_admin::bootstrap_default_admin;
+pub use bulk_users::{delete_users, set_users_enabled};
 pub use common::{require_manageable_user, validate_username};
 pub use create_group::create_group;
 pub use create_permission::create_permission;
@@ -34,8 +36,8 @@ pub use delete_group::delete_group;
 pub use delete_permission::delete_permission;
 pub use delete_user::delete_user;
 pub use email_code::{
-    mail_enabled, register_email_required, reset_password, send_bind_code, send_email_code,
-    send_login_code, verify_login_code,
+    check_register_domain, mail_enabled, mask_email, register_email_required, reset_password,
+    send_bind_code, send_email_code, send_login_code, verify_login_code,
 };
 pub use evaluate_pbac::evaluate_pbac;
 pub use get_auth_config::get_auth_config;

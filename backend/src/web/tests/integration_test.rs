@@ -1,3 +1,8 @@
+mod common;
+#[path = "common/db.rs"]
+mod db;
+
+use db::{test_db, test_pg};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
@@ -11,37 +16,6 @@ use thorn_web::{AppState, build_router};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as WsMsg;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-
-/// A fresh, empty database for one test: in-memory SQLite, or — when
-/// `THORN_TEST_DATABASE_URL` is set — a new schema of its own on that PostgreSQL server,
-/// so the whole suite can run against either engine.
-fn test_db() -> Database {
-    test_pg().unwrap_or_else(|| Database::open_sqlite(":memory:").expect("open in-memory sqlite"))
-}
-
-/// A new, empty schema on the PostgreSQL server at `THORN_TEST_DATABASE_URL`, if set.
-fn test_pg() -> Option<Database> {
-    let url = std::env::var("THORN_TEST_DATABASE_URL")
-        .ok()
-        .filter(|u| !u.is_empty())?;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let schema = format!(
-        "t_{}_{}_{}",
-        std::process::id(),
-        chrono::Utc::now().timestamp_micros(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
-    Database::open_postgres(&url)
-        .expect("open postgres")
-        .exec_batch(&format!("CREATE SCHEMA {schema}"))
-        .expect("create test schema");
-    let sep = if url.contains('?') { '&' } else { '?' };
-    Some(
-        Database::open_postgres(&format!("{url}{sep}options=-csearch_path%3D{schema}"))
-            .expect("open postgres test schema"),
-    )
-}
 
 /// The nodes a machine should run, once changed relays have caught up.
 fn desired_nodes(state: &AppState, machine_id: &str) -> Vec<Value> {
@@ -57,7 +31,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 28);
+    assert_eq!(first.last().unwrap().version, 30);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());
@@ -97,10 +71,7 @@ async fn json_call(
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    (status, common::open(status, &bytes))
 }
 
 /// Runs first-run setup as user `admin` and returns its admin-scope session token.
@@ -114,6 +85,27 @@ async fn setup_first_admin(app: &axum::Router, password: &str) -> String {
     .await;
     assert_eq!(status, http::StatusCode::CREATED, "setup failed: {body}");
     body["token"].as_str().unwrap().to_string()
+}
+
+/// `common::open` checks the shape of every answer in these tests; here are the ones no
+/// handler gives.
+#[tokio::test]
+async fn answers_without_a_handler_have_the_common_shape_too() {
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+
+    let (status, body) = json_call(&app, "GET", "/api/v1/nowhere", Value::Null).await;
+    assert_eq!((status.as_u16(), &body["code"]), (404, &json!(404)));
+    assert_eq!(body["message"], "接口不存在");
+    let (status, _) = json_call(&app, "DELETE", "/api/v1/auth/login", Value::Null).await;
+    assert_eq!(status.as_u16(), 405);
+    let (status, body) = json_call(&app, "POST", "/api/v1/auth/login", json!({ "x": 1 })).await;
+    assert_eq!(status.as_u16(), 422);
+    assert!(body["message"].as_str().unwrap().contains("username"));
+    let (status, _) = authed_call(&app, "PUT", "/api/v1/faqs/abc", &root, json!({})).await;
+    assert_eq!(status.as_u16(), 400);
 }
 
 #[tokio::test]
@@ -256,7 +248,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
     let reg_body = axum::body::to_bytes(reg_resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    let reg_json: Value = serde_json::from_slice(&reg_body).unwrap();
+    let reg_json: Value = common::open(http::StatusCode::OK, &reg_body);
     let member_token = reg_json["token"].as_str().unwrap().to_string();
     assert_eq!(reg_json["user"]["group_slug"], "members");
     assert_eq!(reg_json["user"]["can_access_admin"], false);
@@ -336,7 +328,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
     let admin_portal_body = axum::body::to_bytes(admin_portal_login.into_body(), usize::MAX)
         .await
         .unwrap();
-    let admin_portal_token = serde_json::from_slice::<Value>(&admin_portal_body).unwrap()["token"]
+    let admin_portal_token = common::open(http::StatusCode::OK, &admin_portal_body)["token"]
         .as_str()
         .unwrap()
         .to_string();
@@ -377,7 +369,7 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
     let admin_body = axum::body::to_bytes(admin_login.into_body(), usize::MAX)
         .await
         .unwrap();
-    let admin_json: Value = serde_json::from_slice(&admin_body).unwrap();
+    let admin_json: Value = common::open(http::StatusCode::OK, &admin_body);
     let admin_token = admin_json["token"].as_str().unwrap().to_string();
     let admin_user_id = admin_json["user"]["id"].as_i64().unwrap();
     let admin_group_id = admin_json["user"]["group_id"].as_i64().unwrap();
@@ -441,12 +433,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("create user-managers group");
     assert_eq!(um_group_resp.status(), StatusCode::CREATED);
-    let um_group_id = serde_json::from_slice::<Value>(
+    let um_group_id = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(um_group_resp.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap()["id"]
+    )["id"]
         .as_i64()
         .unwrap();
 
@@ -472,12 +464,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("create um user");
     assert_eq!(create_um_user.status(), StatusCode::CREATED);
-    let um_user_id = serde_json::from_slice::<Value>(
+    let um_user_id = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(create_um_user.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap()["id"]
+    )["id"]
         .as_i64()
         .unwrap();
 
@@ -501,12 +493,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("um login");
     assert_eq!(um_login.status(), StatusCode::OK);
-    let um_token = serde_json::from_slice::<Value>(
+    let um_token = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(um_login.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap()["token"]
+    )["token"]
         .as_str()
         .unwrap()
         .to_string();
@@ -592,12 +584,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("create hk group");
     assert_eq!(hk_group_resp.status(), StatusCode::CREATED);
-    let hk_group_id = serde_json::from_slice::<Value>(
+    let hk_group_id = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(hk_group_resp.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap()["id"]
+    )["id"]
         .as_i64()
         .unwrap();
 
@@ -676,12 +668,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("hk login");
     assert_eq!(hk_login.status(), StatusCode::OK);
-    let hk_token = serde_json::from_slice::<Value>(
+    let hk_token = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(hk_login.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap()["token"]
+    )["token"]
         .as_str()
         .unwrap()
         .to_string();
@@ -760,12 +752,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("hk list");
     assert_eq!(hk_list.status(), StatusCode::OK);
-    let hk_list_json: Value = serde_json::from_slice(
+    let hk_list_json: Value = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(hk_list.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap();
+    );
     let arr = hk_list_json.as_array().unwrap();
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["machine_id"], "hk-01");
@@ -782,12 +774,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("hk overview");
     assert_eq!(hk_overview.status(), StatusCode::OK);
-    let hk_ov_json: Value = serde_json::from_slice(
+    let hk_ov_json: Value = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(hk_overview.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap();
+    );
     assert_eq!(hk_ov_json["machines_total"], 1);
 
     // User manager without any machines:read policy still gets 403 on GET /api/v1/machines
@@ -840,12 +832,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("create no-us group");
     assert_eq!(no_us_group_resp.status(), StatusCode::CREATED);
-    let no_us_group_id = serde_json::from_slice::<Value>(
+    let no_us_group_id = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(no_us_group_resp.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap()["id"]
+    )["id"]
         .as_i64()
         .unwrap();
 
@@ -892,12 +884,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("nous login");
     assert_eq!(no_us_login.status(), StatusCode::OK);
-    let no_us_token = serde_json::from_slice::<Value>(
+    let no_us_token = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(no_us_login.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap()["token"]
+    )["token"]
         .as_str()
         .unwrap()
         .to_string();
@@ -914,12 +906,12 @@ async fn pbac_auth_admin_gate_and_policy_enforcement() {
         .await
         .expect("no us overview");
     assert_eq!(no_us_overview.status(), StatusCode::OK);
-    let no_us_ov_json: Value = serde_json::from_slice(
+    let no_us_ov_json: Value = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(no_us_overview.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap();
+    );
     assert_eq!(no_us_ov_json["machines_total"], 1);
 }
 
@@ -1496,12 +1488,12 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
         .await
         .expect("register buyer");
     assert_eq!(reg.status(), StatusCode::CREATED);
-    let buyer_id = serde_json::from_slice::<Value>(
+    let buyer_id = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(reg.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap()["user"]["id"]
+    )["user"]["id"]
         .as_i64()
         .unwrap();
 
@@ -2703,12 +2695,12 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let d: Value = serde_json::from_slice(
+    let d: Value = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap();
+    );
     assert_eq!(d["today_revenue_cents"], 2900);
     assert_eq!(d["month_revenue_cents"], 2900);
     assert_eq!(d["total_revenue_cents"], 2900);
@@ -2735,12 +2727,12 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
         ))
         .await
         .unwrap();
-    let d: Value = serde_json::from_slice(
+    let d: Value = common::open(
+        http::StatusCode::OK,
         &axum::body::to_bytes(resp.into_body(), usize::MAX)
             .await
             .unwrap(),
-    )
-    .unwrap();
+    );
     assert_eq!(d["daily_revenue"].as_array().unwrap().len(), 3);
     assert_eq!(d["daily_revenue"][0]["date"], "2026-01-01");
 
@@ -2862,10 +2854,7 @@ async fn authed_call(
     let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
         .await
         .unwrap();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    (status, common::open(status, &bytes))
 }
 
 #[tokio::test]
@@ -4943,7 +4932,7 @@ async fn site_settings_are_enforced_by_the_server() {
     assert_eq!(status, StatusCode::OK, "{site}");
     assert_eq!(
         site,
-        json!({ "site_name": "Thorn", "sub_base": "", "session_days": 7, "login_lock": true, "register_open": true })
+        json!({ "site_name": "Thorn", "sub_base": "", "session_days": 7, "login_lock": true, "register_open": true, "register_email_domains": [] })
     );
     let (_, member) = register_user(&app, "early-bird").await;
     let (status, _) = authed_call(&app, "PUT", uri, &member, site.clone()).await;
@@ -5011,6 +5000,58 @@ async fn site_settings_are_enforced_by_the_server() {
     let (status, _) = authed_call(&app, "PUT", uri, &token, open).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(login("first-admin-pw").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn sign_up_can_be_limited_to_some_email_domains() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let token = setup_first_admin(&app, "first-admin-pw").await;
+    let uri = "/api/v1/system/site";
+    let (_, mut site) = authed_call(&app, "GET", uri, &token, Value::Null).await;
+
+    site["register_email_domains"] = json!(["not a domain"]);
+    let (status, _) = authed_call(&app, "PUT", uri, &token, site.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    site["register_email_domains"] = json!(["@Example.com", "example.org", "example.com"]);
+    let (status, saved) = authed_call(&app, "PUT", uri, &token, site.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let allowed = json!(["example.com", "example.org"]);
+    assert_eq!(saved["register_email_domains"], allowed);
+    let (_, cfg) = json_call(&app, "GET", "/api/v1/auth/config", Value::Null).await;
+    assert_eq!(cfg["register_email_domains"], allowed);
+
+    for (name, email, wanted) in [
+        ("none", "", StatusCode::BAD_REQUEST),
+        ("other", "a@example.net", StatusCode::BAD_REQUEST),
+        ("below", "a@mail.example.com", StatusCode::BAD_REQUEST),
+        ("lookalike", "a@badexample.com", StatusCode::BAD_REQUEST),
+        ("bare", "example.com", StatusCode::BAD_REQUEST),
+        ("fine", " Fine@Example.COM ", StatusCode::CREATED),
+    ] {
+        let (status, body) = json_call(
+            &app,
+            "POST",
+            "/api/v1/auth/register",
+            json!({ "username": name, "password": "password123", "email": email }),
+        )
+        .await;
+        assert_eq!(status, wanted, "{name}: {body}");
+    }
+
+    // Admins still create accounts as they like.
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        &token,
+        json!({ "username": "made", "display_name": "Made", "password": "password123", "group_id": 1 }),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
 }
 
 #[tokio::test]
@@ -5136,6 +5177,318 @@ async fn many_users_move_to_another_group_at_once() {
     assert!(status.is_success(), "{body}");
     let (status, body) = move_to(&root, &ids, operators).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+}
+
+/// Limits come from the plan as it is now, unless an administrator set the user's own, which
+/// then outlast plan changes, pauses, renewals and purchases.
+#[tokio::test]
+async fn users_can_have_limits_of_their_own() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn.clone(), false, true);
+    let app = build_router(state.clone(), None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+    let send = async |method: &str, uri: &str, body: Value| {
+        let (status, body) = authed_call(&app, method, uri, &root, body).await;
+        assert!(status.is_success(), "{method} {uri}: {status} {body}");
+        body
+    };
+    let limits = "/api/v1/subscriptions/users/limits";
+
+    state
+        .machines
+        .insert("m1", "M1", "token", "", None, None, None, None)
+        .unwrap();
+    let (node, _) = state
+        .nodes
+        .insert_and_bump_revision("m1", "N1", "n1", "trojan", "::", 443, true, "{}", "[]")
+        .unwrap();
+    let endpoint = send(
+        "POST",
+        "/api/v1/subscriptions/endpoints",
+        json!({ "name": "Line", "mode": "direct", "node_id": node.id }),
+    )
+    .await;
+    let plan_body = |speed: Value| {
+        json!({
+            "slug": "basic", "name": "Basic", "price_cents": 100, "currency": "CNY",
+            "duration_days": 30, "speed_limit_bps": speed, "device_limit": 3,
+            "endpoint_ids": [endpoint["id"]]
+        })
+    };
+    let plan = send(
+        "POST",
+        "/api/v1/subscriptions/plans",
+        plan_body(json!(1000)),
+    )
+    .await;
+    let plan_uri = format!("/api/v1/subscriptions/plans/{}", plan["id"]);
+    let (alice, alice_token) = register_user(&app, "alice").await;
+    let (bob, _) = register_user(&app, "bob").await;
+    let (carol, _) = register_user(&app, "carol").await;
+    let grant = async |user: i64| {
+        let body = json!({ "user_id": user, "plan_id": plan["id"] });
+        send("POST", "/api/v1/subscriptions/users/grant", body).await
+    };
+    grant(alice).await;
+    grant(bob).await;
+
+    // (speed, devices) as the node gets them; null = no limit.
+    let on_node = |user: i64| {
+        let specs = desired_nodes(&state, "m1");
+        let users = specs[0]["users"].as_array().unwrap().clone();
+        let tag = format!("sub:{user}");
+        let user = users
+            .into_iter()
+            .find(|u| u["name"] == tag || u["username"] == tag)
+            .unwrap();
+        (
+            user["speed_limit_bps"].clone(),
+            user["device_limit"].clone(),
+        )
+    };
+    assert_eq!(on_node(alice), (json!(1000), json!(3)));
+
+    // A plan change reaches everyone who follows the plan.
+    let body = json!({ "user_ids": [alice, carol], "speed_limit_bps": 50 });
+    assert_eq!(send("POST", limits, body).await["changed"], 1);
+    send("PUT", &plan_uri, plan_body(json!(2000))).await;
+    assert_eq!(on_node(alice), (json!(50), json!(3)));
+    assert_eq!(on_node(bob), (json!(2000), json!(3)));
+
+    // 0 lifts the plan's limit; the one left out stays.
+    let body = json!({ "user_ids": [alice], "device_limit": 0 });
+    send("POST", limits, body).await;
+    assert_eq!(on_node(alice), (json!(50), Value::Null));
+    let list = send("GET", "/api/v1/subscriptions/users", Value::Null).await;
+    let of = |user: i64| {
+        let list = list.as_array().unwrap();
+        list.iter().find(|s| s["user_id"] == user).unwrap().clone()
+    };
+    assert_eq!(of(alice)["speed_limit_bps"], 50);
+    assert_eq!(of(alice)["device_limit"], Value::Null);
+    assert_eq!(of(alice)["own_device_limit"], 0);
+    assert_eq!(of(bob)["speed_limit_bps"], 2000);
+    assert_eq!(of(bob)["own_speed_limit_bps"], Value::Null);
+
+    // Pausing, renewing and buying again keep them.
+    for status in ["suspended", "active"] {
+        send(
+            "PUT",
+            &format!("/api/v1/subscriptions/users/{alice}"),
+            json!({ "plan_id": plan["id"], "status": status, "reset_usage": false }),
+        )
+        .await;
+    }
+    grant(alice).await;
+    assert_eq!(on_node(alice), (json!(50), Value::Null));
+    let (status, order) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/portal/orders",
+        &alice_token,
+        json!({ "plan_id": plan["id"], "payment_provider": "manual" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{order}");
+    let confirm = format!(
+        "/api/v1/subscriptions/orders/{}/confirm",
+        order["order_no"].as_str().unwrap()
+    );
+    send("POST", &confirm, json!({})).await;
+    assert_eq!(on_node(alice), (json!(50), Value::Null));
+
+    // null follows the plan again.
+    let body = json!({ "user_ids": [alice], "speed_limit_bps": null, "device_limit": null });
+    send("POST", limits, body).await;
+    assert_eq!(on_node(alice), (json!(2000), json!(3)));
+
+    for bad in [
+        json!({ "user_ids": [], "speed_limit_bps": 1 }),
+        json!({ "user_ids": [alice], "speed_limit_bps": u64::MAX }),
+    ] {
+        let (status, _) = authed_call(&app, "POST", limits, &root, bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    let body = json!({ "user_ids": [alice], "speed_limit_bps": 1 });
+    let (status, _) = authed_call(&app, "POST", limits, &alice_token, body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn many_users_are_switched_off_extended_reset_and_deleted_at_once() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn.clone(), false, true);
+    let app = build_router(state.clone(), None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+    let group = |slug: &str| state.iam.get_group_by_slug(slug).unwrap().unwrap().id;
+    let (admins, operators) = (group("administrators"), group("operators"));
+    let me = state.iam.get_user_by_username("admin").unwrap().unwrap().id;
+    let post = async |token: &str, uri: &str, body: Value| {
+        authed_call(&app, "POST", uri, token, body).await
+    };
+    let enabled = "/api/v1/users/enabled";
+    let delete = "/api/v1/users/delete";
+    let extend = "/api/v1/subscriptions/users/extend";
+    let reset = "/api/v1/subscriptions/users/reset-traffic";
+
+    let mut users = Vec::new();
+    for name in ["alice", "bob", "carol", "dave"] {
+        users.push(register_user(&app, name).await);
+    }
+    let [alice, bob, carol, dave] = [users[0].0, users[1].0, users[2].0, users[3].0];
+
+    // Accounts: switching off signs out, and only real changes count.
+    let (status, body) = post(
+        &root,
+        enabled,
+        json!({ "user_ids": [alice, bob, bob, 999_999], "enabled": false }),
+    )
+    .await;
+    assert_eq!(
+        (status, &body["changed"]),
+        (StatusCode::OK, &json!(2)),
+        "{body}"
+    );
+    for (n, wanted) in [(0, StatusCode::UNAUTHORIZED), (2, StatusCode::OK)] {
+        let (status, _) =
+            authed_call(&app, "GET", "/api/v1/auth/me", &users[n].1, Value::Null).await;
+        assert_eq!(status, wanted);
+    }
+    let everyone = json!({ "user_ids": [alice, bob, carol], "enabled": true });
+    let (_, body) = post(&root, enabled, everyone).await;
+    assert_eq!(body["changed"], 2, "{body}");
+
+    // Subscriptions: one running, one expired, one endless; dave has none.
+    let (status, plan) = post(
+        &root,
+        "/api/v1/subscriptions/plans",
+        json!({
+            "slug": "basic", "name": "Basic", "price_cents": 100, "currency": "CNY",
+            "duration_days": 30, "traffic_limit_bytes": 1000
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{plan}");
+    for (user, days) in [(alice, 10), (bob, 10), (carol, 0)] {
+        let (status, body) = post(
+            &root,
+            "/api/v1/subscriptions/users/grant",
+            json!({ "user_id": user, "plan_id": plan["id"], "duration_days": days }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{body}");
+    }
+    let sub = |id: i64| {
+        let sub = state.subscriptions.get_subscription_by_user(id).unwrap();
+        sub.unwrap()
+    };
+    let now = chrono::Utc::now().timestamp();
+    conn.execute(
+        "UPDATE user_subscriptions SET expires_at = ?1, status = 'expired' WHERE user_id = ?2",
+        &[(now - 86_400 * 9).into(), bob.into()],
+    )
+    .unwrap();
+    let before = sub(alice).expires_at.unwrap();
+    let chosen = [alice, alice, bob, carol, dave];
+    let (status, body) = post(&root, extend, json!({ "user_ids": chosen, "days": 5 })).await;
+    assert_eq!(
+        (status, &body["extended"]),
+        (StatusCode::OK, &json!(2)),
+        "{body}"
+    );
+    assert_eq!(sub(alice).expires_at, Some(before + 5 * 86_400));
+    // An expired one runs again, for the whole time from now.
+    let bobs = sub(bob);
+    assert_eq!(bobs.status, "active");
+    assert!((0..60).contains(&(bobs.expires_at.unwrap() - now - 5 * 86_400)));
+    assert_eq!(sub(carol).expires_at, None);
+    for bad in [
+        json!({ "user_ids": chosen, "days": 0 }),
+        json!({ "user_ids": [], "days": 5 }),
+    ] {
+        let (status, _) = post(&root, extend, bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    state
+        .subscriptions
+        .record_user_usage(&[(alice, 600, 600), (carol, 1, 2)])
+        .unwrap();
+    assert_eq!(sub(alice).status, "quota_exceeded");
+    let (status, body) = post(&root, reset, json!({ "user_ids": [alice, dave] })).await;
+    assert_eq!(
+        (status, &body["reset"]),
+        (StatusCode::OK, &json!(1)),
+        "{body}"
+    );
+    let alices = sub(alice);
+    assert_eq!(
+        (alices.status.as_str(), alices.used_up, alices.used_down),
+        ("active", 0, 0)
+    );
+    assert_eq!(sub(carol).used_down, 2);
+
+    // An operator who may not touch administrators changes nobody when one is among them.
+    let mut staff = Vec::new();
+    for (name, group) in [("olga", operators), ("boss", admins)] {
+        let (status, body) = post(
+            &root,
+            "/api/v1/users",
+            json!({ "username": name, "display_name": name, "password": "password123", "group_id": group }),
+        )
+        .await;
+        assert!(status.is_success(), "{body}");
+        staff.push(body["id"].as_i64().unwrap());
+    }
+    let (_, session) = json_call(
+        &app,
+        "POST",
+        "/api/v1/auth/login",
+        json!({ "username": "olga", "password": "password123", "target": "admin" }),
+    )
+    .await;
+    let olga = session["token"].as_str().unwrap();
+    for (uri, body) in [
+        (
+            enabled,
+            json!({ "user_ids": [alice, staff[1]], "enabled": false }),
+        ),
+        (delete, json!({ "user_ids": [alice, staff[1]] })),
+    ] {
+        let (status, body) = post(olga, uri, body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    }
+    assert!(state.iam.require_user(alice).unwrap().enabled);
+
+    // Nobody can choose themselves.
+    let (status, _) = post(&root, delete, json!({ "user_ids": [alice, me] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = post(
+        &root,
+        delete,
+        json!({ "user_ids": [alice, bob, staff[1], 999_999] }),
+    )
+    .await;
+    assert_eq!(
+        (status, &body["deleted"]),
+        (StatusCode::OK, &json!(3)),
+        "{body}"
+    );
+    assert!(state.iam.get_user(alice).unwrap().is_none());
+    assert!(state.iam.get_user(carol).unwrap().is_some());
+    assert!(
+        state
+            .subscriptions
+            .get_subscription_by_user(alice)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]

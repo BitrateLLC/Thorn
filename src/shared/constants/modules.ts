@@ -36,6 +36,7 @@ const ICONS = {
         'M9.6 9.6a2.5 2.5 0 1 1 3.6 2.3c-.8.4-1.2.9-1.2 1.7M12 16.4h.01',
     ],
     megaphone: ['M4.5 10v4h3l8.5 4.5v-13L7.5 10Z', 'M8.5 14.5 10 20h2.5l-1.2-4M19 9.5a3.5 3.5 0 0 1 0 5'],
+    mail: ['M3.5 6h17v12h-17Z', 'm4 6.5 8 6.5 8-6.5'],
     receipt: ['M6 3.5h12v17l-2-1.3-2 1.3-2-1.3-2 1.3-2-1.3-2 1.3Z', 'M9 8h6M9 11.5h6M9 15h3.5'],
 }
 
@@ -206,6 +207,13 @@ export const MODULES: ModuleMeta[] = [
                 path: '/admin/system/announcements',
                 permission: 'announcements:read',
                 icon: ICONS.megaphone,
+            },
+            {
+                id: 'mail',
+                label: 'nav.mail',
+                path: '/admin/system/mail',
+                permission: 'mail:read',
+                icon: ICONS.mail,
             },
             {
                 id: 'permissions',

@@ -9,6 +9,7 @@ import AdminLoginView from '../views/auth/AdminLoginView.vue'
 import AuthCallbackView from '../views/auth/AuthCallbackView.vue'
 import PortalLoginView from '../views/auth/PortalLoginView.vue'
 import SetupView from '../views/auth/SetupView.vue'
+import UnsubscribeView from '../views/auth/UnsubscribeView.vue'
 import DashboardView from '../views/DashboardView.vue'
 import DashboardOverviewView from '../views/DashboardOverviewView.vue'
 import GatewayView from '../views/GatewayView.vue'
@@ -18,6 +19,7 @@ import NoAccessView from '../views/admin/NoAccessView.vue'
 import PortalView from '../views/portal/PortalView.vue'
 import AnnouncementsView from '../views/system/AnnouncementsView.vue'
 import FaqsView from '../views/system/FaqsView.vue'
+import MailView from '../views/system/MailView.vue'
 import SubscriptionsView from '../views/subscriptions/SubscriptionsView.vue'
 import TicketsView from '../views/users/TicketsView.vue'
 import UsersView from '../views/users/UsersView.vue'
@@ -54,10 +56,21 @@ const routes: RouteRecordRaw[] = [
         name: 'home',
         component: HomeView,
     },
-    // 前台登录 / 注册
+    // 前台登录 / 注册：同一个页面，两个网址
     {
         path: '/login',
         name: 'portal-login',
+        component: PortalLoginView,
+        meta: { area: 'portal', guestOnly: true },
+        // 以前的注册链接是 /login?mode=register
+        beforeEnter: (to) =>
+            to.query.mode === 'register'
+                ? { name: 'portal-register', query: { ...to.query, mode: undefined }, replace: true }
+                : true,
+    },
+    {
+        path: '/register',
+        name: 'portal-register',
         component: PortalLoginView,
         meta: { area: 'portal', guestOnly: true },
     },
@@ -73,6 +86,12 @@ const routes: RouteRecordRaw[] = [
         path: '/auth/callback',
         name: 'auth-callback',
         component: AuthCallbackView,
+    },
+    // 群发邮件里的退订链接
+    {
+        path: '/unsubscribe/:token',
+        name: 'unsubscribe',
+        component: UnsubscribeView,
     },
     // 首次启动：创建第一个管理员
     {
@@ -206,6 +225,12 @@ const routes: RouteRecordRaw[] = [
                 meta: { area: 'admin', module: 'system', child: 'announcements', permission: 'announcements:read' },
             },
             {
+                path: 'system/mail',
+                name: 'admin-mail',
+                component: MailView,
+                meta: { area: 'admin', module: 'system', child: 'mail', permission: 'mail:read' },
+            },
+            {
                 path: 'system/permissions',
                 name: 'admin-permissions',
                 component: PermissionsView,
@@ -253,7 +278,7 @@ router.beforeEach(async (to) => {
     const requiresAdmin = to.matched.some((r) => r.meta.requiresAdmin)
     const hasAdminSession = Boolean(user?.can_access_admin && user?.session_scope === 'admin')
 
-    if (to.name === 'portal-login' && user) {
+    if ((to.name === 'portal-login' || to.name === 'portal-register') && user) {
         if (user.can_access_portal) return '/portal'
         if (hasAdminSession) return firstAllowedAdminPath(user)
         return true

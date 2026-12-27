@@ -1,16 +1,17 @@
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::modules::subscriptions::contracts::{
-    ConfirmOrderReq, CreateOrderReq, GrantSubscriptionReq, PublicPlanView, PublicRegionView,
-    QuoteCouponReq, ReorderEndpointsReq, SaveCouponReq, UpdateSubscriptionReq, UpdateTemplateReq,
-    UpsertEndpointReq, UpsertPlanReq,
+    ConfirmOrderReq, CreateOrderReq, ExtendSubscriptionsReq, GrantSubscriptionReq, PublicPlanView,
+    PublicRegionView, QuoteCouponReq, ReorderEndpointsReq, ResetTrafficReq, SaveCouponReq,
+    SetLimitsReq, UpdateSubscriptionReq, UpdateTemplateReq, UpsertEndpointReq, UpsertPlanReq,
 };
 use crate::modules::subscriptions::features;
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::response::Json;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Json, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -68,6 +69,15 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/subscriptions/users/grant",
             post(admin_grant_subscription),
         )
+        .route(
+            "/api/v1/subscriptions/users/extend",
+            post(admin_extend_subscriptions),
+        )
+        .route(
+            "/api/v1/subscriptions/users/reset-traffic",
+            post(admin_reset_traffic),
+        )
+        .route("/api/v1/subscriptions/users/limits", post(admin_set_limits))
         .route(
             "/api/v1/subscriptions/users/{user_id}",
             put(admin_update_subscription).delete(admin_delete_subscription),
@@ -400,6 +410,36 @@ async fn admin_grant_subscription(
     principal.require_admin("orders:create", "orders")?;
     let sub = features::grant_subscription(&state, req).await?;
     Ok((StatusCode::CREATED, Json(sub)))
+}
+
+async fn admin_extend_subscriptions(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<ExtendSubscriptionsReq>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("orders:update", "orders")?;
+    let extended = features::extend_subscriptions(&state, req)?;
+    Ok(Json(json!({ "extended": extended })))
+}
+
+async fn admin_reset_traffic(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<ResetTrafficReq>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("orders:update", "orders")?;
+    let reset = features::reset_traffic(&state, req)?;
+    Ok(Json(json!({ "reset": reset })))
+}
+
+async fn admin_set_limits(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<SetLimitsReq>,
+) -> AppResult<Json<Value>> {
+    principal.require_admin("orders:update", "orders")?;
+    let changed = features::set_limits(&state, req)?;
+    Ok(Json(json!({ "changed": changed })))
 }
 
 async fn admin_update_subscription(

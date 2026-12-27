@@ -132,6 +132,17 @@ pub struct MoveUsersReq {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SetUsersEnabledReq {
+    pub user_ids: Vec<i64>,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteUsersReq {
+    pub user_ids: Vec<i64>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct RegisterReq {
     pub username: String,
     #[serde(default)]
@@ -219,6 +230,8 @@ pub struct AuthConfigView {
     pub email_enabled: bool,
     /// Registering needs an email confirmed with a code.
     pub register_email_required: bool,
+    /// Email domains accounts may be registered with; empty allows any, or no email.
+    pub register_email_domains: Vec<String>,
     /// What the login and sign-up pages show the Turnstile widget with; empty when off.
     pub turnstile_site_key: String,
 }

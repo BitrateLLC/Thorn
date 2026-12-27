@@ -16,6 +16,7 @@ import type {
     UpdateSubscriptionReq,
     UpsertEndpointReq,
     UpsertPlanReq,
+    UserLimits,
     UserSubscriptionView,
 } from '../models'
 
@@ -93,6 +94,14 @@ export const subscriptionApi = {
     listUserSubscriptions: () => httpRequest<UserSubscriptionView[]>('/api/v1/subscriptions/users'),
     grantSubscription: (payload: GrantSubscriptionReq) =>
         postJson<UserSubscriptionView>('/api/v1/subscriptions/users/grant', payload),
+    /** 永久有效和没有订阅的用户不受影响，extended 是实际延长的人数 */
+    extendSubscriptions: (userIds: number[], days: number) =>
+        postJson<{ extended: number }>('/api/v1/subscriptions/users/extend', { user_ids: userIds, days }),
+    resetTraffic: (userIds: number[]) =>
+        postJson<{ reset: number }>('/api/v1/subscriptions/users/reset-traffic', { user_ids: userIds }),
+    /** 没有订阅的用户不受影响 */
+    setLimits: (userIds: number[], limits: UserLimits) =>
+        postJson<{ changed: number }>('/api/v1/subscriptions/users/limits', { user_ids: userIds, ...limits }),
     updateSubscription: (userId: number, payload: UpdateSubscriptionReq) =>
         putJson<UserSubscriptionView>(`/api/v1/subscriptions/users/${userId}`, payload),
     resetUserToken: (userId: number, rotateCredentials = false) =>

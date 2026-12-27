@@ -165,6 +165,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0028_verified_email",
         sql: include_str!("../../../migrations/0028_verified_email.sql"),
     },
+    Migration {
+        version: 29,
+        name: "0029_own_limits",
+        sql: include_str!("../../../migrations/0029_own_limits.sql"),
+    },
+    Migration {
+        version: 30,
+        name: "0030_mail",
+        sql: include_str!("../../../migrations/0030_mail.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -207,6 +217,16 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 28,
         name: "0028_verified_email",
         sql: include_str!("../../../migrations/postgres/0028_verified_email.sql"),
+    },
+    Migration {
+        version: 29,
+        name: "0029_own_limits",
+        sql: include_str!("../../../migrations/postgres/0029_own_limits.sql"),
+    },
+    Migration {
+        version: 30,
+        name: "0030_mail",
+        sql: include_str!("../../../migrations/postgres/0030_mail.sql"),
     },
 ];
 

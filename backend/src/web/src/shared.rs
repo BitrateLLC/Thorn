@@ -8,6 +8,7 @@ pub mod http_client;
 pub mod import_sqlite;
 pub mod logging;
 pub mod pbac;
+pub mod response;
 pub mod rose_protocol;
 pub mod rose_schema;
 pub mod security;

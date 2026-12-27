@@ -312,6 +312,11 @@ export interface MoveUsersReq {
     group_id: number
 }
 
+export interface SetUsersEnabledReq {
+    user_ids: number[]
+    enabled: boolean
+}
+
 export interface CreateGroupReq {
     slug: string
     name: string
@@ -379,6 +384,8 @@ export interface AuthConfigView {
     email_enabled: boolean
     /** 注册需用验证码确认邮箱 */
     register_email_required: boolean
+    /** 只允许这些域名的邮箱注册；为空时不限制 */
+    register_email_domains: string[]
     /** Cloudflare 人机验证的 Site Key；没开启时为空 */
     turnstile_site_key: string
 }
@@ -627,8 +634,12 @@ export interface UserSubscriptionView {
     traffic_limit_bytes: number | null
     used_up: number
     used_down: number
+    /** 实际生效的限制；null 为不限 */
     speed_limit_bps: number | null
     device_limit: number | null
+    /** 单独给这个用户设置的；null 为跟随套餐，0 为不限 */
+    own_speed_limit_bps: number | null
+    own_device_limit: number | null
     started_at: number
     expires_at: number | null
     reset: TrafficReset
@@ -648,12 +659,16 @@ export interface GrantSubscriptionReq {
     reset_usage: boolean
 }
 
+/** 没写的不改；null 为跟随套餐，0 为不限 */
+export interface UserLimits {
+    speed_limit_bps?: number | null
+    device_limit?: number | null
+}
+
 export interface UpdateSubscriptionReq {
     plan_id?: number | null
     status: string
     traffic_limit_bytes?: number | null
-    speed_limit_bps?: number | null
-    device_limit?: number | null
     expires_at?: number | null
     reset_usage: boolean
 }
@@ -911,6 +926,8 @@ export interface SiteSettings {
     session_days: number
     login_lock: boolean
     register_open: boolean
+    /** 只允许这些域名的邮箱注册；为空时不限制 */
+    register_email_domains: string[]
 }
 
 export interface NotificationSettingsView {
@@ -970,4 +987,101 @@ export interface AnnouncementView extends Omit<PublishedAnnouncementView, 'publi
 export type SaveAnnouncementReq = Omit<AnnouncementView, 'id' | 'published_at' | 'updated_at'> & {
     /** 修改时让读过的人重新看到 */
     republish?: boolean
+}
+
+// ---- 邮件管理 ----
+
+export type MailFormat = 'text' | 'html'
+
+export interface MailContent {
+    subject: string
+    body: string
+    format: MailFormat
+}
+
+/** 主题和正文里可以写的 {{name}} */
+export interface MailVariable {
+    name: string
+    label: string
+    sample: string
+}
+
+/** 面板自动发出的邮件（验证码、到期提醒……）用的模板 */
+export interface SystemMailTemplate extends MailContent {
+    code: string
+    name: string
+    variables: MailVariable[]
+    /** 改过，和内置的不一样 */
+    customized: boolean
+}
+
+export interface MailTemplate extends MailContent {
+    id: number
+    name: string
+    updated_at: number
+}
+
+export interface MailTemplates {
+    system: SystemMailTemplate[]
+    custom: MailTemplate[]
+    /** 自定义模板和群发邮件能用的变量 */
+    variables: MailVariable[]
+}
+
+export type MailAudienceScope = 'all' | 'active' | 'inactive' | 'plans' | 'groups'
+
+export interface MailAudience {
+    scope: MailAudienceScope
+    /** 选中的套餐或权限组 */
+    ids: number[]
+    verified_only: boolean
+}
+
+export interface MailAudienceOptions {
+    plans: { id: number; name: string }[]
+    groups: { id: number; name: string }[]
+}
+
+export interface SaveMailCampaignReq extends MailContent {
+    audience: MailAudience
+    per_minute: number
+}
+
+export type MailCampaignStatus = 'draft' | 'sending' | 'paused' | 'done'
+
+export interface MailCampaign extends SaveMailCampaignReq {
+    id: number
+    status: MailCampaignStatus
+    progress: { total: number; sent: number; failed: number; skipped: number }
+    last_error: string | null
+    created_at: number
+    started_at: number | null
+    finished_at: number | null
+}
+
+export type MailCampaignAction = 'send' | 'pause' | 'resume' | 'retry'
+
+export type MailLogStatus = 'queued' | 'sending' | 'sent' | 'failed' | 'skipped'
+
+export interface MailLogEntry {
+    id: number
+    kind: string
+    campaign_id: number | null
+    username: string | null
+    recipient: string
+    subject: string
+    status: MailLogStatus
+    error: string | null
+    updated_at: number
+}
+
+export interface MailLogPage {
+    items: MailLogEntry[]
+    total: number
+}
+
+export interface MailSubscriber {
+    /** 打了码的地址 */
+    email: string
+    subscribed: boolean
 }

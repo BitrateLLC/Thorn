@@ -5,6 +5,7 @@ use super::contracts::{
 use super::notifier::format_time;
 use super::{mailer, telegram};
 use crate::AppState;
+use crate::modules::mail::outbox::TEST;
 use crate::shared::errors::{AppError, AppResult};
 use chrono::Utc;
 
@@ -53,18 +54,22 @@ pub async fn send_test_mail(state: &AppState, req: TestMailReq) -> AppResult<()>
     trim(&mut settings);
     keep_secrets(&mut settings, &stored)?;
     let site = state.notify.sender_name(&settings);
+    let subject = format!("【{site}】测试邮件");
     let body = format!(
         "这是一封来自 {site} 的测试邮件。\n收到这封邮件，说明 SMTP 设置可以正常发信。\n\n发送时间：{}\n",
         format_time(Utc::now().timestamp())
     );
-    mailer::send(
-        &settings.mail,
-        &req.to,
-        &format!("【{site}】测试邮件"),
-        body,
-    )
-    .await
-    .map_err(|e| AppError::bad_request(format!("发送失败：{e}")))
+    let message = mailer::Outgoing {
+        to: req.to,
+        subject: subject.clone(),
+        body: mailer::Body::Text(body),
+        unsubscribe: None,
+    };
+    state
+        .mail
+        .send(&settings.mail, TEST, None, message, &subject)
+        .await
+        .map_err(|e| AppError::bad_request(format!("发送失败：{e}")))
 }
 
 /// Sends a test Telegram message with the settings on the page (saved or not).

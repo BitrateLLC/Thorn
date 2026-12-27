@@ -227,8 +227,12 @@ pub struct UserSubscriptionView {
     pub traffic_limit_bytes: Option<u64>,
     pub used_up: u64,
     pub used_down: u64,
+    /// What applies: the user's own limit or else the plan's; `None` = no limit.
     pub speed_limit_bps: Option<u64>,
     pub device_limit: Option<u32>,
+    /// Set for this user alone: `None` follows the plan, 0 = no limit.
+    pub own_speed_limit_bps: Option<u64>,
+    pub own_device_limit: Option<u32>,
     pub started_at: i64,
     pub expires_at: Option<i64>,
     pub reset: TrafficReset,
@@ -264,13 +268,39 @@ pub struct UpdateSubscriptionReq {
     #[serde(default)]
     pub traffic_limit_bytes: Option<u64>,
     #[serde(default)]
-    pub speed_limit_bps: Option<u64>,
-    #[serde(default)]
-    pub device_limit: Option<u32>,
-    #[serde(default)]
     pub expires_at: Option<i64>,
     #[serde(default)]
     pub reset_usage: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ExtendSubscriptionsReq {
+    pub user_ids: Vec<i64>,
+    pub days: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetTrafficReq {
+    pub user_ids: Vec<i64>,
+}
+
+/// A limit that is left out stays as it is, null follows the plan again, 0 is no limit.
+#[derive(Debug, Deserialize)]
+pub struct SetLimitsReq {
+    pub user_ids: Vec<i64>,
+    #[serde(default, deserialize_with = "given")]
+    pub speed_limit_bps: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "given")]
+    pub device_limit: Option<Option<u32>>,
+}
+
+/// Tells null (`Some(None)`) from a field that is not there (`None`).
+fn given<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(d).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize)]

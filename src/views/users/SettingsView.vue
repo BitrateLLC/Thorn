@@ -3,6 +3,7 @@ import { defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import ModuleHeader from '../../components/layout/ModuleHeader.vue'
 import Switch from '../../components/ui/Switch.vue'
 import Select from '../../components/ui/Select.vue'
+import EmailDomainsInput from '../../components/settings/EmailDomainsInput.vue'
 import PaymentSettings from '../../components/settings/PaymentSettings.vue'
 import SigninSettings from '../../components/settings/SigninSettings.vue'
 import TurnstileSettings from '../../components/settings/TurnstileSettings.vue'
@@ -292,6 +293,15 @@ const sessionOptions = [
                             <div class="flex items-center justify-between gap-4 px-5 py-4">
                                 <div class="min-w-0 text-[13.5px] font-medium">开放自助注册</div>
                                 <Switch v-model="site.register_open" label="开放自助注册" />
+                            </div>
+                            <div v-if="site.register_open" class="px-5 py-4">
+                                <label class="field-label !text-[13px] !normal-case" for="register-domains">
+                                    注册邮箱白名单
+                                </label>
+                                <EmailDomainsInput
+                                    id="register-domains"
+                                    v-model="site.register_email_domains"
+                                    :disabled="!canUpdate" />
                             </div>
                         </div>
                     </section>

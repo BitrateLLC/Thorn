@@ -3,6 +3,7 @@ import { computed, reactive, ref, watch } from 'vue'
 import { useToast } from '../../composables/useToast'
 import type { NodeView, PlanBilling, SubEndpointView, SubPlanView, TrafficReset } from '../../shared/api/models'
 import { subscriptionApi } from '../../shared/api/modules/subscriptions'
+import { MBPS, toMbps } from '../../shared/utils/limits'
 import { MAX_MONTHS, defaultBilling, termName, termPrice } from '../../shared/utils/plan'
 import ModalShell from '../layout/ModalShell.vue'
 import EditorSection from '../nodes/EditorSection.vue'
@@ -93,7 +94,7 @@ watch(
                 zhe: Number((10 - d.percent_off / 10).toFixed(1)),
             })),
             traffic: p.traffic_limit_bytes ? Number((p.traffic_limit_bytes / GIB).toFixed(4)) : '',
-            speed: p.speed_limit_bps ? Number(((p.speed_limit_bps * 8) / 1_000_000).toFixed(2)) : '',
+            speed: p.speed_limit_bps ? toMbps(p.speed_limit_bps) : '',
             devices: p.device_limit ?? '',
             reset: b.reset.kind,
             resetDay: b.reset.kind === 'month_day' ? b.reset.value : 1,
@@ -211,7 +212,7 @@ async function save() {
         currency: form.currency,
         duration_days: monthly.value ? 30 : form.lifetime === 'forever' ? 0 : Math.round(num(form.days)),
         traffic_limit_bytes: limit(form.traffic, GIB),
-        speed_limit_bps: limit(form.speed, 1_000_000 / 8),
+        speed_limit_bps: limit(form.speed, MBPS),
         device_limit: limit(form.devices, 1),
         endpoint_ids: form.endpointIds,
         visible: form.visible,

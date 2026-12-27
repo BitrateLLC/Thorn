@@ -6,11 +6,12 @@ use crate::modules::machines::contracts::{
 };
 use crate::modules::machines::features;
 use crate::shared::errors::AppResult;
+use crate::shared::response::Json;
 use crate::shared::rose_protocol::PanelMessage;
+use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
 use serde_json::{Value, json};
 
 pub fn routes() -> Router<AppState> {

@@ -84,6 +84,7 @@ export const RESOURCE_LABELS: Record<string, string> = {
     system: '系统设置',
     faqs: '问题管理',
     announcements: '公告管理',
+    mail: '邮件管理',
     machines: '机器',
     nodes: '节点',
     logs: '下发日志',

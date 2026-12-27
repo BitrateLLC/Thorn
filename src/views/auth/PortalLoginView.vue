@@ -25,13 +25,22 @@ const { register } = useAuth()
 const { pushToast } = useToast()
 const { t } = useI18n()
 
-const allowRegister = ref(false)
+const onRegisterPage = computed(() => route.name === 'portal-register')
+const allowRegister = ref(onRegisterPage.value)
 /** 站点开启了邮件：可以找回密码 */
 const emailEnabled = ref(false)
 /** 注册需用验证码确认邮箱 */
 const emailRequired = ref(false)
-const mode = ref<'login' | 'register' | 'reset' | 'email'>('login')
+/** 只允许这些域名的邮箱注册；为空时不限制 */
+const emailDomains = ref<string[]>([])
+const emailNeeded = computed(() => emailRequired.value || emailDomains.value.length > 0)
+type Mode = 'login' | 'register' | 'reset' | 'email'
+/** 登录页里的找回密码、验证码登录；登录和注册由网址决定 */
+const loginStep = ref<'reset' | 'email' | null>(null)
+const mode = computed<Mode>(() => (onRegisterPage.value ? 'register' : (loginStep.value ?? 'login')))
 const username = ref('')
+/** 离开过用户名输入框 */
+const usernameLeft = ref(false)
 const displayName = ref('')
 const email = ref('')
 const password = ref('')
@@ -53,25 +62,29 @@ onMounted(async () => {
         allowRegister.value = cfg.allow_register
         emailEnabled.value = cfg.email_enabled
         emailRequired.value = cfg.register_email_required
-        if (allowRegister.value && route.query.mode === 'register') mode.value = 'register'
+        emailDomains.value = cfg.register_email_domains
     } catch {
         allowRegister.value = false
     }
+    if (!allowRegister.value && onRegisterPage.value) switchMode('login')
 })
 
 const redirectPath = computed(() => {
     const raw = route.query.redirect
-    return isSafeInternalPath(raw) && !raw.startsWith('/login') && !raw.startsWith('/admin') ? raw : undefined
+    return isSafeInternalPath(raw) && !/^\/(login|register|admin)/.test(raw) ? raw : undefined
 })
 const signin = useSignin('portal', (user) => {
     pushToast('success', t('auth.welcome', { name: user.display_name }))
     void router.replace(redirectPath.value ?? '/portal')
 })
 
-function switchMode(next: 'login' | 'register' | 'reset' | 'email') {
+function switchMode(next: Mode) {
     if (next === 'reset' && !account.value) account.value = username.value.trim()
-    mode.value = next
+    loginStep.value = next === 'reset' || next === 'email' ? next : null
+    const page = next === 'register' ? 'portal-register' : 'portal-login'
+    if (route.name !== page) void router.replace({ name: page, query: route.query })
     attempted.value = false
+    usernameLeft.value = false
     emailCode.value = ''
     password.value = ''
     confirm.value = ''
@@ -81,16 +94,26 @@ function switchMode(next: 'login' | 'register' | 'reset' | 'email') {
 const usernameError = computed(() => {
     if (!isRegister.value) return ''
     const u = username.value.trim().toLowerCase()
+    if (/[^a-z0-9_.-]/.test(u)) return t('auth.err.usernameChars')
     if (u.length < 3 || u.length > 48) return t('auth.err.length', { min: 3, max: 48 })
-    if (!/^[a-z0-9_.-]+$/.test(u)) return t('auth.err.usernameChars')
     return ''
+})
+/** 边输入边提示；太短要等离开输入框才提示，免得刚打第一个字就报错 */
+const shownUsernameError = computed(() => {
+    const typed = username.value.trim()
+    const tooShortYet = typed.length < 3 && !/[^a-z0-9_.-]/i.test(typed) && !usernameLeft.value
+    return attempted.value || (typed && !tooShortYet) ? usernameError.value : ''
 })
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const emailError = computed(() => {
     if (!isRegister.value) return ''
     const e = email.value.trim()
-    if (!e) return emailRequired.value ? t('auth.err.emailRequired') : ''
-    return EMAIL_RE.test(e) ? '' : t('auth.err.email')
+    if (!e) return emailNeeded.value ? t('auth.err.emailRequired') : ''
+    if (!EMAIL_RE.test(e)) return t('auth.err.email')
+    const domain = e.slice(e.lastIndexOf('@') + 1).toLowerCase()
+    if (emailDomains.value.length === 0 || emailDomains.value.includes(domain)) return ''
+    const shown = emailDomains.value.slice(0, 5).join(t('auth.listSeparator'))
+    return t('auth.err.emailDomain', { domains: emailDomains.value.length > 5 ? `${shown} …` : shown })
 })
 const codeError = computed(() =>
     (isReset.value || (isRegister.value && emailRequired.value)) && !/^\d{6}$/.test(emailCode.value)
@@ -267,8 +290,7 @@ async function handleSubmit() {
                     size="md"
                     :label="t('auth.username')"
                     for="portal-username"
-                    :error="show(usernameError)"
-                    :hint="isRegister ? t('auth.usernameHint') : undefined">
+                    :error="shownUsernameError">
                     <input
                         id="portal-username"
                         v-model="username"
@@ -277,9 +299,10 @@ async function handleSubmit() {
                         autocapitalize="off"
                         spellcheck="false"
                         class="input auth-input w-full"
-                        :class="show(usernameError) && 'border-error/70'"
+                        :class="shownUsernameError && 'border-error/70'"
                         :placeholder="t('auth.usernamePh')"
-                        autofocus />
+                        autofocus
+                        @blur="usernameLeft = true" />
                 </FormField>
 
                 <div v-if="isRegister" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -294,7 +317,7 @@ async function handleSubmit() {
                     </FormField>
                     <FormField
                         size="md"
-                        :label="t(emailRequired ? 'auth.email' : 'auth.emailOptional')"
+                        :label="t(emailNeeded ? 'auth.email' : 'auth.emailOptional')"
                         for="portal-email"
                         :error="show(emailError)">
                         <input
