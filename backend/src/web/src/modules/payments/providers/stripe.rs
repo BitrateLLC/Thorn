@@ -135,7 +135,7 @@ impl PaymentGateway for Stripe {
         req: CheckoutRequest<'a>,
     ) -> BoxFuture<'a, AppResult<CheckoutResult>> {
         Box::pin(async move {
-            let order = req.order;
+            let order = req.invoice;
             let currency = order.currency.to_ascii_lowercase();
             let amount = if is_zero_decimal(&currency) {
                 order.amount_cents / 100
@@ -160,7 +160,7 @@ impl PaymentGateway for Stripe {
                 ),
                 (
                     "line_items[0][price_data][product_data][name]",
-                    req.plan_name,
+                    order.title.as_str(),
                 ),
             ]);
             let resp = req

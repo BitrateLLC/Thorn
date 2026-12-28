@@ -19,12 +19,16 @@ pub enum SystemMail {
     Code,
     Expiry,
     TicketReply,
+    InstanceReady,
+    InstanceExpiry,
 }
 
-pub const SYSTEM_MAILS: [SystemMail; 3] = [
+pub const SYSTEM_MAILS: [SystemMail; 5] = [
     SystemMail::Code,
     SystemMail::Expiry,
     SystemMail::TicketReply,
+    SystemMail::InstanceReady,
+    SystemMail::InstanceExpiry,
 ];
 
 const fn var(name: &'static str, label: &'static str, sample: &'static str) -> VariableView {
@@ -44,6 +48,8 @@ impl SystemMail {
             Self::Code => "code",
             Self::Expiry => "expiry",
             Self::TicketReply => "ticket_reply",
+            Self::InstanceReady => "instance_ready",
+            Self::InstanceExpiry => "instance_expiry",
         }
     }
 
@@ -59,6 +65,8 @@ impl SystemMail {
             Self::Code => "邮箱验证码",
             Self::Expiry => "订阅到期提醒",
             Self::TicketReply => "工单回复通知",
+            Self::InstanceReady => "云主机开通通知",
+            Self::InstanceExpiry => "云主机到期提醒",
         }
     }
 
@@ -83,6 +91,21 @@ impl SystemMail {
                 var("ticket", "工单标题", "无法连接节点"),
                 var("reply", "回复内容", "请更新订阅后再试。"),
             ],
+            Self::InstanceReady => vec![
+                SITE,
+                NAME,
+                var("instance", "云主机名称", "web-1"),
+                var("image", "系统", "Debian 12"),
+                var("ip", "IP 地址", "192.0.2.10"),
+                var("login", "登录用户", "root"),
+            ],
+            Self::InstanceExpiry => vec![
+                SITE,
+                NAME,
+                var("instance", "云主机名称", "web-1"),
+                var("expires_at", "到期时间", "2030-01-01 12:00"),
+                var("days", "剩余天数", "3"),
+            ],
         }
     }
 
@@ -104,6 +127,14 @@ impl SystemMail {
             Self::TicketReply => (
                 "【{{site}}】你的工单有新回复：{{ticket}}",
                 "{{name}}：\n\n你的工单「{{ticket}}」有新回复：\n\n{{reply}}\n\n登录用户中心即可查看和回复。\n\n—— {{site}}\n",
+            ),
+            Self::InstanceReady => (
+                "【{{site}}】云主机「{{instance}}」已开通",
+                "{{name}}：\n\n你的云主机「{{instance}}」已经开通。\n\nIP 地址：{{ip}}\n系统：{{image}}\n登录用户：{{login}}\n\n登录密码请到用户中心的「云主机」里查看。\n\n—— {{site}}\n",
+            ),
+            Self::InstanceExpiry => (
+                "【{{site}}】云主机「{{instance}}」将在 {{days}} 天后到期",
+                "{{name}}：\n\n你的云主机「{{instance}}」将于 {{expires_at}} 到期（剩余约 {{days}} 天）。\n到期后会关机停用，请及时续费。\n\n—— {{site}}\n",
             ),
         };
         MailContent {

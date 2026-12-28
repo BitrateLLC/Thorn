@@ -32,7 +32,7 @@ impl PaymentGateway for Manual {
         req: CheckoutRequest<'a>,
     ) -> BoxFuture<'a, AppResult<CheckoutResult>> {
         Box::pin(async move {
-            let order = req.order;
+            let order = req.invoice;
             let amount = format!("{} {}", order.currency, money(order.amount_cents));
             let custom = req.channel.get("instructions");
             let instructions = if custom.is_empty() {

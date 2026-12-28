@@ -1780,6 +1780,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "thorn-idc-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "thorn-web"
 version = "0.1.0"
 dependencies = [
@@ -1798,6 +1806,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thorn-data",
+ "thorn-idc-protocol",
  "tokio",
  "tokio-tungstenite 0.26.2",
  "tower",

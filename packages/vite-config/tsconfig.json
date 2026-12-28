@@ -1,0 +1,15 @@
+{
+    "extends": "../../tsconfig.base.json",
+    "compilerOptions": {
+        "types": [
+            "node"
+        ],
+        "lib": [
+            "ESNext"
+        ]
+    },
+    "include": [
+        "src",
+        "../../apps/*/vite.config.ts"
+    ]
+}

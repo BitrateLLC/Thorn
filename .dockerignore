@@ -5,8 +5,8 @@ backend/.cargo
 backend/data
 backend/logs
 logs
-node_modules
-dist
+**/node_modules
+**/dist
 .vite
 *.tsbuildinfo
 *.db

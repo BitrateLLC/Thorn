@@ -353,8 +353,12 @@ pub struct CouponView {
     pub per_month: bool,
     /// Only the first this many months of an order are discounted; `None` means all.
     pub max_months: Option<i64>,
+    /// `plans` or `servers`: which of the two shops takes it.
+    pub scope: String,
     /// Empty means every plan.
     pub plan_ids: Vec<i64>,
+    /// Products of virtual machines; empty means every one.
+    pub product_ids: Vec<i64>,
     pub max_uses: Option<i64>,
     pub per_user_limit: Option<i64>,
     pub starts_at: Option<i64>,
@@ -379,8 +383,12 @@ pub struct SaveCouponReq {
     pub per_month: bool,
     #[serde(default)]
     pub max_months: Option<i64>,
+    #[serde(default = "default_scope")]
+    pub scope: String,
     #[serde(default)]
     pub plan_ids: Vec<i64>,
+    #[serde(default)]
+    pub product_ids: Vec<i64>,
     #[serde(default)]
     pub max_uses: Option<i64>,
     #[serde(default)]
@@ -395,6 +403,10 @@ pub struct SaveCouponReq {
     pub enabled: bool,
 }
 
+fn default_scope() -> String {
+    "plans".into()
+}
+
 #[derive(Debug, Deserialize)]
 pub struct QuoteCouponReq {
     pub code: String,
@@ -403,7 +415,7 @@ pub struct QuoteCouponReq {
     pub months: Option<i64>,
 }
 
-/// What a plan costs with a coupon.
+/// What an order costs with a coupon.
 #[derive(Debug, Clone, Serialize)]
 pub struct CouponQuoteView {
     pub code: String,

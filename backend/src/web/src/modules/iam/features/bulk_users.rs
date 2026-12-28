@@ -32,6 +32,8 @@ pub fn delete_users(
     req: DeleteUsersReq,
 ) -> AppResult<usize> {
     let users = manageable_by_group(state, actor, req.user_ids)?;
+    let ids: Vec<i64> = users.values().flatten().copied().collect();
+    state.idc.before_users_go(&ids)?;
     let deleted = state.iam.delete_users(&users)?;
     if deleted > 0 {
         state.sync.changed("users deleted");

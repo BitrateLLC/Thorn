@@ -21,6 +21,21 @@ pub struct AuthPrincipal {
 }
 
 impl AuthPrincipal {
+    /// The same account as it is now, for what goes on after the request: an error once its
+    /// session has ended or it was disabled.
+    pub fn again(&self, state: &AppState) -> AppResult<Self> {
+        if !state.iam.session_exists(self.session_id)? {
+            return Err(AppError::unauthorized("session not found or expired"));
+        }
+        let (user, group, subject) = load_account(state, self.user.id)?;
+        Ok(Self {
+            user,
+            group,
+            subject,
+            ..self.clone()
+        })
+    }
+
     /// Checks whether this principal is permitted to perform an admin action (without erroring).
     pub fn has_admin_permission(&self, action: &str, resource: &str) -> bool {
         self.require_admin(action, resource).is_ok()

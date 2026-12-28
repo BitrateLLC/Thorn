@@ -3,10 +3,11 @@ use super::contracts::{
     PaymentSettingsView, UpdatePaymentSettingsReq,
 };
 use super::gateway::{
-    CheckoutRequest, CheckoutResult, PaidEvent, PaymentGateway, PaymentGateways, WebhookContext,
-    WebhookEvent, WebhookReply, WebhookRequest,
+    CheckoutRequest, CheckoutResult, Invoice, PaidEvent, PaymentGateway, PaymentGateways,
+    WebhookContext, WebhookEvent, WebhookReply, WebhookRequest,
 };
 use crate::AppState;
+use crate::modules::idc;
 use crate::modules::subscriptions::contracts::{ConfirmOrderReq, PaymentProviderInfo};
 use crate::modules::subscriptions::features::{confirm_order_paid, order_title};
 use crate::shared::errors::{AppError, AppResult};
@@ -261,7 +262,7 @@ pub fn resolve_channel(state: &AppState, code: &str, currency: &str) -> AppResul
             .any(|c| c.eq_ignore_ascii_case(currency))
     {
         return Err(AppError::bad_request(format!(
-            "「{}」不支持 {currency} 计价的套餐",
+            "「{}」不支持 {currency} 计价",
             channel.name
         )));
     }
@@ -280,15 +281,13 @@ pub fn resolve_channel(state: &AppState, code: &str, currency: &str) -> AppResul
 pub async fn start_checkout(
     state: &AppState,
     resolved: &ResolvedChannel,
-    order: &SubOrderEntity,
-    plan_name: &str,
+    invoice: &Invoice,
 ) -> AppResult<CheckoutResult> {
     let base = &resolved.public_url;
     let req = CheckoutRequest {
         channel: &resolved.channel,
-        order,
-        plan_name,
-        return_url: format!("{base}/portal?tab=orders&order={}", order.order_no),
+        invoice,
+        return_url: format!("{base}/portal?tab=orders&order={}", invoice.order_no),
         notify_url: format!("{base}{}", webhook_path(&resolved.channel.code)),
         http: state.payments.gateways.http(),
     };
@@ -362,32 +361,58 @@ fn settle_without_buyer(
     Ok(())
 }
 
-async fn settle(state: &AppState, channel: &PaymentChannel, event: PaidEvent) -> AppResult<()> {
-    let order = state.subscriptions.require_order_by_no(&event.order_no)?;
-    if !order.payment_provider.eq_ignore_ascii_case(&channel.code) {
+/// Whether the payment is the one the order asked for: same channel, amount and currency.
+fn check_payment(
+    channel: &PaymentChannel,
+    event: &PaidEvent,
+    provider: &str,
+    amount_cents: i64,
+    currency: &str,
+) -> AppResult<()> {
+    let order_no = &event.order_no;
+    if !provider.eq_ignore_ascii_case(&channel.code) {
         return Err(AppError::forbidden(format!(
-            "order {} was placed with '{}', not '{}'",
-            order.order_no, order.payment_provider, channel.code
+            "order {order_no} was placed with '{provider}', not '{}'",
+            channel.code
         )));
     }
-    if event.amount_cents != Some(order.amount_cents) {
+    if event.amount_cents != Some(amount_cents) {
         return Err(AppError::bad_request(format!(
-            "order {} costs {} but {} was paid",
-            order.order_no,
-            order.amount_cents,
+            "order {order_no} costs {amount_cents} but {} was paid",
             event
                 .amount_cents
                 .map_or("an unknown amount".to_string(), |a| a.to_string())
         )));
     }
-    if let Some(currency) = &event.currency
-        && !currency.eq_ignore_ascii_case(&order.currency)
+    if let Some(paid_in) = &event.currency
+        && !paid_in.eq_ignore_ascii_case(currency)
     {
         return Err(AppError::bad_request(format!(
-            "order {} is in {} but was paid in {currency}",
-            order.order_no, order.currency
+            "order {order_no} is in {currency} but was paid in {paid_in}"
         )));
     }
+    Ok(())
+}
+
+async fn settle(state: &AppState, channel: &PaymentChannel, event: PaidEvent) -> AppResult<()> {
+    if let Some(order) = idc::orders::find(state, &event.order_no)? {
+        check_payment(
+            channel,
+            &event,
+            &order.provider,
+            order.amount_cents,
+            &order.currency,
+        )?;
+        return idc::orders::settle(state, &order.order_no, event.provider_trade_no.as_deref());
+    }
+    let order = state.subscriptions.require_order_by_no(&event.order_no)?;
+    check_payment(
+        channel,
+        &event,
+        &order.payment_provider,
+        order.amount_cents,
+        &order.currency,
+    )?;
     let is_open = matches!(order.status.as_str(), "pending" | "cancelled");
     if order.user_id.is_none() && is_open {
         return settle_without_buyer(state, &order, event.provider_trade_no.as_deref());

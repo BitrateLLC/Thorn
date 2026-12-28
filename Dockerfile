@@ -1,12 +1,21 @@
 # syntax=docker/dockerfile:1.7
 
-# ---- Stage 1: Build Vue 3 + TailwindCSS + daisyUI frontend ----
+# ---- Stage 1: Build the two Vue 3 apps (public site and admin console) ----
 FROM node:22-alpine AS frontend-builder
 WORKDIR /src
-COPY package.json package-lock.json* ./
+COPY package.json package-lock.json ./
+COPY apps/admin/package.json ./apps/admin/
+COPY apps/portal/package.json ./apps/portal/
+COPY packages/api/package.json ./packages/api/
+COPY packages/i18n/package.json ./packages/i18n/
+COPY packages/shared/package.json ./packages/shared/
+COPY packages/ui/package.json ./packages/ui/
+COPY packages/vite-config/package.json ./packages/vite-config/
 RUN npm ci
-COPY index.html tsconfig.json vite.config.ts ./
-COPY src/ ./src/
+COPY tsconfig.base.json ./
+COPY scripts/ ./scripts/
+COPY packages/ ./packages/
+COPY apps/ ./apps/
 # 侧边栏显示的版本号；镜像里没有 .git，不传时显示 dev
 ARG THORN_VERSION
 RUN npm run build

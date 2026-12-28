@@ -21,6 +21,9 @@ Thorn communicates with `rose` agents over persistent WebSocket connections (`ws
 - **Full Rose Protocol & Transport Coverage**:
     - Visual editor + live `sync_nodes` JSON preview for all **16 Rose proxy protocols** (`vless`, `vmess`, `trojan`, `shadowsocks`, `snell`, `snell-v6`, `socks`, `http`, `mixed`, `dokodemo`, `anytls`, `naive`, `hysteria`, `hysteria2`, `tuic`, `masque`) and **10 transports** (`tcp`, `ws`, `grpc`, `xhttp`, `httpupgrade`, `h2`, `quic`, `mkcp`, `obfs`, `shadowtls`), plus TLS 1.3 and REALITY settings.
     - Automatic `desired_revision` increment and real-time WebSocket dispatch whenever nodes are created, edited, toggled, or deleted.
+- **IDC: Selling Proxmox VE Servers**:
+    - Products, IP pools, system images, orders, renewals and upgrades. Once paid, [`Orris`](https://github.com/BitrateLLC/Orris) sets the server up; it is stopped when it expires and slowed down when its traffic is used up.
+    - Customers start, stop and reinstall their servers, change passwords, take snapshots, see usage charts and open a console in the browser. The console is a WebSocket (`/api/v1/idc/console/`) that a reverse proxy has to let through.
 - **SQLite / PostgreSQL + Transactional Migration Engine**:
     - Versioned SQL migrations under `backend/migrations/` are embedded into `thorn-data`, executed transactionally on startup, and verified via SHA-256 checksums in `_schema_migrations`.
     - SQLite by default: dynamically loads the host SQLite 3 shared library (`libsqlite3.so.0` on Linux, `winsqlite3.dll` on Windows, `libsqlite3.dylib` on macOS) — zero C compiler required to build the Rust backend.
@@ -28,7 +31,7 @@ Thorn communicates with `rose` agents over persistent WebSocket connections (`ws
 - **Flexible Deployment Modes**:
     - **All-in-One Binary / Docker (`--features embed-frontend`)**: Embeds the compiled Vue 3 `dist/` directly into `thorn-panel` at build time and serves the panel + API + WebSocket on port `8080`.
     - **Standalone Backend Binary (default)**: Pure API + WebSocket backend (optionally serves external static files via `THORN_STATIC_DIR`).
-    - **Standalone Frontend Bundle (`dist/`)**: Ready for Nginx / Caddy / CDN hosting.
+    - **Standalone Frontend Bundle (`dist/`)**: Ready for Nginx / Caddy / CDN hosting. It holds two apps: serve `admin/index.html` for paths under `/admin/` that match no file, and `index.html` for the rest.
 
 ---
 
@@ -36,26 +39,21 @@ Thorn communicates with `rose` agents over persistent WebSocket connections (`ws
 
 ```text
 Thorn/
-├── index.html                        # Vue 3 frontend entry (at repo root)
-├── package.json
-├── tsconfig.json
-├── vite.config.ts
-├── src/                              # Vue 3 + TypeScript + TailwindCSS v4 + daisyUI v5
-│   ├── App.vue
-│   ├── views/DashboardView.vue
-│   ├── composables/                  # usePanelStore, useTheme, useToast
-│   ├── components/
-│   │   ├── layout/                   # AppNavbar, ToastContainer
-│   │   ├── machines/                 # MachineList, MachineModal, AgentConnectModal
-│   │   └── nodes/                    # OverviewBar, WorkspacePanel, NodeTable,
-│   │                                 # NodeEditorModal, DesiredStateModal, SyncLogPanel
-│   └── shared/
-│       ├── http/client.ts
-│       ├── api/{models.ts, modules/{machines,nodes,system}.ts}
-│       ├── constants/protocols.ts
-│       └── utils/format.ts
+├── package.json                   # npm workspaces
+├── apps/                          # Vue 3 + TypeScript + TailwindCSS v4 + daisyUI v5
+│   ├── portal/                    # Public site: home, sign-in, user center
+│   └── admin/                     # Admin console, served under /admin
+├── packages/
+│   ├── api/                       # HTTP client, endpoints and data types
+│   ├── i18n/                      # Language switch and shared texts
+│   ├── ui/                        # Generic components, theme and fonts
+│   ├── shared/                    # Shared by both apps: sign-in, security, servers, prices
+│   └── vite-config/               # Shared build setup: small fonts, precompression
+├── scripts/
+│   ├── dev.mjs                    # Starts both apps
+│   └── build.mjs                  # Builds both apps into one dist/
 ├── backend/                          # Rust Cargo Workspace (Data + Web modular monolith)
-│   ├── Cargo.toml                    # members = ["src/data", "src/web"]
+│   ├── Cargo.toml                    # members = ["src/data", "src/idc-protocol", "src/web"]
 │   ├── migrations/                   # Versioned SQLite SQL migrations (PostgreSQL ones in postgres/)
 │   │   ├── 0001_create_machines.sql
 │   │   ├── 0002_create_nodes.sql
@@ -63,6 +61,7 @@ Thorn/
 │   └── src/
 │       ├── data/                     # thorn-data: SQLite / PostgreSQL drivers, migration runner, entities
 │       │   └── src/{lib.rs, db.rs, migrations.rs, entities.rs, entities/*.rs}
+│       ├── idc-protocol/             # thorn-idc-protocol: messages to and from Orris, which has the same copy
 │       └── web/                      # thorn-web: depends strictly on thorn-data
 │           ├── build.rs              # Embeds root dist/ when `--features embed-frontend` is set
 │           ├── src/
@@ -161,12 +160,12 @@ cargo run
 
 ```bash
 npm ci
-npm run dev
+npm run dev   # both apps at http://localhost:5173, the admin console under /admin
 ```
 
 ### 3. Build from Source
 
-Requires **Node.js 22+** and **Rust stable (2024 Edition)** (plus runtime `libsqlite3-0` on Linux):
+Requires **Node.js 22.18+** and **Rust stable (2024 Edition)** (plus runtime `libsqlite3-0` on Linux):
 
 ```bash
 # 1. Build frontend assets to ./dist
@@ -209,7 +208,7 @@ Once connected, any node created, edited, toggled, or deleted in Thorn is automa
 | :---------------------- | :----------------------------------------------- | :----------------------------------------------------------------------------- |
 | `THORN_BIND`            | `0.0.0.0:8080`                                   | HTTP & WebSocket listen address                                                |
 | `THORN_DB_TYPE`         | `sqlite`                                         | Database engine: `sqlite` or `postgres`                                        |
-| `THORN_DB_PATH`         | `data/thorn.db`                                  | Path to the SQLite database file (when `THORN_DB_TYPE=sqlite`)                 |
+| `THORN_DB_PATH`         | `data/thorn.db`                                  | Path to the SQLite database file (when `THORN_DB_TYPE=sqlite`). Servers sold under IDC live in `thorn-idc.db` next to it: back up both |
 | `THORN_DATABASE_URL`    | _(unset)_                                        | PostgreSQL connection string (required when `THORN_DB_TYPE=postgres`)          |
 | `THORN_STATIC_DIR`      | _(unset)_                                        | Optional external frontend `dist` directory (overrides embedded assets if set) |
 | `THORN_SQLITE_LIB`      | _(auto)_                                         | Optional custom path to SQLite 3 shared library                                |

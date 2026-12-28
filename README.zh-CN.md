@@ -21,6 +21,9 @@ Thorn 通过持久化 WebSocket（`ws://` / `wss://`）与 `rose` Agent 对接�
 - **完整覆盖 Rose 协议与传输层**：
     - 可视化配置表单 + 实时 `sync_nodes` JSON 预览，完整覆盖 Rose **16 种代理协议**（`vless`、`vmess`、`trojan`、`shadowsocks`、`snell`、`snell-v6`、`socks`、`http`、`mixed`、`dokodemo`、`anytls`、`naive`、`hysteria`、`hysteria2`、`tuic`、`masque`）与 **10 种传输层**（`tcp`、`ws`、`grpc`、`xhttp`、`httpupgrade`、`h2`、`quic`、`mkcp`、`obfs`、`shadowtls`），支持 TLS 1.3 与 REALITY 配置。
     - 新增、编辑、启停或删除节点时自动递增 `desired_revision` 并实时推送给在线 Agent。
+- **IDC：售卖 Proxmox VE 云主机**：
+    - 产品、IP 池、系统镜像、下单续费与升级配置，付款后由 [`Orris`](https://github.com/BitrateLLC/Orris) 自动开通，到期停机、超量限速。
+    - 用户可以开关机、重装、改密码、做快照，看监控图表，在网页里打开控制台。控制台走 WebSocket（`/api/v1/idc/console/`），反向代理要放行。
 - **SQLite / PostgreSQL + 事务化 Migration 机制**：
     - `backend/migrations/` 下的版本化 SQL 迁移脚本编译期嵌入 `thorn-data`，启动时按版本原子事务执行，并在 `_schema_migrations` 中校验 SHA-256 指纹。
     - 默认 SQLite：动态加载宿主机原生 SQLite 3 共享库（Linux `libsqlite3.so.0`、Windows 内置 `winsqlite3.dll`、macOS `libsqlite3.dylib`），编译 Rust 后端零 C 编译器依赖。
@@ -28,7 +31,7 @@ Thorn 通过持久化 WebSocket（`ws://` / `wss://`）与 `rose` Agent 对接�
 - **灵活的交付与部署形态**：
     - **内置前端一体化二进制 / Docker（`--features embed-frontend`）**：编译期将前端构建产物 `dist/` 直接嵌入 `thorn-panel` 二进制，单进程默认监听 `8080` 端口。
     - **无前端托管纯后端二进制（默认）**：仅提供 API 与 WebSocket 控制面（也可通过 `THORN_STATIC_DIR` 挂载外部静态目录）。
-    - **独立前端 `dist/` 产物包**：可直接部署至 Nginx / Caddy / CDN。
+    - **独立前端 `dist/` 产物包**：可直接部署至 Nginx / Caddy / CDN。里面是两个应用：`/admin/` 下找不到文件的路径返回 `admin/index.html`，其余返回 `index.html`。
 
 ---
 
@@ -36,26 +39,21 @@ Thorn 通过持久化 WebSocket（`ws://` / `wss://`）与 `rose` Agent 对接�
 
 ```text
 Thorn/
-├── index.html                        # Vue 3 前端入口（位于仓库根目录）
-├── package.json
-├── tsconfig.json
-├── vite.config.ts
-├── src/                              # Vue 3 + TypeScript + TailwindCSS v4 + daisyUI v5
-│   ├── App.vue
-│   ├── views/DashboardView.vue
-│   ├── composables/                  # usePanelStore, useTheme, useToast
-│   ├── components/
-│   │   ├── layout/                   # AppNavbar, ToastContainer
-│   │   ├── machines/                 # MachineList, MachineModal, AgentConnectModal
-│   │   └── nodes/                    # OverviewBar, WorkspacePanel, NodeTable,
-│   │                                 # NodeEditorModal, DesiredStateModal, SyncLogPanel
-│   └── shared/
-│       ├── http/client.ts
-│       ├── api/{models.ts, modules/{machines,nodes,system}.ts}
-│       ├── constants/protocols.ts
-│       └── utils/format.ts
+├── package.json                   # npm workspaces
+├── apps/                          # Vue 3 + TypeScript + TailwindCSS v4 + daisyUI v5
+│   ├── portal/                    # 前台：首页、登录、用户中心
+│   └── admin/                     # 管理后台，网址都在 /admin 下
+├── packages/
+│   ├── api/                       # 请求客户端、接口和数据类型
+│   ├── i18n/                      # 中英文切换和共用文字
+│   ├── ui/                        # 通用组件、主题和字体
+│   ├── shared/                    # 两个应用共用的业务代码：登录、账号安全、云主机操作、价格
+│   └── vite-config/               # 共用的打包配置：小字体、预压缩
+├── scripts/
+│   ├── dev.mjs                    # 同时启动两个应用
+│   └── build.mjs                  # 打包两个应用，合成一个 dist/
 ├── backend/                          # Rust Cargo Workspace（Data + Web 模块化单体）
-│   ├── Cargo.toml                    # members = ["src/data", "src/web"]
+│   ├── Cargo.toml                    # members = ["src/data", "src/idc-protocol", "src/web"]
 │   ├── migrations/                   # SQLite 版本化 SQL 迁移脚本（postgres/ 下为 PostgreSQL 版）
 │   │   ├── 0001_create_machines.sql
 │   │   ├── 0002_create_nodes.sql
@@ -63,6 +61,7 @@ Thorn/
 │   └── src/
 │       ├── data/                     # thorn-data：SQLite / PostgreSQL 驱动、迁移引擎与实体
 │       │   └── src/{lib.rs, db.rs, migrations.rs, entities.rs, entities/*.rs}
+│       ├── idc-protocol/             # thorn-idc-protocol：和 Orris 之间的消息，那边有一份同样的
 │       └── web/                      # thorn-web：单向依赖 thorn-data
 │           ├── build.rs              # 开启 `--features embed-frontend` 时嵌入根目录 dist/
 │           ├── src/
@@ -161,12 +160,12 @@ cargo run
 
 ```bash
 npm ci
-npm run dev
+npm run dev   # 两个应用都从 http://localhost:5173 打开，后台在 /admin
 ```
 
 ### 3. 从源码编译
 
-需要 **Node.js 22+** 与 **Rust stable（2024 Edition）**（Linux 运行需安装 `libsqlite3-0`）：
+需要 **Node.js 22.18+** 与 **Rust stable（2024 Edition）**（Linux 运行需安装 `libsqlite3-0`）：
 
 ```bash
 # 1. 构建前端静态资源至根目录 ./dist
@@ -209,7 +208,7 @@ Agent 上线后，在面板中新增、修改、启停或删除节点均会自�
 | :---------------------- | :----------------------------------------------- | :---------------------------------------------------- |
 | `THORN_BIND`            | `0.0.0.0:8080`                                   | HTTP 与 WebSocket 监听地址                            |
 | `THORN_DB_TYPE`         | `sqlite`                                         | 数据库类型：`sqlite` 或 `postgres`                    |
-| `THORN_DB_PATH`         | `data/thorn.db`                                  | SQLite 数据库文件路径（`THORN_DB_TYPE=sqlite` 时）    |
+| `THORN_DB_PATH`         | `data/thorn.db`                                  | SQLite 数据库文件路径（`THORN_DB_TYPE=sqlite` 时）。IDC 的数据在旁边的 `thorn-idc.db`，备份时两个都要带上 |
 | `THORN_DATABASE_URL`    | _(未设置)_                                       | PostgreSQL 连接串（`THORN_DB_TYPE=postgres` 时必填）  |
 | `THORN_STATIC_DIR`      | _(未设置)_                                       | 可选外部前端静态目录（设置后优先于内嵌前端）          |
 | `THORN_SQLITE_LIB`      | _(自动探测)_                                     | 可选自定义 SQLite 3 共享库路径                        |

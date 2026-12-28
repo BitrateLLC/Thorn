@@ -31,7 +31,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 32);
+    assert_eq!(first.last().unwrap().version, 34);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());

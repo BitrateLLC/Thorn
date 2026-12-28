@@ -1,0 +1,18 @@
+{
+    "name": "@thorn/vite-config",
+    "private": true,
+    "type": "module",
+    "exports": {
+        ".": "./src/index.ts"
+    },
+    "scripts": {
+        "typecheck": "vue-tsc --noEmit"
+    },
+    "dependencies": {
+        "@tailwindcss/vite": "^4.1.0",
+        "@vitejs/plugin-vue": "^5.2.1",
+        "misans": "^5.0.0",
+        "subset-font": "^2.10.0",
+        "vite": "^6.2.0"
+    }
+}

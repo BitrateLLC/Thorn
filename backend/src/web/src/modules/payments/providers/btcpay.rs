@@ -85,7 +85,7 @@ impl PaymentGateway for BtcPay {
         req: CheckoutRequest<'a>,
     ) -> BoxFuture<'a, AppResult<CheckoutResult>> {
         Box::pin(async move {
-            let order = req.order;
+            let order = req.invoice;
             let resp = req
                 .http
                 .post(format!("{}/invoices", store_url(req.channel)))
@@ -96,7 +96,7 @@ impl PaymentGateway for BtcPay {
                 .json(&json!({
                     "amount": money(order.amount_cents),
                     "currency": order.currency.to_ascii_uppercase(),
-                    "metadata": { "orderId": order.order_no, "itemDesc": req.plan_name },
+                    "metadata": { "orderId": order.order_no, "itemDesc": order.title },
                     "checkout": { "redirectURL": req.return_url, "redirectAutomatically": true },
                 }))
                 .send()

@@ -63,6 +63,8 @@ pub struct NotifyEvents {
     pub machine_offline: bool,
     /// Telegram: an agent could not apply a pushed configuration.
     pub sync_failed: bool,
+    /// Telegram: a virtual machine could not be created or changed.
+    pub idc_problem: bool,
     /// Telegram: an order was paid.
     pub order_paid: bool,
     /// Telegram: a user opened a ticket or replied to one.
@@ -80,6 +82,7 @@ impl Default for NotifyEvents {
         Self {
             machine_offline: true,
             sync_failed: true,
+            idc_problem: true,
             order_paid: true,
             ticket_new: true,
             ticket_reply: true,

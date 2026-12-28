@@ -1,0 +1,21 @@
+{
+    "name": "@thorn/shared",
+    "private": true,
+    "type": "module",
+    "exports": {
+        "./*.vue": "./src/*.vue",
+        "./*.css": "./src/*.css",
+        "./*": "./src/*.ts"
+    },
+    "scripts": {
+        "typecheck": "vue-tsc --noEmit"
+    },
+    "dependencies": {
+        "@novnc/novnc": "^1.7.0",
+        "@thorn/api": "*",
+        "@thorn/i18n": "*",
+        "@thorn/ui": "*",
+        "vue": "^3.5.13",
+        "vue-router": "^4.6.5"
+    }
+}

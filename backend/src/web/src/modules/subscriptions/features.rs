@@ -30,7 +30,10 @@ pub use bulk_subscriptions::{extend_subscriptions, reset_traffic, set_limits};
 pub use cancel_order::cancel_order;
 pub use common::order_title;
 pub use confirm_order::confirm_order_paid;
-pub use coupons::{create_coupon, delete_coupon, list_coupons, quote_coupon, update_coupon};
+pub use coupons::{
+    Item, ItemKind, apply_coupon, create_coupon, delete_coupon, list_coupons, quote_coupon,
+    quote_item, update_coupon,
+};
 pub use create_endpoint::create_endpoint;
 pub use create_order::create_order;
 pub use create_plan::create_plan;

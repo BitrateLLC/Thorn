@@ -16,6 +16,7 @@ use chrono::{Local, TimeZone, Utc};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use thorn_data::entities::UserEntity;
 
 /// How long a machine must stay disconnected before it counts as offline, so an
 /// agent restart or a short network blip does not page anyone.
@@ -197,6 +198,86 @@ impl Notifier {
                 escape(error),
             ),
         );
+    }
+
+    /// Something about a virtual machine needs an administrator.
+    pub fn idc_problem(&self, instance: &str, owner: &str, problem: &str) {
+        let Some(settings) = self.settings() else {
+            return;
+        };
+        if !settings.events.idc_problem {
+            return;
+        }
+        self.telegram_alert(
+            &settings,
+            "idc_problem",
+            format!(
+                "⚠️ <b>云主机需要处理</b>\n云主机：{}\n用户：{}\n<pre>{}</pre>",
+                escape(instance),
+                escape(owner),
+                escape(problem),
+            ),
+        );
+    }
+
+    /// The agent of a cluster is gone. Alerts if it is still gone after the grace period.
+    pub fn cluster_disconnected(&self, state: &AppState, cluster_id: i64, name: String) {
+        let on = |s: &NotificationSettings| s.events.machine_offline && s.telegram.enabled;
+        if !self.settings().is_some_and(|s| on(&s)) {
+            return;
+        }
+        let state = state.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(OFFLINE_GRACE).await;
+            if state.idc.hub.is_online(cluster_id) {
+                return;
+            }
+            let Some(settings) = state.notify.settings().filter(on) else {
+                return;
+            };
+            state.notify.telegram_alert(
+                &settings,
+                "cluster_offline",
+                format!(
+                    "🔴 <b>集群离线</b>\n{} 的 Orris 已断开超过 {} 分钟",
+                    escape(&name),
+                    OFFLINE_GRACE.as_secs() / 60,
+                ),
+            );
+        });
+    }
+
+    /// Mails the owner of a virtual machine; without an address or mail server, nothing
+    /// happens. Returns whether it was sent.
+    pub async fn mail_owner(
+        &self,
+        user: &UserEntity,
+        mail: SystemMail,
+        mut vars: Vec<(&'static str, String)>,
+    ) -> bool {
+        let Some(settings) = self.settings() else {
+            return false;
+        };
+        if !settings.mail.enabled || user.email.trim().is_empty() {
+            return false;
+        }
+        vars.push(("site", self.sender_name(&settings)));
+        vars.push(("name", greeting(&user.display_name)));
+        let sent = self
+            .outbox
+            .send_system(&settings.mail, mail, &user.email, Some(user.id), &vars)
+            .await;
+        if let Err(err) = &sent {
+            tracing::warn!(event = "notify.mail_failed", kind = mail.code(), error = %err, "mail failed");
+        }
+        sent.is_ok()
+    }
+
+    /// How many days before the end reminders go out; `None` when they are off.
+    pub fn reminder_days(&self) -> Option<i64> {
+        let settings = self.settings()?;
+        (settings.mail.enabled && settings.events.expiry_reminder)
+            .then(|| i64::from(settings.events.expiry_reminder_days.clamp(1, 30)))
     }
 
     /// An order was paid (payment callback or manual confirmation).

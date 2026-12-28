@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "src/data",
+    "src/idc-protocol",
     "src/web",
 ]
 default-members = ["src/web"]
@@ -14,6 +15,7 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 # ---- 内部 Workspace Crate ----
 thorn-data = { path = "src/data" }                                                   # SQLite / PostgreSQL 数据层、迁移与实体
+thorn-idc-protocol = { path = "src/idc-protocol" }                                   # 面板与 IDC agent 之间的消息
 
 # ---- 异步运行时与流处理 ----
 tokio = { version = "1", features = ["full"] }                                       # 异步运行时（网络 / 定时器 / 并发任务）

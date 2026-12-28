@@ -1,0 +1,466 @@
+//! Work for the agents: queued in the database, sent when the agent is there, and its
+//! outcome written back.
+
+use super::catalog::load_settings;
+use super::db::{Tx, json};
+use super::entities::*;
+use super::{Idc, now, provision};
+use crate::AppState;
+use crate::modules::mail::templates::SystemMail;
+use crate::modules::subscriptions::terms;
+use crate::shared::errors::{AppError, AppResult};
+use crate::shared::security::generate_uuid_v4;
+use thorn_idc_protocol::{
+    Action, ErrorCode, Job, JobError, JobResult, JobState, PanelMessage, ResizeSpec,
+};
+
+const DAY: i64 = 86_400;
+/// After work the panel started by itself failed, it waits this long before the next try.
+const RETRY_AFTER_SECS: i64 = 600;
+
+/// What to tell whom once the transaction is through.
+enum Note {
+    Problem(String),
+    Ready,
+}
+
+fn kind_of(action: &Action) -> String {
+    let value = serde_json::to_value(action).expect("actions become JSON");
+    value["kind"].as_str().unwrap_or_default().to_string()
+}
+
+/// Writes a job down. Call [`Idc::push`] after the transaction.
+pub(super) fn queue(
+    tx: &Tx<'_>,
+    instance: &Instance,
+    action: &Action,
+    actor: &str,
+) -> AppResult<()> {
+    tx.insert(
+        "INSERT INTO idc.jobs (uid, cluster_id, instance_id, kind, action_json, state, actor,
+             created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7)",
+        &[
+            generate_uuid_v4().into(),
+            instance.cluster_id.into(),
+            instance.id.as_str().into(),
+            kind_of(action).into(),
+            json(action),
+            actor.into(),
+            now().into(),
+        ],
+    )?;
+    Ok(())
+}
+
+impl Idc {
+    /// Sends the open job of an instance if its agent is connected. The agent knows jobs by
+    /// their id, so sending one twice does no harm.
+    pub(super) fn push(&self, instance_id: &str) -> AppResult<()> {
+        self.send_open(
+            "WHERE state = 'open' AND instance_id = ?1",
+            instance_id.into(),
+        )
+    }
+
+    /// Sends everything a cluster has not finished.
+    pub(super) fn push_cluster(&self, cluster_id: i64) -> AppResult<()> {
+        self.send_open(
+            "WHERE state = 'open' AND cluster_id = ?1 ORDER BY id",
+            cluster_id.into(),
+        )
+    }
+
+    fn send_open(&self, rest: &str, param: thorn_data::SqlValue) -> AppResult<()> {
+        let jobs = self.tx(|tx| {
+            let mut out = Vec::new();
+            for job in tx.list::<JobRow>(rest, &[param])? {
+                let instance = require_instance(tx, &job.instance_id)?;
+                let Some(vmid) = instance.vmid else { continue };
+                let action = action_of(&job)?;
+                let job = Job {
+                    id: job.uid,
+                    instance: job.instance_id,
+                    vmid: vmid as u32,
+                    action,
+                };
+                out.push((instance.cluster_id, job));
+            }
+            Ok(out)
+        })?;
+        for (cluster_id, job) in jobs {
+            self.hub.send(cluster_id, PanelMessage::Job(Box::new(job)));
+        }
+        Ok(())
+    }
+}
+
+fn action_of(job: &JobRow) -> AppResult<Action> {
+    serde_json::from_str(job.action.as_deref().unwrap_or_default())
+        .map_err(|e| AppError::internal(format!("stored job {} is invalid: {e}", job.id)))
+}
+
+/// Brings an instance closer to what the database says it should be: queues the next job if
+/// there is something to do and nothing under way.
+pub fn reconcile(state: &AppState, instance_id: &str) -> AppResult<()> {
+    let idc = &state.idc;
+    let result = idc.tx(|tx| {
+        let Some(instance) = tx.one::<Instance>("WHERE i.id = ?1", &[instance_id.into()])? else {
+            return Ok(None);
+        };
+        let resting = instance.retry_at.is_some_and(|at| at > now());
+        if resting || open_job(tx, instance_id)?.is_some() {
+            return Ok(None);
+        }
+        let mut problem = None;
+        if instance.status == Status::Waiting {
+            if let Err(why) = provision::place(tx, &instance, "")? {
+                if why == instance.note {
+                    return Ok(None);
+                }
+                set_note(tx, instance_id, &why)?;
+                problem = Some(format!("还没有开通：{why}"));
+            }
+        } else if instance.status == Status::Deleting && instance.vmid.is_none() {
+            // It never got as far as a machine.
+            remove(tx, instance_id)?;
+        } else if let Some(action) = next_step(tx, &instance)? {
+            queue(tx, &instance, &action, "")?;
+        } else {
+            return Ok(None);
+        }
+        Ok(Some((instance, problem)))
+    })?;
+    let Some((instance, problem)) = result else {
+        return Ok(());
+    };
+    if let Some(problem) = problem {
+        state
+            .notify
+            .idc_problem(&instance.name, &instance.username, &problem);
+    }
+    idc.push(instance_id)?;
+    idc.changed(Some(instance.user_id));
+    Ok(())
+}
+
+fn set_note(tx: &Tx<'_>, instance_id: &str, note: &str) -> AppResult<()> {
+    tx.run(
+        "UPDATE idc.instances SET note = ?2, updated_at = ?3 WHERE id = ?1",
+        &[instance_id.into(), note.into(), now().into()],
+    )?;
+    Ok(())
+}
+
+/// Forgets an instance and frees its addresses. Its orders stay.
+pub(super) fn remove(tx: &Tx<'_>, instance_id: &str) -> AppResult<()> {
+    let id = [instance_id.into()];
+    tx.run(
+        "UPDATE idc.ips SET instance_id = NULL WHERE instance_id = ?1",
+        &id,
+    )?;
+    tx.run("DELETE FROM idc.jobs WHERE instance_id = ?1", &id)?;
+    tx.run("DELETE FROM idc.instances WHERE id = ?1", &id)?;
+    Ok(())
+}
+
+/// The first difference between how an existing machine is and how it should be.
+fn next_step(tx: &Tx<'_>, instance: &Instance) -> AppResult<Option<Action>> {
+    let now = now();
+    match instance.status {
+        Status::Waiting | Status::Creating => return Ok(None),
+        Status::Deleting => return Ok(Some(Action::Destroy)),
+        Status::Active | Status::Failed => {}
+    }
+    let days = load_settings(tx)?.delete_after_days;
+    if days > 0 && instance.expires_at.is_some_and(|at| at + days * DAY <= now) {
+        tx.run(
+            "UPDATE idc.instances SET status = 'deleting', updated_at = ?2 WHERE id = ?1",
+            &[instance.id.as_str().into(), now.into()],
+        )?;
+        return Ok(Some(Action::Destroy));
+    }
+    if instance.status == Status::Failed {
+        return Ok(None);
+    }
+    let off = instance.held || instance.expired(now);
+    if off != instance.suspended {
+        return Ok(Some(if off {
+            Action::Suspend
+        } else {
+            Action::Unsuspend
+        }));
+    }
+    let Some(applied) = &instance.applied else {
+        return Ok(None);
+    };
+    let size = &instance.size;
+    let differs = |want: i64, is: i64| (want != is).then_some(want as u32);
+    let resize = ResizeSpec {
+        cores: differs(size.cores, applied.cores),
+        memory_mb: differs(size.memory_mb, applied.memory_mb),
+        // Disks only grow.
+        disk_gb: (size.disk_gb > applied.disk_gb).then_some(size.disk_gb as u32),
+    };
+    if resize != ResizeSpec::default() {
+        return Ok(Some(Action::Resize(resize)));
+    }
+    let network = provision::network_of(tx, instance)?;
+    Ok((network != applied.network).then_some(Action::SetNetwork(network)))
+}
+
+/// Writes down what an agent says about a job. True if it need not say it again.
+pub fn job_update(
+    state: &AppState,
+    cluster_id: i64,
+    uid: &str,
+    update: JobState,
+) -> AppResult<bool> {
+    let idc = &state.idc;
+    let over = !matches!(update, JobState::Running { .. });
+    let done = idc.tx(|tx| {
+        let job = tx.one::<JobRow>(
+            "WHERE uid = ?1 AND cluster_id = ?2 AND state = 'open'",
+            &[uid.into(), cluster_id.into()],
+        )?;
+        // Finished before, or its instance is gone.
+        let Some(job) = job else { return Ok(None) };
+        let instance = require_instance(tx, &job.instance_id)?;
+        let notes = match &update {
+            JobState::Running { step } => {
+                let step = serde_json::to_value(step).expect("steps become JSON");
+                tx.run(
+                    "UPDATE idc.jobs SET step = ?2 WHERE id = ?1",
+                    &[job.id.into(), step.as_str().unwrap_or_default().into()],
+                )?;
+                Vec::new()
+            }
+            JobState::Succeeded { result } => succeeded(tx, &job, &instance, result)?,
+            JobState::Failed { error } => failed(tx, &job, &instance, error)?,
+        };
+        Ok(Some((instance, notes)))
+    })?;
+    let Some((instance, notes)) = done else {
+        return Ok(over);
+    };
+    for note in notes {
+        match note {
+            Note::Problem(text) => {
+                tracing::warn!(event = "idc.problem", instance = %instance.id, "{text}");
+                state
+                    .notify
+                    .idc_problem(&instance.name, &instance.username, &text);
+            }
+            Note::Ready => mail_ready(state, &instance.id),
+        }
+    }
+    if over && let Err(e) = reconcile(state, &instance.id) {
+        tracing::warn!(instance = %instance.id, error = %e, "could not go on with an instance");
+    }
+    idc.changed(Some(instance.user_id));
+    Ok(over)
+}
+
+fn finish(tx: &Tx<'_>, job: &JobRow, state: &str, error: &str) -> AppResult<()> {
+    tx.run(
+        "UPDATE idc.jobs SET state = ?2, step = '', error = ?3, action_json = NULL,
+             finished_at = ?4 WHERE id = ?1",
+        &[job.id.into(), state.into(), error.into(), now().into()],
+    )?;
+    Ok(())
+}
+
+fn succeeded(
+    tx: &Tx<'_>,
+    job: &JobRow,
+    instance: &Instance,
+    result: &JobResult,
+) -> AppResult<Vec<Note>> {
+    let id = instance.id.as_str();
+    let now = now();
+    let action = action_of(job)?;
+    let warning = result.warning.as_deref().unwrap_or_default();
+    finish(tx, job, "succeeded", warning)?;
+    if action == Action::Destroy {
+        remove(tx, id)?;
+        return Ok(Vec::new());
+    }
+
+    let mut notes = Vec::new();
+    if !warning.is_empty() {
+        notes.push(Note::Problem(warning.to_string()));
+    }
+    if let Some(machine) = &result.machine {
+        tx.run(
+            "UPDATE idc.instances SET node = ?2, running = ?3, suspended = ?4, mac = ?5
+             WHERE id = ?1",
+            &[
+                id.into(),
+                machine.node.as_str().into(),
+                machine.running.into(),
+                machine.suspended.into(),
+                machine.mac.clone().into(),
+            ],
+        )?;
+    }
+    let mut applied = instance.applied.clone();
+    let mut snapshots = None;
+    match action {
+        Action::Create(spec) | Action::Reinstall(spec) => {
+            applied = Some(Applied {
+                cores: spec.cores.into(),
+                memory_mb: spec.memory_mb.into(),
+                disk_gb: spec.disk_gb.into(),
+                network: spec.network,
+            });
+            snapshots = Some(Vec::new());
+            // One that is to be deleted stays so.
+            tx.run(
+                "UPDATE idc.instances SET status = 'active', note = '' WHERE id = ?1
+                 AND status = 'creating'",
+                &[id.into()],
+            )?;
+            if instance.traffic_reset_at.is_none() {
+                begin_term(tx, instance, now)?;
+                notes.push(Note::Ready);
+            }
+        }
+        Action::Resize(change) => {
+            if let Some(a) = &mut applied {
+                a.cores = change.cores.map_or(a.cores, i64::from);
+                a.memory_mb = change.memory_mb.map_or(a.memory_mb, i64::from);
+                a.disk_gb = change.disk_gb.map_or(a.disk_gb, i64::from);
+            }
+        }
+        Action::SetNetwork(network) => {
+            if let Some(a) = &mut applied {
+                a.network = network;
+            }
+        }
+        // The owner knows this one; it is not for the panel to keep.
+        Action::SetPassword { .. } => {
+            tx.run(
+                "UPDATE idc.instances SET password = NULL WHERE id = ?1",
+                &[id.into()],
+            )?;
+        }
+        Action::ListSnapshots | Action::CreateSnapshot { .. } | Action::DeleteSnapshot { .. } => {
+            snapshots = Some(result.snapshots.clone())
+        }
+        _ => {}
+    }
+    if let Some(snapshots) = snapshots {
+        tx.run(
+            "UPDATE idc.instances SET snapshots_json = ?2 WHERE id = ?1",
+            &[id.into(), json(&snapshots)],
+        )?;
+    }
+    if job.actor.is_empty() {
+        set_note(tx, id, "")?;
+    }
+    tx.run(
+        "UPDATE idc.instances SET applied_json = ?2, reboot_required = ?3, retry_at = NULL,
+             updated_at = ?4 WHERE id = ?1",
+        &[
+            id.into(),
+            json(&applied),
+            result.reboot_required.into(),
+            now.into(),
+        ],
+    )?;
+    Ok(notes)
+}
+
+/// The first time a machine is there. The time the buyer waited for it is added at the end.
+fn begin_term(tx: &Tx<'_>, instance: &Instance, now: i64) -> AppResult<()> {
+    let bought = tx.count(
+        "SELECT COUNT(*) FROM idc.orders WHERE instance_id = ?1 AND kind = 'new'",
+        &[instance.id.as_str().into()],
+    )?;
+    let waited = if bought > 0 {
+        now - instance.created_at
+    } else {
+        0
+    };
+    tx.run(
+        "UPDATE idc.instances SET expires_at = expires_at + ?2, traffic_reset_at = ?3
+         WHERE id = ?1",
+        &[
+            instance.id.as_str().into(),
+            waited.into(),
+            terms::next_month(instance.created_at, now).into(),
+        ],
+    )?;
+    Ok(())
+}
+
+fn failed(
+    tx: &Tx<'_>,
+    job: &JobRow,
+    instance: &Instance,
+    error: &JobError,
+) -> AppResult<Vec<Note>> {
+    let id = instance.id.as_str();
+    finish(tx, job, "failed", &error.message)?;
+    let building = matches!(job.kind.as_str(), "create" | "reinstall");
+    if building && error.code == ErrorCode::IdTaken {
+        // Someone made a machine with this id by hand; the next id will do.
+        tx.run(
+            "UPDATE idc.instances SET vmid = NULL,
+                 status = CASE status WHEN 'creating' THEN 'waiting' ELSE status END
+             WHERE id = ?1",
+            &[id.into()],
+        )?;
+        return Ok(Vec::new());
+    }
+    // What a user asked for and did not get, the user sees.
+    if !building && !job.actor.is_empty() {
+        return Ok(Vec::new());
+    }
+    tx.run(
+        "UPDATE idc.instances SET note = ?2, retry_at = ?3, updated_at = ?4,
+             status = CASE status WHEN 'creating' THEN 'failed' ELSE status END
+         WHERE id = ?1",
+        &[
+            id.into(),
+            error.message.as_str().into(),
+            (now() + RETRY_AFTER_SECS).into(),
+            now().into(),
+        ],
+    )?;
+    let what = match job.kind.as_str() {
+        "create" => "开通失败",
+        "reinstall" => "重装失败",
+        "destroy" => "删除失败",
+        "suspend" => "停用失败",
+        "unsuspend" => "恢复失败",
+        _ => "调整配置失败",
+    };
+    Ok(vec![Note::Problem(format!("{what}：{}", error.message))])
+}
+
+fn mail_ready(state: &AppState, instance_id: &str) {
+    let loaded = state.idc.tx(|tx| {
+        let instance = require_instance(tx, instance_id)?;
+        let ips: Vec<Ip> = tx.list("WHERE instance_id = ?1 ORDER BY id", &[instance_id.into()])?;
+        Ok((instance, ips))
+    });
+    let Ok((instance, ips)) = loaded else { return };
+    let Ok(Some(user)) = state.iam.get_user(instance.user_id) else {
+        return;
+    };
+    let addresses: Vec<String> = ips.into_iter().map(|ip| ip.address).collect();
+    let vars = vec![
+        ("instance", instance.name),
+        ("image", instance.image_name),
+        ("ip", addresses.join("、")),
+        ("login", instance.login),
+    ];
+    let state = state.clone();
+    tokio::spawn(async move {
+        state
+            .notify
+            .mail_owner(&user, SystemMail::InstanceReady, vars)
+            .await;
+    });
+}

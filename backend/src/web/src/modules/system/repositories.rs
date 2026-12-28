@@ -172,6 +172,9 @@ impl DashboardRepository {
         self.conn
             .query(
                 "SELECT paid_at, amount_cents FROM sub_orders
+                 WHERE status = 'paid' AND paid_at IS NOT NULL AND paid_at >= ?1
+                 UNION ALL
+                 SELECT paid_at, amount_cents FROM idc.orders
                  WHERE status = 'paid' AND paid_at IS NOT NULL AND paid_at >= ?1",
                 &[SqlValue::from(since)],
             )

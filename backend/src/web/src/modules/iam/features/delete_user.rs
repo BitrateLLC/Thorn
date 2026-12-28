@@ -18,5 +18,6 @@ pub fn delete_user(state: &AppState, actor: &AuthPrincipal, user_id: i64) -> App
     {
         return Err(AppError::bad_request("不能删除最后一个启用的管理员账户"));
     }
+    state.idc.before_users_go(&[user_id])?;
     state.iam.delete_user(user_id)
 }

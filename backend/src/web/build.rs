@@ -27,12 +27,14 @@ fn main() {
         )
     });
 
-    if !dist_dir.join("index.html").is_file() {
-        panic!(
-            "embed-frontend feature enabled, but '{}/index.html' does not exist. \
-             Run `npm run build` at repository root first.",
-            dist_dir.display()
-        );
+    for page in ["index.html", "admin/index.html"] {
+        if !dist_dir.join(page).is_file() {
+            panic!(
+                "embed-frontend feature enabled, but '{}/{page}' does not exist. \
+                 Run `npm run build` at repository root first.",
+                dist_dir.display()
+            );
+        }
     }
 
     let mut files = Vec::new();

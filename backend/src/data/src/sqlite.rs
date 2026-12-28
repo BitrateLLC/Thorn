@@ -6,7 +6,7 @@ use crate::db::{SqlRow, SqlValue};
 
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_double, c_int, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -211,6 +211,21 @@ impl Drop for StmtGuard {
     }
 }
 
+/// SQLite has no schemas, so the `idc` one is a file of its own next to the main one:
+/// `thorn.db` and `thorn-idc.db`. `None` for a database in memory.
+fn idc_path(main: &Path) -> Option<PathBuf> {
+    if main == Path::new(":memory:") {
+        return None;
+    }
+    let mut name = main.file_stem().unwrap_or_default().to_os_string();
+    name.push("-idc");
+    if let Some(ext) = main.extension() {
+        name.push(".");
+        name.push(ext);
+    }
+    Some(main.with_file_name(name))
+}
+
 /// Thread-safe handle to a SQLite database connection.
 #[derive(Clone)]
 pub(crate) struct SqliteConn {
@@ -239,9 +254,8 @@ impl SqliteConn {
             && let Some(parent) = path_ref.parent()
             && !parent.as_os_str().is_empty()
         {
-            std::fs::create_dir_all(parent).map_err(|e| {
-                format!("failed to create db dir '{}': {e}", parent.display())
-            })?;
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create db dir '{}': {e}", parent.display()))?;
         }
         let path_str = path_ref.to_string_lossy().into_owned();
         let c_path = CString::new(path_str.clone())
@@ -279,11 +293,20 @@ impl SqliteConn {
             inner: Arc::new(Mutex::new(ConnGuard { api, raw })),
             readonly,
         };
+        let idc = idc_path(path_ref)
+            .filter(|p| !readonly || p.exists())
+            .map_or(":memory:".into(), |p| p.to_string_lossy().into_owned());
+        conn.exec_batch(&format!(
+            "ATTACH DATABASE '{}' AS idc;",
+            idc.replace('\'', "''")
+        ))?;
         if readonly {
             conn.exec_batch("PRAGMA foreign_keys = ON; PRAGMA query_only = ON;")?;
         } else {
             conn.exec_batch(
-                "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL;",
+                "PRAGMA main.journal_mode = WAL; PRAGMA idc.journal_mode = WAL;
+                 PRAGMA main.synchronous = NORMAL; PRAGMA idc.synchronous = NORMAL;
+                 PRAGMA foreign_keys = ON;",
             )?;
         }
         Ok(conn)
@@ -618,8 +641,11 @@ mod tests {
             let rw = SqliteConn::open(&path).unwrap();
             rw.exec_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL);")
                 .unwrap();
-            rw.execute("INSERT INTO items (name) VALUES (?1)", &[SqlValue::from("ok")])
-                .unwrap();
+            rw.execute(
+                "INSERT INTO items (name) VALUES (?1)",
+                &[SqlValue::from("ok")],
+            )
+            .unwrap();
         }
 
         let ro = SqliteConn::open_readonly(&path).unwrap();

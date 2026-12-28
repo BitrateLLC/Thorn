@@ -1,8 +1,8 @@
 use super::common::{MAX_PENDING_ORDERS_PER_USER, order_title, to_order_view};
-use super::coupons::{blocked_by_term, resolve_coupon};
+use super::coupons::{apply_coupon, plan_item};
 use crate::AppState;
 use crate::modules::payments::features::{FREE_CHANNEL, resolve_channel, start_checkout};
-use crate::modules::payments::gateway::CheckoutResult;
+use crate::modules::payments::gateway::{CheckoutResult, Invoice};
 use crate::modules::subscriptions::contracts::{CreateOrderReq, SubOrderView};
 use crate::modules::subscriptions::repositories::{NewOrder, OrderCoupon};
 use crate::modules::subscriptions::terms::{self, PlanBilling, Term};
@@ -36,18 +36,13 @@ pub async fn create_order(
     {
         return Err(AppError::conflict("你的这个套餐永久有效，不需要续费"));
     }
-    let coupon = match req.coupon_code.as_deref().map(str::trim) {
-        Some(code) if !code.is_empty() => {
-            Some(resolve_coupon(state, user.id, &plan, price, months, code)?)
-        }
-        _ => None,
-    };
-    if coupon
-        .as_ref()
-        .is_some_and(|(c, _)| blocked_by_term(c, &billing, months))
-    {
-        return Err(AppError::conflict("这个优惠码不能和长期折扣一起用"));
-    }
+    let coupon = apply_coupon(
+        state,
+        user.id,
+        &plan_item(&plan, &billing),
+        months,
+        req.coupon_code.as_deref(),
+    )?;
     let discount = coupon.as_ref().map_or(0, |(_, d)| *d);
     let amount = price - discount;
 
@@ -86,9 +81,14 @@ pub async fn create_order(
         }),
     })?;
 
-    let title = order_title(&plan.name, months);
+    let invoice = Invoice {
+        order_no: order.order_no.clone(),
+        title: order_title(&plan.name, months),
+        amount_cents: order.amount_cents,
+        currency: order.currency.clone(),
+    };
     let checkout = match &channel {
-        Some(resolved) => match start_checkout(state, resolved, &order, &title).await {
+        Some(resolved) => match start_checkout(state, resolved, &invoice).await {
             Ok(c) => c,
             Err(e) => {
                 // 支付平台下单失败：取消这笔订单，不占用待支付名额和优惠码次数

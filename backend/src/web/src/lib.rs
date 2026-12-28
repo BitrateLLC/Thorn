@@ -2,10 +2,11 @@ pub mod modules;
 pub mod shared;
 
 use axum::Router;
-use axum::http::{HeaderValue, Uri};
+use axum::http::{HeaderMap, HeaderValue, Uri};
 use modules::announcements::repositories::AnnouncementRepository;
 use modules::faqs::repositories::FaqRepository;
 use modules::iam::repositories::IamRepository;
+use modules::idc::Idc;
 use modules::machines::repositories::MachineRepository;
 use modules::mail::outbox::Outbox;
 use modules::mail::repositories::MailRepository;
@@ -77,6 +78,8 @@ pub struct AppState {
     pub turnstile: Turnstile,
     /// Rose upgrades under way.
     pub upgrades: Upgrades,
+    /// Virtual machines: products, orders, instances and the agents that run them.
+    pub idc: Idc,
     /// How long an agent may stay silent before its session counts as dead.
     pub agent_idle_timeout: Duration,
 }
@@ -113,10 +116,11 @@ impl AppState {
             turnstile: Turnstile::new(conn.clone()),
             notify: Notifier::new(
                 NotifyRepository::new(conn.clone()),
-                SiteSettingsRepository::new(conn),
+                SiteSettingsRepository::new(conn.clone()),
                 mail.clone(),
             ),
             mail,
+            idc: Idc::new(conn, live.clone()),
             hub: AgentHub::new(live.clone()),
             live,
             upgrades: Upgrades::default(),
@@ -147,10 +151,12 @@ impl AppState {
 pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
     modules::delivery::spawn_worker(&state);
     modules::mail::worker::spawn(&state);
+    modules::idc::worker::spawn(&state);
     let site = state.site.clone();
     let api_routes = Router::new()
         .merge(modules::agent::controller::routes())
         .merge(modules::iam::controller::routes())
+        .merge(modules::idc::controller::routes())
         .merge(modules::signin::controller::routes())
         .merge(modules::turnstile::controller::routes())
         .merge(modules::system::controller::routes())
@@ -167,12 +173,18 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .with_state(state);
 
     let router = if let Some(dir) = static_dir {
-        let index = dir.join("index.html");
-        let static_service = ServeDir::new(dir).not_found_service(ServeFile::new(index));
+        let admin = ServeFile::new(dir.join("admin/index.html"));
+        let pages = Router::new()
+            .route_service("/admin/{*path}", admin)
+            .fallback_service(ServeFile::new(dir.join("index.html")));
+        let static_service = ServeDir::new(dir)
+            .precompressed_br()
+            .precompressed_gzip()
+            .fallback(pages);
         api_routes.fallback_service(static_service)
     } else if shared::embedded_frontend::IS_EMBEDDED {
-        api_routes.fallback(move |uri: Uri| async move {
-            shared::embedded_frontend::serve_embedded(&uri, &site)
+        api_routes.fallback(move |uri: Uri, headers: HeaderMap| async move {
+            shared::embedded_frontend::serve_embedded(&uri, &headers, &site)
         })
     } else {
         api_routes

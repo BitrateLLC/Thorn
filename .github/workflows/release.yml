@@ -334,8 +334,12 @@ jobs:
                   for _ in $(seq 1 20); do
                     HEALTH="$(curl -fsS http://127.0.0.1:18080/api/v1/health || true)"
                     if [[ "$HEALTH" == *'"status":"ok"'* ]]; then
-                      INDEX="$(curl -fsS http://127.0.0.1:18080/)"
-                      grep -qi '<!doctype html>' <<< "$INDEX"
+                      # Both apps: the public site and the admin console
+                      SITE="$(curl -fsS http://127.0.0.1:18080/)"
+                      ADMIN="$(curl -fsS http://127.0.0.1:18080/admin/login)"
+                      grep -qi '<!doctype html>' <<< "$SITE"
+                      grep -qi '<!doctype html>' <<< "$ADMIN"
+                      [[ "$SITE" != "$ADMIN" ]]
                       exit 0
                     fi
                     sleep 0.5

@@ -1,5 +1,5 @@
-//! Coupons (优惠码): admin CRUD, the price a coupon gives for a plan, and the checks
-//! made before an order may use it.
+//! Coupons (优惠码): admin CRUD, the price a coupon gives for a plan or a virtual machine, and
+//! the checks made before an order may use it.
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{
     CouponQuoteView, CouponView, QuoteCouponReq, SaveCouponReq,
@@ -19,7 +19,9 @@ fn to_view(c: CouponEntity) -> CouponView {
         value: c.value,
         per_month: c.per_month,
         max_months: c.max_months,
+        scope: c.scope,
         plan_ids: c.plan_ids,
+        product_ids: c.product_ids,
         max_uses: c.max_uses,
         per_user_limit: c.per_user_limit,
         starts_at: c.starts_at,
@@ -83,12 +85,20 @@ fn validate(state: &AppState, req: SaveCouponReq) -> AppResult<CouponFields> {
     {
         return Err(AppError::bad_request("结束时间需晚于开始时间"));
     }
-    let mut plan_ids = req.plan_ids;
-    plan_ids.sort_unstable();
-    plan_ids.dedup();
+    // Only the list of its own shop is kept.
+    let (mut plan_ids, mut product_ids) = match req.scope.as_str() {
+        "plans" => (req.plan_ids, Vec::new()),
+        "servers" => (Vec::new(), req.product_ids),
+        _ => return Err(AppError::bad_request("适用范围只能是 plans 或 servers")),
+    };
+    for ids in [&mut plan_ids, &mut product_ids] {
+        ids.sort_unstable();
+        ids.dedup();
+    }
     for &id in &plan_ids {
         state.subscriptions.require_plan(id)?;
     }
+    state.idc.require_products(&product_ids)?;
     Ok(CouponFields {
         code,
         name,
@@ -96,7 +106,9 @@ fn validate(state: &AppState, req: SaveCouponReq) -> AppResult<CouponFields> {
         value: req.value,
         per_month,
         max_months,
+        scope: req.scope,
         plan_ids,
+        product_ids,
         max_uses,
         per_user_limit,
         starts_at,
@@ -166,25 +178,47 @@ fn discount_for(coupon: &CouponEntity, price_cents: i64, months: i64) -> i64 {
 
 /// Whether the chosen term already has a discount this coupon does not combine with. A
 /// coupon that makes the whole order free has nothing to combine with.
-pub(super) fn blocked_by_term(coupon: &CouponEntity, billing: &PlanBilling, months: i64) -> bool {
+fn blocked_by_term(coupon: &CouponEntity, billing: &PlanBilling, months: i64) -> bool {
     let free = coupon.kind == "percent"
         && coupon.value >= 100
         && covered_months(coupon, months) == months.max(1);
     !coupon.stackable && !free && billing.percent_off(months) > 0
 }
 
-/// Looks up a code and checks that this user may use it on this plan now. `price_cents` is
-/// what the order of `months` months costs before the coupon.
-/// Returns the coupon and the discount. The usage limits are checked again when the
-/// order is inserted, inside its transaction.
+/// What a coupon is to be used on.
+pub struct Item<'a> {
+    pub kind: ItemKind,
+    pub id: i64,
+    /// For one month, or for the whole of a plan sold once.
+    pub price_cents: i64,
+    pub billing: &'a PlanBilling,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    Plan,
+    Server,
+}
+
+impl ItemKind {
+    fn scope(self) -> &'static str {
+        match self {
+            Self::Plan => "plans",
+            Self::Server => "servers",
+        }
+    }
+}
+
+/// Looks up a code and checks that this user may use it on this item now. Returns the coupon
+/// and what it takes off an order of `months` months. The usage limits are checked again when
+/// the order is inserted, inside its transaction.
 ///
 /// Wrong codes count against the user. Past the limit right ones are refused too, or the
 /// answers would still tell them apart; a right one does not clear the count either.
-pub(super) fn resolve_coupon(
+fn resolve_coupon(
     state: &AppState,
     user_id: i64,
-    plan: &SubPlanEntity,
-    price_cents: i64,
+    item: &Item<'_>,
     months: i64,
     raw_code: &str,
 ) -> AppResult<(CouponEntity, i64)> {
@@ -208,11 +242,23 @@ pub(super) fn resolve_coupon(
         return Err(invalid());
     }
     state.coupon_limiter.forgive(&attempts);
-    if plan.price_cents <= 0 {
-        return Err(AppError::bad_request("免费套餐不需要优惠码"));
+    let (free, wrong, only_for) = match item.kind {
+        ItemKind::Plan => (
+            "免费套餐不需要优惠码",
+            "这个优惠码不适用于该套餐",
+            &coupon.plan_ids,
+        ),
+        ItemKind::Server => (
+            "免费产品不需要优惠码",
+            "这个优惠码不适用于该产品",
+            &coupon.product_ids,
+        ),
+    };
+    if item.price_cents <= 0 {
+        return Err(AppError::bad_request(free));
     }
-    if !coupon.plan_ids.is_empty() && !coupon.plan_ids.contains(&plan.id) {
-        return Err(AppError::bad_request("这个优惠码不适用于该套餐"));
+    if coupon.scope != item.kind.scope() || !only_for.is_empty() && !only_for.contains(&item.id) {
+        return Err(AppError::bad_request(wrong));
     }
     if coupon.max_uses.is_some_and(|max| coupon.used >= max) {
         return Err(AppError::conflict("优惠码已被用完"));
@@ -222,8 +268,50 @@ pub(super) fn resolve_coupon(
     {
         return Err(AppError::conflict("你已用过这个优惠码"));
     }
-    let discount = discount_for(&coupon, price_cents, months);
+    let price = item.billing.price(item.price_cents, months);
+    let discount = discount_for(&coupon, price, months);
     Ok((coupon, discount))
+}
+
+/// The coupon for an order and what it takes off, if the buyer gave a code.
+pub fn apply_coupon(
+    state: &AppState,
+    user_id: i64,
+    item: &Item<'_>,
+    months: i64,
+    raw_code: Option<&str>,
+) -> AppResult<Option<(CouponEntity, i64)>> {
+    let Some(code) = raw_code.map(str::trim).filter(|c| !c.is_empty()) else {
+        return Ok(None);
+    };
+    let (coupon, discount) = resolve_coupon(state, user_id, item, months, code)?;
+    if blocked_by_term(&coupon, item.billing, months) {
+        return Err(AppError::conflict("这个优惠码不能和长期折扣一起用"));
+    }
+    Ok(Some((coupon, discount)))
+}
+
+/// What an order would cost with a coupon.
+pub fn quote_item(
+    state: &AppState,
+    user_id: i64,
+    item: &Item<'_>,
+    months: i64,
+    raw_code: &str,
+) -> AppResult<CouponQuoteView> {
+    let price = item.billing.price(item.price_cents, months);
+    let (coupon, discount) = resolve_coupon(state, user_id, item, months, raw_code)?;
+    let blocked = blocked_by_term(&coupon, item.billing, months);
+    let discount = if blocked { 0 } else { discount };
+    let covered = covered_months(&coupon, months);
+    Ok(CouponQuoteView {
+        code: coupon.code,
+        original_cents: price,
+        discount_cents: discount,
+        amount_cents: price - discount,
+        only_months: (covered < months).then_some(covered),
+        blocked_by_term: blocked,
+    })
 }
 
 pub fn quote_coupon(
@@ -237,19 +325,22 @@ pub fn quote_coupon(
     }
     let billing = PlanBilling::of(&plan);
     let months = billing.check_months(req.months)?;
-    let price = billing.price(plan.price_cents, months);
-    let (coupon, discount) = resolve_coupon(state, user_id, &plan, price, months, &req.code)?;
-    let blocked = blocked_by_term(&coupon, &billing, months);
-    let discount = if blocked { 0 } else { discount };
-    let covered = covered_months(&coupon, months);
-    Ok(CouponQuoteView {
-        code: coupon.code,
-        original_cents: price,
-        discount_cents: discount,
-        amount_cents: price - discount,
-        only_months: (covered < months).then_some(covered),
-        blocked_by_term: blocked,
-    })
+    quote_item(
+        state,
+        user_id,
+        &plan_item(&plan, &billing),
+        months,
+        &req.code,
+    )
+}
+
+pub(super) fn plan_item<'a>(plan: &SubPlanEntity, billing: &'a PlanBilling) -> Item<'a> {
+    Item {
+        kind: ItemKind::Plan,
+        id: plan.id,
+        price_cents: plan.price_cents,
+        billing,
+    }
 }
 
 #[cfg(test)]
@@ -265,7 +356,9 @@ mod tests {
             value,
             per_month: false,
             max_months: None,
+            scope: "plans".into(),
             plan_ids: vec![],
+            product_ids: vec![],
             max_uses: None,
             per_user_limit: None,
             starts_at: None,

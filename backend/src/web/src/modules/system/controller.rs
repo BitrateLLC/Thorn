@@ -83,6 +83,7 @@ async fn events(
         ("nodes:read", "nodes"),
         ("logs:read", "logs"),
         ("machines:read", "machines"),
+        ("idc:read", "idc"),
     ];
     let mut allowed = Ok(());
     for (action, resource) in shown {

@@ -252,6 +252,19 @@ impl Term {
     }
 }
 
+/// The same time of day so many months later.
+pub fn add_months(start: i64, months: i64) -> i64 {
+    Term::Months(months).end_from(start).unwrap_or(start)
+}
+
+/// The first monthly anniversary of `anchor` after `now`.
+pub fn next_month(anchor: i64, now: i64) -> i64 {
+    (1..)
+        .map(|n| add_months(anchor, n))
+        .find(|&at| at > now)
+        .expect("months go on")
+}
+
 /// What a purchase leaves on the subscription.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activation {

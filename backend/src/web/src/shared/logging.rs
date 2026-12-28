@@ -145,6 +145,8 @@ fn loggable_path(path: &str) -> String {
         "/sub/",
         "/api/v1/sub/",
         "/unsubscribe/",
+        "/api/v1/idc/console/",
+        "/api/v1/idc/agent/console/",
         "/api/v1/public/mail/unsubscribe/",
         "/api/v1/public/mail/subscribers/",
     ] {

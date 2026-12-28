@@ -1,0 +1,9 @@
+/* 完整的西文 MiSans。写明它负责哪些字符，否则页面上只要有中文，浏览器就会为了确认而下载它 */
+@font-face {
+    font-family: 'MiSansLatin VF';
+    font-style: normal;
+    font-weight: 150 700;
+    font-display: swap;
+    src: url('misans/lib/Latin/MiSansLatinVF.woff2') format('woff2');
+    unicode-range: U+0-2E7F, U+3000, U+3003, U+3007, U+3012-3013, U+301D-301E, U+A71C, U+AB53, U+FE49-FE4F;
+}

@@ -105,9 +105,9 @@ impl PaymentGateway for EPay {
         req: CheckoutRequest<'a>,
     ) -> BoxFuture<'a, AppResult<CheckoutResult>> {
         Box::pin(async move {
-            let order = req.order;
+            let order = req.invoice;
             if !order.currency.eq_ignore_ascii_case("CNY") {
-                return Err(AppError::bad_request("易支付只支持人民币（CNY）计价的套餐"));
+                return Err(AppError::bad_request("易支付只支持人民币（CNY）计价"));
             }
             let ch = req.channel;
             let mut params: BTreeMap<String, String> = BTreeMap::new();
@@ -121,7 +121,7 @@ impl PaymentGateway for EPay {
             params.insert("out_trade_no".into(), order.order_no.clone());
             params.insert("notify_url".into(), req.notify_url.clone());
             params.insert("return_url".into(), req.return_url.clone());
-            params.insert("name".into(), req.plan_name.chars().take(60).collect());
+            params.insert("name".into(), order.title.chars().take(60).collect());
             params.insert("money".into(), money(order.amount_cents));
             params.retain(|_, v| !v.is_empty());
             let signature = sign(&params, ch.get("key"));

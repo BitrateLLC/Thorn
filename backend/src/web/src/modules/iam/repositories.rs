@@ -893,6 +893,17 @@ impl IamRepository {
         row.map(row_to_session).transpose()
     }
 
+    pub fn session_exists(&self, id: i64) -> AppResult<bool> {
+        let row = self
+            .conn
+            .query_one(
+                "SELECT 1 FROM user_sessions WHERE id = ?1 AND expires_at > ?2",
+                &[SqlValue::from(id), SqlValue::from(Utc::now().timestamp())],
+            )
+            .map_err(AppError::internal)?;
+        Ok(row.is_some())
+    }
+
     /// The session an access token belongs to, unless either has expired.
     pub fn get_session_by_access_token(
         &self,

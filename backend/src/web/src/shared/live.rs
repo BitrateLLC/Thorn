@@ -22,15 +22,18 @@ pub enum Topic {
     Nodes,
     Logs,
     Upgrades,
+    /// Virtual machines, their jobs, and what their hosts report.
+    Idc,
 }
 
 impl Topic {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Machines,
         Self::Metrics,
         Self::Nodes,
         Self::Logs,
         Self::Upgrades,
+        Self::Idc,
     ];
 
     /// A subscriber hears about a topic at most this often. Reports arrive all the time once

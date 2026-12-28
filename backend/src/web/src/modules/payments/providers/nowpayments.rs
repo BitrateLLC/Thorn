@@ -94,12 +94,12 @@ impl PaymentGateway for NowPayments {
         req: CheckoutRequest<'a>,
     ) -> BoxFuture<'a, AppResult<CheckoutResult>> {
         Box::pin(async move {
-            let order = req.order;
+            let order = req.invoice;
             let mut body = json!({
                 "price_amount": order.amount_cents as f64 / 100.0,
                 "price_currency": order.currency.to_ascii_lowercase(),
                 "order_id": order.order_no,
-                "order_description": req.plan_name,
+                "order_description": order.title,
                 "ipn_callback_url": req.notify_url,
                 "success_url": req.return_url,
                 "cancel_url": req.return_url,

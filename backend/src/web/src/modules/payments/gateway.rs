@@ -5,15 +5,22 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use thorn_data::entities::SubOrderEntity;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// 要付的一笔钱；套餐和云主机的订单都用它。
+pub struct Invoice {
+    pub order_no: String,
+    /// 付款页上显示买的是什么。
+    pub title: String,
+    pub amount_cents: i64,
+    pub currency: String,
+}
 
 /// 发起支付时网关拿到的信息。
 pub struct CheckoutRequest<'a> {
     pub channel: &'a PaymentChannel,
-    pub order: &'a SubOrderEntity,
-    pub plan_name: &'a str,
+    pub invoice: &'a Invoice,
     /// 用户付完款回到的页面。
     pub return_url: String,
     /// 支付平台异步通知的地址。

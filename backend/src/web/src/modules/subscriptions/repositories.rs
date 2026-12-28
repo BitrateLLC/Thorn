@@ -1112,33 +1112,10 @@ impl SubscriptionRepository {
                     }
                 }
 
-                if let Some(coupon) = &order.coupon {
-                    let count = |sql: &str, params: &[SqlValue]| -> Result<i64, String> {
-                        Ok(tx
-                            .query_one(sql, params)?
-                            .map(|r| r.get_i64(0).unwrap_or(0))
-                            .unwrap_or(0))
-                    };
-                    if let Some(max) = coupon.max_uses {
-                        let used = count(
-                            "SELECT COUNT(*) FROM sub_orders
-                             WHERE coupon_id = ?1 AND status IN ('pending', 'paid')",
-                            &[SqlValue::from(coupon.id)],
-                        )?;
-                        if used >= max {
-                            return Err("CONFLICT:优惠码已被用完".to_string());
-                        }
-                    }
-                    if let Some(max) = coupon.per_user_limit {
-                        let used = count(
-                            "SELECT COUNT(*) FROM sub_orders
-                             WHERE coupon_id = ?1 AND user_id = ?2 AND status IN ('pending', 'paid')",
-                            &[SqlValue::from(coupon.id), SqlValue::from(user_id)],
-                        )?;
-                        if used >= max {
-                            return Err("CONFLICT:你已用过这个优惠码".to_string());
-                        }
-                    }
+                if let Some(coupon) = &order.coupon
+                    && let Some(why) = coupon_used_up(tx, coupon, user_id)?
+                {
+                    return Err(format!("CONFLICT:{why}"));
                 }
 
                 let (coupon_id, coupon_code, discount) = match &order.coupon {
@@ -1220,8 +1197,7 @@ impl SubscriptionRepository {
         let row = self
             .conn
             .query_one(
-                "SELECT COUNT(*) FROM sub_orders
-                 WHERE coupon_id = ?1 AND user_id = ?2 AND status IN ('pending', 'paid')",
+                COUPON_USES_BY_USER,
                 &[SqlValue::from(coupon_id), SqlValue::from(user_id)],
             )
             .map_err(AppError::internal)?;
@@ -1234,14 +1210,15 @@ impl SubscriptionRepository {
             .execute(
                 "INSERT INTO coupons (code, name, kind, value, plan_ids_json, max_uses,
                      per_user_limit, starts_at, expires_at, enabled, created_at, updated_at, stackable,
-                     per_month, max_months)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14)",
+                     per_month, max_months, scope, product_ids_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15,
+                         ?16)",
                 &[
                     SqlValue::from(c.code.as_str()),
                     SqlValue::from(c.name.as_str()),
                     SqlValue::from(c.kind.as_str()),
                     SqlValue::from(c.value),
-                    SqlValue::from(plan_ids_json(&c.plan_ids)),
+                    SqlValue::from(ids_json(&c.plan_ids)),
                     SqlValue::from(c.max_uses),
                     SqlValue::from(c.per_user_limit),
                     SqlValue::from(c.starts_at),
@@ -1251,6 +1228,8 @@ impl SubscriptionRepository {
                     SqlValue::from(c.stackable),
                     SqlValue::from(c.per_month),
                     SqlValue::from(c.max_months),
+                    SqlValue::from(c.scope.as_str()),
+                    SqlValue::from(ids_json(&c.product_ids)),
                 ],
             )
             .map_err(AppError::from_db)?;
@@ -1265,14 +1244,14 @@ impl SubscriptionRepository {
                 "UPDATE coupons SET code = ?1, name = ?2, kind = ?3, value = ?4, plan_ids_json = ?5,
                      max_uses = ?6, per_user_limit = ?7, starts_at = ?8, expires_at = ?9,
                      enabled = ?10, updated_at = ?11, stackable = ?12, per_month = ?13,
-                     max_months = ?14
-                 WHERE id = ?15",
+                     max_months = ?14, scope = ?15, product_ids_json = ?16
+                 WHERE id = ?17",
                 &[
                     SqlValue::from(c.code.as_str()),
                     SqlValue::from(c.name.as_str()),
                     SqlValue::from(c.kind.as_str()),
                     SqlValue::from(c.value),
-                    SqlValue::from(plan_ids_json(&c.plan_ids)),
+                    SqlValue::from(ids_json(&c.plan_ids)),
                     SqlValue::from(c.max_uses),
                     SqlValue::from(c.per_user_limit),
                     SqlValue::from(c.starts_at),
@@ -1282,6 +1261,8 @@ impl SubscriptionRepository {
                     SqlValue::from(c.stackable),
                     SqlValue::from(c.per_month),
                     SqlValue::from(c.max_months),
+                    SqlValue::from(c.scope.as_str()),
+                    SqlValue::from(ids_json(&c.product_ids)),
                     SqlValue::from(id),
                 ],
             )
@@ -1563,7 +1544,11 @@ pub struct CouponEntity {
     pub per_month: bool,
     /// Only the first this many months of an order are discounted.
     pub max_months: Option<i64>,
+    /// `plans` or `servers`: which of the two shops takes it.
+    pub scope: String,
     pub plan_ids: Vec<i64>,
+    /// Products of virtual machines.
+    pub product_ids: Vec<i64>,
     pub max_uses: Option<i64>,
     pub per_user_limit: Option<i64>,
     pub starts_at: Option<i64>,
@@ -1587,7 +1572,11 @@ pub struct CouponFields {
     pub per_month: bool,
     /// Only the first this many months of an order are discounted.
     pub max_months: Option<i64>,
+    /// `plans` or `servers`: which of the two shops takes it.
+    pub scope: String,
     pub plan_ids: Vec<i64>,
+    /// Products of virtual machines.
+    pub product_ids: Vec<i64>,
     pub max_uses: Option<i64>,
     pub per_user_limit: Option<i64>,
     pub starts_at: Option<i64>,
@@ -1598,15 +1587,51 @@ pub struct CouponFields {
 
 const COUPON_COLUMNS: &str = "c.id, c.code, c.name, c.kind, c.value, c.plan_ids_json, c.max_uses,
     c.per_user_limit, c.starts_at, c.expires_at, c.enabled, c.created_at, c.updated_at,
-    (SELECT COUNT(*) FROM sub_orders o WHERE o.coupon_id = c.id AND o.status IN ('pending', 'paid')),
-    c.stackable, c.per_month, c.max_months";
+    (SELECT COUNT(*) FROM sub_orders o WHERE o.coupon_id = c.id AND o.status IN ('pending', 'paid'))
+    + (SELECT COUNT(*) FROM idc.orders o WHERE o.coupon_id = c.id AND o.status IN ('pending', 'paid')),
+    c.stackable, c.per_month, c.max_months, c.scope, c.product_ids_json";
 
-fn plan_ids_json(ids: &[i64]) -> String {
+// Both shops count, so that a limit holds even for a coupon that moved from one to the other.
+const COUPON_USES: &str = "SELECT
+    (SELECT COUNT(*) FROM sub_orders WHERE coupon_id = ?1 AND status IN ('pending', 'paid'))
+    + (SELECT COUNT(*) FROM idc.orders WHERE coupon_id = ?1 AND status IN ('pending', 'paid'))";
+const COUPON_USES_BY_USER: &str = "SELECT
+    (SELECT COUNT(*) FROM sub_orders
+     WHERE coupon_id = ?1 AND user_id = ?2 AND status IN ('pending', 'paid'))
+    + (SELECT COUNT(*) FROM idc.orders
+       WHERE coupon_id = ?1 AND user_id = ?2 AND status IN ('pending', 'paid'))";
+
+/// Why an order may not use this coupon any more. Ask inside the transaction that writes the
+/// order, or two at once both get the last use.
+pub fn coupon_used_up(
+    tx: &SqlTx<'_>,
+    coupon: &OrderCoupon<'_>,
+    user_id: i64,
+) -> Result<Option<&'static str>, String> {
+    let count = |sql: &str, params: &[SqlValue]| -> Result<i64, String> {
+        tx.query_one(sql, params)?.map_or(Ok(0), |r| r.get_i64(0))
+    };
+    let id = SqlValue::from(coupon.id);
+    if let Some(max) = coupon.max_uses
+        && count(COUPON_USES, std::slice::from_ref(&id))? >= max
+    {
+        return Ok(Some("优惠码已被用完"));
+    }
+    if let Some(max) = coupon.per_user_limit
+        && count(COUPON_USES_BY_USER, &[id, user_id.into()])? >= max
+    {
+        return Ok(Some("你已用过这个优惠码"));
+    }
+    Ok(None)
+}
+
+fn ids_json(ids: &[i64]) -> String {
     serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string())
 }
 
 fn row_to_coupon(r: SqlRow) -> AppResult<CouponEntity> {
     let plan_ids_raw = r.get_string(5).map_err(AppError::internal)?;
+    let product_ids_raw = r.get_string(18).map_err(AppError::internal)?;
     Ok(CouponEntity {
         id: r.get_i64(0).map_err(AppError::internal)?,
         code: r.get_string(1).map_err(AppError::internal)?,
@@ -1614,6 +1639,8 @@ fn row_to_coupon(r: SqlRow) -> AppResult<CouponEntity> {
         kind: r.get_string(3).map_err(AppError::internal)?,
         value: r.get_i64(4).map_err(AppError::internal)?,
         plan_ids: serde_json::from_str(&plan_ids_raw).unwrap_or_default(),
+        product_ids: serde_json::from_str(&product_ids_raw).unwrap_or_default(),
+        scope: r.get_string(17).map_err(AppError::internal)?,
         max_uses: r.get_opt_i64(6).map_err(AppError::internal)?,
         per_user_limit: r.get_opt_i64(7).map_err(AppError::internal)?,
         starts_at: r.get_opt_i64(8).map_err(AppError::internal)?,

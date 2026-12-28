@@ -297,12 +297,14 @@ impl PgState {
 
     fn load_id_tables(&self) -> Result<(), String> {
         let rows = self.simple_rows(
-            "SELECT c.relname
+            "SELECT CASE WHEN pg_catalog.pg_table_is_visible(c.oid) THEN c.relname
+                         ELSE n.nspname || '.' || c.relname END
              FROM pg_catalog.pg_class c
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
              JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
              LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
              WHERE c.relkind IN ('r', 'p')
-               AND pg_catalog.pg_table_is_visible(c.oid)
+               AND (pg_catalog.pg_table_is_visible(c.oid) OR n.nspname = 'idc')
                AND a.attname = 'id'
                AND NOT a.attisdropped
                AND (a.attidentity <> '' OR pg_catalog.pg_get_expr(d.adbin, d.adrelid) LIKE 'nextval(%')",
@@ -760,7 +762,8 @@ fn skip_sql_trivia(sql: &str) -> &str {
     &sql[i..]
 }
 
-/// Table name of an `INSERT INTO [schema.]<table>` statement, lower-cased.
+/// Table name of an `INSERT INTO [schema.]<table>` statement, lower-cased. The schema only
+/// stays when it is `idc`; other tables are named without.
 fn insert_target(sql: &str) -> Option<String> {
     let rest = skip_sql_trivia(sql);
     let mut words = rest.split_whitespace();
@@ -769,19 +772,19 @@ fn insert_target(sql: &str) -> Option<String> {
         return None;
     }
     let raw_target = words.next()?;
-    let target_part = raw_target
-        .split('(')
-        .next()
-        .unwrap_or(raw_target)
-        .rsplit('.')
-        .next()
-        .unwrap_or(raw_target);
-    let name: String = target_part
+    let target = raw_target.split('(').next().unwrap_or(raw_target);
+    let (schema, table) = target.rsplit_once('.').unwrap_or(("", target));
+    let name: String = table
         .trim_matches('"')
         .chars()
         .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
         .collect();
-    (!name.is_empty()).then(|| name.to_ascii_lowercase())
+    if name.is_empty() {
+        return None;
+    }
+    let idc = schema.trim_matches('"').eq_ignore_ascii_case("idc");
+    let name = name.to_ascii_lowercase();
+    Some(if idc { format!("idc.{name}") } else { name })
 }
 
 /// Returns whether `sql` contains a standalone `RETURNING` keyword outside literals and comments.
@@ -1055,13 +1058,21 @@ mod tests {
             insert_target("INSERT INTO \"my_schema\".\"Orders\" (a) VALUES (?1)"),
             Some("orders".into())
         );
+        assert_eq!(
+            insert_target("INSERT INTO idc.orders(a) VALUES (?1)"),
+            Some("idc.orders".into())
+        );
         assert_eq!(insert_target("UPDATE users SET a = 1"), None);
     }
 
     #[test]
     fn returning_clause_ignores_comments_strings_and_identifiers() {
-        assert!(has_returning_clause("INSERT INTO t VALUES (?1) RETURNING id"));
-        assert!(has_returning_clause("INSERT INTO t VALUES (?1) returning *"));
+        assert!(has_returning_clause(
+            "INSERT INTO t VALUES (?1) RETURNING id"
+        ));
+        assert!(has_returning_clause(
+            "INSERT INTO t VALUES (?1) returning *"
+        ));
         assert!(!has_returning_clause(
             "INSERT INTO t (returning_url) VALUES ('returning') -- returning id"
         ));

@@ -1,0 +1,513 @@
+//! The rows of the `idc` schema.
+
+use super::db::{Cols, Entity, Tx};
+use crate::modules::subscriptions::terms::PlanBilling;
+use crate::shared::errors::{AppError, AppResult};
+use serde::{Deserialize, Serialize};
+use thorn_idc_protocol::{Inventory, Network, Report, Snapshot};
+
+#[derive(Debug, Clone)]
+pub struct Cluster {
+    pub id: i64,
+    pub agent_id: String,
+    pub token: String,
+    pub name: String,
+    pub region: String,
+    pub next_vmid: i64,
+    pub memory_percent: i64,
+    pub agent_version: Option<String>,
+    pub pve_version: Option<String>,
+    pub firewall_enabled: Option<bool>,
+    pub inventory: Inventory,
+    /// Without the instances; those have rows of their own.
+    pub usage: Report,
+    pub last_seen_at: Option<i64>,
+}
+
+impl Entity for Cluster {
+    const SELECT: &'static str = "id, agent_id, token, name, region, next_vmid, memory_percent,
+        agent_version, pve_version, firewall_enabled, inventory_json, usage_json, last_seen_at
+        FROM idc.clusters";
+
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            id: c.int()?,
+            agent_id: c.text()?,
+            token: c.text()?,
+            name: c.text()?,
+            region: c.text()?,
+            next_vmid: c.int()?,
+            memory_percent: c.int()?,
+            agent_version: c.opt_text()?,
+            pve_version: c.opt_text()?,
+            firewall_enabled: c.opt_int()?.map(|v| v != 0),
+            inventory: loose(c)?,
+            usage: loose(c)?,
+            last_seen_at: c.opt_int()?,
+        })
+    }
+}
+
+/// What an agent said: before its first word it is `{}`, and an older agent may have said it
+/// differently. The next message replaces it.
+fn loose<T: serde::de::DeserializeOwned + Default>(c: &mut Cols<'_>) -> Result<T, String> {
+    Ok(serde_json::from_str(&c.text()?).unwrap_or_default())
+}
+
+#[derive(Debug, Clone)]
+pub struct Pool {
+    pub id: i64,
+    pub cluster_id: i64,
+    pub name: String,
+    pub family: i64,
+    pub bridge: String,
+    pub vlan: Option<i64>,
+    pub prefix: i64,
+    pub gateway: Option<String>,
+    pub nameservers: Vec<String>,
+}
+
+impl Entity for Pool {
+    const SELECT: &'static str = "id, cluster_id, name, family, bridge, vlan, prefix, gateway,
+        nameservers_json FROM idc.ip_pools";
+
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            id: c.int()?,
+            cluster_id: c.int()?,
+            name: c.text()?,
+            family: c.int()?,
+            bridge: c.text()?,
+            vlan: c.opt_int()?,
+            prefix: c.int()?,
+            gateway: c.opt_text()?,
+            nameservers: c.json()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Ip {
+    pub id: i64,
+    pub pool_id: i64,
+    pub address: String,
+    pub instance_id: Option<String>,
+}
+
+impl Entity for Ip {
+    const SELECT: &'static str = "id, pool_id, address, instance_id FROM idc.ips";
+
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            id: c.int()?,
+            pool_id: c.int()?,
+            address: c.text()?,
+            instance_id: c.opt_text()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Image {
+    pub id: i64,
+    pub name: String,
+    pub template: String,
+    pub login: String,
+    pub min_disk_gb: i64,
+    pub enabled: bool,
+}
+
+impl Entity for Image {
+    const SELECT: &'static str = "id, name, template, login, min_disk_gb, enabled FROM idc.images";
+
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            id: c.int()?,
+            name: c.text()?,
+            template: c.text()?,
+            login: c.text()?,
+            min_disk_gb: c.int()?,
+            enabled: c.flag()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Product {
+    pub id: i64,
+    pub cluster_id: i64,
+    pub name: String,
+    pub description: String,
+    pub nodes: Vec<String>,
+    pub storage: Option<String>,
+    pub ipv4_pool_id: Option<i64>,
+    pub ipv6_pool_id: Option<i64>,
+    pub size: Size,
+    pub price_cents: i64,
+    pub currency: String,
+    pub billing: PlanBilling,
+    pub stock: Option<i64>,
+    pub enabled: bool,
+}
+
+impl Entity for Product {
+    const SELECT: &'static str = "id, cluster_id, name, description, nodes_json, storage,
+        ipv4_pool_id, ipv6_pool_id, cores, memory_mb, disk_gb, rate_mbps, traffic_gb,
+        snapshot_limit, price_cents, currency, billing_json, stock, enabled
+        FROM idc.products";
+
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            id: c.int()?,
+            cluster_id: c.int()?,
+            name: c.text()?,
+            description: c.text()?,
+            nodes: c.json()?,
+            storage: c.opt_text()?,
+            ipv4_pool_id: c.opt_int()?,
+            ipv6_pool_id: c.opt_int()?,
+            size: Size::read(c)?,
+            price_cents: c.int()?,
+            currency: c.text()?,
+            billing: c.json()?,
+            stock: c.opt_int()?,
+            enabled: c.flag()?,
+        })
+    }
+}
+
+/// What a customer pays for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub cores: i64,
+    pub memory_mb: i64,
+    pub disk_gb: i64,
+    pub rate_mbps: Option<i64>,
+    /// A month, both directions together.
+    pub traffic_gb: Option<i64>,
+    pub snapshot_limit: i64,
+}
+
+impl Size {
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            cores: c.int()?,
+            memory_mb: c.int()?,
+            disk_gb: c.int()?,
+            rate_mbps: c.opt_int()?,
+            traffic_gb: c.opt_int()?,
+            snapshot_limit: c.int()?,
+        })
+    }
+
+    pub fn checked(self) -> AppResult<Self> {
+        let within = |v: i64, max: i64, what: &str| {
+            if (1..=max).contains(&v) {
+                Ok(())
+            } else {
+                Err(AppError::bad_request(format!("{what}需在 1~{max} 之间")))
+            }
+        };
+        within(self.cores, 512, "CPU 核数")?;
+        within(self.memory_mb, 4 << 20, "内存（MB）")?;
+        within(self.disk_gb, 1 << 20, "硬盘（GB）")?;
+        if let Some(rate) = self.rate_mbps {
+            within(rate, 1_000_000, "带宽（Mbps）")?;
+        }
+        if let Some(traffic) = self.traffic_gb {
+            within(traffic, 10_000_000, "每月流量（GB）")?;
+        }
+        if self.memory_mb < 128 {
+            return Err(AppError::bad_request("内存至少 128 MB"));
+        }
+        if !(0..=50).contains(&self.snapshot_limit) {
+            return Err(AppError::bad_request("快照数量需在 0~50 之间"));
+        }
+        Ok(self)
+    }
+}
+
+/// Size and network a machine was last given.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Applied {
+    pub cores: i64,
+    pub memory_mb: i64,
+    pub disk_gb: i64,
+    pub network: Network,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    /// Paid for, no machine yet.
+    Waiting,
+    Creating,
+    Active,
+    /// Creating or reinstalling it did not work out.
+    Failed,
+    Deleting,
+}
+
+impl Status {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Creating => "creating",
+            Self::Active => "active",
+            Self::Failed => "failed",
+            Self::Deleting => "deleting",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Instance {
+    pub id: String,
+    pub user_id: i64,
+    pub username: String,
+    pub cluster_id: i64,
+    pub product_id: i64,
+    pub image_id: Option<i64>,
+    pub image_name: String,
+    pub name: String,
+    pub status: Status,
+    pub note: String,
+    pub vmid: Option<i64>,
+    pub node: Option<String>,
+    pub size: Size,
+    pub price_cents: i64,
+    pub currency: String,
+    pub billing: PlanBilling,
+    pub expires_at: Option<i64>,
+    pub held: bool,
+    pub login: String,
+    pub password: Option<String>,
+    pub ssh_keys: Vec<String>,
+    pub applied: Option<Applied>,
+    pub retry_at: Option<i64>,
+    pub running: bool,
+    pub suspended: bool,
+    pub reboot_required: bool,
+    pub cpu: Option<f64>,
+    pub memory_used: Option<i64>,
+    pub uptime_secs: Option<i64>,
+    pub seen_at: Option<i64>,
+    pub snapshots: Vec<Snapshot>,
+    pub traffic_used: i64,
+    pub traffic_reset_at: Option<i64>,
+    pub rx_seen: i64,
+    pub tx_seen: i64,
+    pub created_at: i64,
+}
+
+impl Entity for Instance {
+    const SELECT: &'static str = "i.id, i.user_id, COALESCE(u.username, i.username),
+        i.cluster_id, i.product_id, i.image_id, i.image_name, i.name, i.status, i.note, i.vmid,
+        i.node, i.cores, i.memory_mb, i.disk_gb, i.rate_mbps, i.traffic_gb, i.snapshot_limit,
+        i.price_cents, i.currency, i.billing_json, i.expires_at, i.held, i.login, i.password,
+        i.ssh_keys_json, i.applied_json, i.retry_at, i.running, i.suspended, i.reboot_required,
+        i.cpu, i.memory_used, i.uptime_secs, i.seen_at, i.snapshots_json, i.traffic_used,
+        i.traffic_reset_at, i.rx_seen, i.tx_seen, i.created_at
+        FROM idc.instances i LEFT JOIN users u ON u.id = i.user_id";
+
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            id: c.text()?,
+            user_id: c.int()?,
+            username: c.text()?,
+            cluster_id: c.int()?,
+            product_id: c.int()?,
+            image_id: c.opt_int()?,
+            image_name: c.text()?,
+            name: c.text()?,
+            status: match c.text()?.as_str() {
+                "waiting" => Status::Waiting,
+                "creating" => Status::Creating,
+                "active" => Status::Active,
+                "failed" => Status::Failed,
+                "deleting" => Status::Deleting,
+                other => return Err(format!("unknown status '{other}'")),
+            },
+            note: c.text()?,
+            vmid: c.opt_int()?,
+            node: c.opt_text()?,
+            size: Size::read(c)?,
+            price_cents: c.int()?,
+            currency: c.text()?,
+            billing: c.json()?,
+            expires_at: c.opt_int()?,
+            held: c.flag()?,
+            login: c.text()?,
+            password: c.opt_text()?,
+            ssh_keys: c.json()?,
+            applied: c.json()?,
+            retry_at: c.opt_int()?,
+            running: c.flag()?,
+            suspended: c.flag()?,
+            reboot_required: c.flag()?,
+            cpu: c.opt_float()?,
+            memory_used: c.opt_int()?,
+            uptime_secs: c.opt_int()?,
+            seen_at: c.opt_int()?,
+            snapshots: c.json()?,
+            traffic_used: c.int()?,
+            traffic_reset_at: c.opt_int()?,
+            rx_seen: c.int()?,
+            tx_seen: c.int()?,
+            created_at: c.int()?,
+        })
+    }
+}
+
+impl Instance {
+    pub fn expired(&self, now: i64) -> bool {
+        self.expires_at.is_some_and(|at| at <= now)
+    }
+
+    /// Whether it is over the traffic of this month.
+    pub fn out_of_traffic(&self) -> bool {
+        self.size
+            .traffic_gb
+            .is_some_and(|gb| self.traffic_used >= gb.saturating_mul(1 << 30))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct JobRow {
+    pub id: i64,
+    pub uid: String,
+    pub instance_id: String,
+    pub kind: String,
+    pub action: Option<String>,
+    pub state: String,
+    pub step: String,
+    pub error: String,
+    pub actor: String,
+    pub created_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+impl Entity for JobRow {
+    const SELECT: &'static str = "id, uid, instance_id, kind, action_json, state, step, error,
+        actor, created_at, finished_at FROM idc.jobs";
+
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            id: c.int()?,
+            uid: c.text()?,
+            instance_id: c.text()?,
+            kind: c.text()?,
+            action: c.opt_text()?,
+            state: c.text()?,
+            step: c.text()?,
+            error: c.text()?,
+            actor: c.text()?,
+            created_at: c.int()?,
+            finished_at: c.opt_int()?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Order {
+    pub id: i64,
+    pub order_no: String,
+    pub user_id: i64,
+    pub username: String,
+    pub kind: String,
+    pub product_id: Option<i64>,
+    pub instance_id: Option<String>,
+    pub title: String,
+    pub months: i64,
+    pub amount_cents: i64,
+    pub currency: String,
+    pub provider: String,
+    pub provider_trade_no: Option<String>,
+    pub status: String,
+    pub config: OrderConfig,
+    pub checkout_url: Option<String>,
+    pub instructions: Option<String>,
+    pub created_at: i64,
+    pub paid_at: Option<i64>,
+    pub coupon_code: Option<String>,
+    pub discount_cents: i64,
+}
+
+/// What the buyer chose for a new instance, or what an existing one was like.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OrderConfig {
+    pub image_id: i64,
+    pub name: String,
+    pub ssh_keys: Vec<String>,
+    /// What the amount of a renewal or an upgrade was worked out from.
+    pub basis: Option<Basis>,
+}
+
+/// An instance when it was ordered for. It may have changed by the time the money arrives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Basis {
+    /// A month, in cents.
+    pub price_cents: i64,
+    pub expires_at: i64,
+}
+
+impl Entity for Order {
+    const SELECT: &'static str = "o.id, o.order_no, o.user_id, COALESCE(u.username, o.username),
+        o.kind, o.product_id, o.instance_id, o.title, o.months, o.amount_cents, o.currency,
+        o.provider, o.provider_trade_no, o.status, o.config_json, o.checkout_url,
+        o.instructions, o.created_at, o.paid_at, o.coupon_code, o.discount_cents
+        FROM idc.orders o LEFT JOIN users u ON u.id = o.user_id";
+
+    fn read(c: &mut Cols<'_>) -> Result<Self, String> {
+        Ok(Self {
+            id: c.int()?,
+            order_no: c.text()?,
+            user_id: c.int()?,
+            username: c.text()?,
+            kind: c.text()?,
+            product_id: c.opt_int()?,
+            instance_id: c.opt_text()?,
+            title: c.text()?,
+            months: c.int()?,
+            amount_cents: c.int()?,
+            currency: c.text()?,
+            provider: c.text()?,
+            provider_trade_no: c.opt_text()?,
+            status: c.text()?,
+            config: c.json()?,
+            checkout_url: c.opt_text()?,
+            instructions: c.opt_text()?,
+            created_at: c.int()?,
+            paid_at: c.opt_int()?,
+            coupon_code: c.opt_text()?,
+            discount_cents: c.int()?,
+        })
+    }
+}
+
+macro_rules! require {
+    ($name:ident, $entity:ty, $what:literal) => {
+        pub fn $name(tx: &Tx<'_>, id: i64) -> AppResult<$entity> {
+            tx.one("WHERE id = ?1", &[id.into()])?
+                .ok_or_else(|| AppError::not_found(concat!($what, "不存在")))
+        }
+    };
+}
+
+require!(require_cluster, Cluster, "集群");
+require!(require_pool, Pool, "IP 池");
+require!(require_image, Image, "镜像");
+require!(require_product, Product, "产品");
+
+pub fn require_instance(tx: &Tx<'_>, id: &str) -> AppResult<Instance> {
+    tx.one("WHERE i.id = ?1", &[id.into()])?
+        .ok_or_else(|| AppError::not_found("云主机不存在"))
+}
+
+pub fn open_job(tx: &Tx<'_>, instance_id: &str) -> AppResult<Option<JobRow>> {
+    tx.one(
+        "WHERE instance_id = ?1 AND state = 'open'",
+        &[instance_id.into()],
+    )
+}

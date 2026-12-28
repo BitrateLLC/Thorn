@@ -3,12 +3,14 @@
 //! SQLite and PostgreSQL keep separate migration lists. PostgreSQL starts from one
 //! baseline (`migrations/postgres/0021_baseline.sql`) equal to the SQLite schema after
 //! 0021; every later migration needs a file in both lists under the same version.
+//!
+//! The `idc` schema has lists of its own, and keeps track of them in a table of its own: on
+//! SQLite it is a separate file.
 
 use crate::db::{Database, DbKind, SqlValue};
 use chrono::Utc;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
 
 pub struct Migration {
     pub version: i64,
@@ -185,6 +187,29 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0032_refresh_tokens",
         sql: include_str!("../../../migrations/0032_refresh_tokens.sql"),
     },
+    Migration {
+        version: 33,
+        name: "0033_idc_permissions",
+        sql: include_str!("../../../migrations/0033_idc_permissions.sql"),
+    },
+    Migration {
+        version: 34,
+        name: "0034_server_coupons",
+        sql: include_str!("../../../migrations/0034_server_coupons.sql"),
+    },
+];
+
+const IDC_MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_idc",
+        sql: include_str!("../../../migrations/idc/0001_idc.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_upgrades_and_coupons",
+        sql: include_str!("../../../migrations/idc/0002_upgrades_and_coupons.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -248,14 +273,60 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         name: "0032_refresh_tokens",
         sql: include_str!("../../../migrations/postgres/0032_refresh_tokens.sql"),
     },
+    Migration {
+        version: 33,
+        name: "0033_idc_permissions",
+        sql: include_str!("../../../migrations/postgres/0033_idc_permissions.sql"),
+    },
+    Migration {
+        version: 34,
+        name: "0034_server_coupons",
+        sql: include_str!("../../../migrations/postgres/0034_server_coupons.sql"),
+    },
 ];
 
-/// The migrations that apply to this database's engine.
+const IDC_POSTGRES_MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_idc",
+        sql: include_str!("../../../migrations/idc/postgres/0001_idc.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_upgrades_and_coupons",
+        sql: include_str!("../../../migrations/idc/postgres/0002_upgrades_and_coupons.sql"),
+    },
+];
+
+/// The migrations of the main schema for this database's engine.
 pub fn migrations_for(kind: DbKind) -> &'static [Migration] {
     match kind {
         DbKind::Sqlite => MIGRATIONS,
         DbKind::Postgres => POSTGRES_MIGRATIONS,
     }
+}
+
+/// The migrations of one schema, and the table that lists those that ran.
+struct Track {
+    ledger: &'static str,
+    migrations: &'static [Migration],
+}
+
+fn tracks(kind: DbKind) -> [Track; 2] {
+    let idc = match kind {
+        DbKind::Sqlite => IDC_MIGRATIONS,
+        DbKind::Postgres => IDC_POSTGRES_MIGRATIONS,
+    };
+    [
+        Track {
+            ledger: "_schema_migrations",
+            migrations: migrations_for(kind),
+        },
+        Track {
+            ledger: "idc._schema_migrations",
+            migrations: idc,
+        },
+    ]
 }
 
 fn checksum_hex(sql: &str) -> String {
@@ -272,117 +343,119 @@ fn checksum_hex(sql: &str) -> String {
 /// Returns `true` when every migration for `conn.kind()` is already recorded with a
 /// matching checksum (read-only: creates no tables and writes nothing).
 pub fn is_up_to_date(conn: &Database) -> Result<bool, String> {
-    let check_sql = match conn.kind() {
-        DbKind::Sqlite => {
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_schema_migrations'"
-        }
-        DbKind::Postgres => {
-            "SELECT 1 FROM pg_catalog.pg_class
-             WHERE relname = '_schema_migrations' AND pg_catalog.pg_table_is_visible(oid)"
-        }
-    };
-    if conn.query_one(check_sql, &[])?.is_none() {
-        return Ok(false);
-    }
-    let applied = list_applied_migrations(conn)?;
-    let applied_map: HashMap<i64, AppliedMigration> =
-        applied.into_iter().map(|m| (m.version, m)).collect();
-    for migration in migrations_for(conn.kind()) {
-        let expected_checksum = checksum_hex(migration.sql);
-        match applied_map.get(&migration.version) {
-            Some(existing) if existing.checksum != expected_checksum => {
-                return Err(format!(
-                    "migration {} ({}) checksum mismatch: db={} code={}",
-                    migration.version, migration.name, existing.checksum, expected_checksum
-                ));
+    for track in tracks(conn.kind()) {
+        let found = match conn.kind() {
+            DbKind::Sqlite => {
+                let schema = if track.ledger.starts_with("idc.") {
+                    "idc"
+                } else {
+                    "main"
+                };
+                format!(
+                    "SELECT 1 FROM {schema}.sqlite_master
+                     WHERE type = 'table' AND name = '_schema_migrations'"
+                )
             }
-            Some(_) => {}
-            None => return Ok(false),
+            DbKind::Postgres => {
+                format!("SELECT 1 WHERE to_regclass('{}') IS NOT NULL", track.ledger)
+            }
+        };
+        if conn.query_one(&found, &[])?.is_none() {
+            return Ok(false);
+        }
+        let applied = applied_in(conn, track.ledger)?;
+        for migration in track.migrations {
+            if !is_applied(migration, &applied)? {
+                return Ok(false);
+            }
         }
     }
     Ok(true)
 }
 
+/// Fails if the migration ran with another text than it has now.
+fn is_applied(migration: &Migration, applied: &[AppliedMigration]) -> Result<bool, String> {
+    let Some(existing) = applied.iter().find(|m| m.version == migration.version) else {
+        return Ok(false);
+    };
+    let expected = checksum_hex(migration.sql);
+    if existing.checksum != expected {
+        return Err(format!(
+            "migration {} ({}) checksum mismatch: db={} code={expected}",
+            migration.version, migration.name, existing.checksum
+        ));
+    }
+    Ok(true)
+}
+
+/// Brings all schemas up to date. Returns the migrations of the main one.
 pub fn run_migrations(conn: &Database) -> Result<Vec<AppliedMigration>, String> {
     let int = match conn.kind() {
         DbKind::Sqlite => "INTEGER",
         DbKind::Postgres => "BIGINT",
     };
-    conn.exec_batch(&format!(
-        "CREATE TABLE IF NOT EXISTS _schema_migrations (
-            version {int} PRIMARY KEY,
-            name TEXT NOT NULL,
-            checksum TEXT NOT NULL,
-            applied_at {int} NOT NULL
-        );"
-    ))?;
-
-    let existing_rows = conn.query(
-        "SELECT version, name, checksum, applied_at FROM _schema_migrations ORDER BY version ASC",
-        &[],
-    )?;
-    let mut applied_map: HashMap<i64, AppliedMigration> = HashMap::new();
-    for row in existing_rows {
-        let m = AppliedMigration {
-            version: row.get_i64(0)?,
-            name: row.get_string(1)?,
-            checksum: row.get_string(2)?,
-            applied_at: row.get_i64(3)?,
-        };
-        applied_map.insert(m.version, m);
+    if conn.kind() == DbKind::Postgres {
+        conn.exec_batch("CREATE SCHEMA IF NOT EXISTS idc")?;
     }
-
-    for migration in migrations_for(conn.kind()) {
-        let expected_checksum = checksum_hex(migration.sql);
-        if let Some(existing) = applied_map.get(&migration.version) {
-            if existing.checksum != expected_checksum {
-                return Err(format!(
-                    "migration {} ({}) checksum mismatch: db={} code={}",
-                    migration.version, migration.name, existing.checksum, expected_checksum
-                ));
+    for Track { ledger, migrations } in tracks(conn.kind()) {
+        conn.exec_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {ledger} (
+                version {int} PRIMARY KEY,
+                name TEXT NOT NULL,
+                checksum TEXT NOT NULL,
+                applied_at {int} NOT NULL
+            );"
+        ))?;
+        let applied = applied_in(conn, ledger)?;
+        for migration in migrations {
+            if is_applied(migration, &applied)? {
+                continue;
             }
-            continue;
+            conn.transaction(|tx| {
+                tx.exec_batch(migration.sql)?;
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {ledger} (version, name, checksum, applied_at)
+                         VALUES (?1, ?2, ?3, ?4)"
+                    ),
+                    &[
+                        SqlValue::from(migration.version),
+                        SqlValue::from(migration.name),
+                        SqlValue::from(checksum_hex(migration.sql)),
+                        SqlValue::from(Utc::now().timestamp()),
+                    ],
+                )?;
+                Ok(())
+            })?;
+            tracing::info!(
+                version = migration.version,
+                name = migration.name,
+                "applied database migration"
+            );
         }
-
-        let now = Utc::now().timestamp();
-        conn.transaction(|tx| {
-            tx.exec_batch(migration.sql)?;
-            tx.execute(
-                "INSERT INTO _schema_migrations (version, name, checksum, applied_at) VALUES (?1, ?2, ?3, ?4)",
-                &[
-                    SqlValue::from(migration.version),
-                    SqlValue::from(migration.name),
-                    SqlValue::from(expected_checksum.clone()),
-                    SqlValue::from(now),
-                ],
-            )?;
-            Ok(())
-        })?;
-        tracing::info!(
-            version = migration.version,
-            name = migration.name,
-            "applied database migration"
-        );
     }
-
     list_applied_migrations(conn)
 }
 
 pub fn list_applied_migrations(conn: &Database) -> Result<Vec<AppliedMigration>, String> {
-    let rows = conn.query(
-        "SELECT version, name, checksum, applied_at FROM _schema_migrations ORDER BY version ASC",
+    applied_in(conn, "_schema_migrations")
+}
+
+fn applied_in(conn: &Database, ledger: &str) -> Result<Vec<AppliedMigration>, String> {
+    conn.query(
+        &format!("SELECT version, name, checksum, applied_at FROM {ledger} ORDER BY version ASC"),
         &[],
-    )?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        out.push(AppliedMigration {
+    )?
+    .iter()
+    .map(|row| {
+        Ok(AppliedMigration {
             version: row.get_i64(0)?,
             name: row.get_string(1)?,
             checksum: row.get_string(2)?,
             applied_at: row.get_i64(3)?,
-        });
-    }
-    Ok(out)
+        })
+    })
+    .collect()
 }
 
 #[cfg(test)]

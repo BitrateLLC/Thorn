@@ -44,6 +44,14 @@ pub const TABLES: &[&str] = &[
     "mail_campaigns",
     "mail_log",
     "mail_subscribers",
+    "idc.clusters",
+    "idc.ip_pools",
+    "idc.images",
+    "idc.products",
+    "idc.instances",
+    "idc.ips",
+    "idc.jobs",
+    "idc.orders",
 ];
 
 /// Filled by the PostgreSQL migrations themselves; the source's own rows replace them.
@@ -83,7 +91,8 @@ pub fn copy_sqlite_to_postgres(
     // (wrong file, unknown tables, or non-empty target) leaves both databases untouched.
     let src_tables: Vec<String> = src
         .query(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            "SELECT name FROM main.sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
             &[],
         )?
         .iter()
@@ -107,8 +116,11 @@ pub fn copy_sqlite_to_postgres(
     if !replace {
         let existing_dst: HashSet<String> = dst
             .query(
-                "SELECT c.relname FROM pg_catalog.pg_class c
-                 WHERE c.relkind IN ('r', 'p') AND pg_catalog.pg_table_is_visible(c.oid)",
+                "SELECT CASE WHEN n.nspname = 'idc' THEN 'idc.' || c.relname ELSE c.relname END
+                 FROM pg_catalog.pg_class c
+                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                 WHERE c.relkind IN ('r', 'p')
+                   AND (n.nspname = 'idc' OR pg_catalog.pg_table_is_visible(c.oid))",
                 &[],
             )?
             .iter()
@@ -164,9 +176,12 @@ pub fn copy_sqlite_to_postgres(
         // Exclusive read snapshot on the source (BEGIN IMMEDIATE when writable, BEGIN when read-only).
         src.transaction(|stx| {
             for &table in TABLES {
+                let (schema, name) = table.split_once('.').unwrap_or(("main", table));
                 let columns: Vec<String> = stx
                     .query(
-                        &format!("SELECT name FROM pragma_table_info('{table}') ORDER BY cid"),
+                        &format!(
+                            "SELECT name FROM pragma_table_info('{name}', '{schema}') ORDER BY cid"
+                        ),
                         &[],
                     )?
                     .iter()
@@ -174,15 +189,12 @@ pub fn copy_sqlite_to_postgres(
                     .collect::<Result<_, _>>()?;
                 let mut target: Vec<String> = tx
                     .query(
-                        "SELECT a.attname
-                         FROM pg_catalog.pg_class c
-                         JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
-                         WHERE c.relname = ?1
-                           AND c.relkind IN ('r', 'p')
-                           AND pg_catalog.pg_table_is_visible(c.oid)
-                           AND a.attnum > 0
-                           AND NOT a.attisdropped",
-                        &[SqlValue::from(table)],
+                        &format!(
+                            "SELECT attname FROM pg_catalog.pg_attribute
+                             WHERE attrelid = '{table}'::regclass AND attnum > 0
+                               AND NOT attisdropped"
+                        ),
+                        &[],
                     )?
                     .iter()
                     .map(|r| r.get_string(0))
@@ -321,7 +333,10 @@ mod tests {
         run_migrations(&db).unwrap();
         let mut tables: Vec<String> = db
             .query(
-                "SELECT name FROM sqlite_master WHERE type = 'table'
+                "SELECT name FROM main.sqlite_master WHERE type = 'table'
+                   AND name NOT LIKE 'sqlite_%' AND name <> '_schema_migrations'
+                 UNION ALL
+                 SELECT 'idc.' || name FROM idc.sqlite_master WHERE type = 'table'
                    AND name NOT LIKE 'sqlite_%' AND name <> '_schema_migrations'",
                 &[],
             )
