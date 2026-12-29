@@ -3,7 +3,7 @@ import type { IdcSize } from '@thorn/api/models'
 import FormField from '@thorn/ui/FormField.vue'
 import NumberInput from '@thorn/ui/NumberInput.vue'
 
-/** 云主机的配置：CPU、内存、硬盘、带宽、流量、快照 */
+/** 云主机的配置：CPU、内存、硬盘、带宽、流量、快照、备份和各项限制 */
 const size = defineModel<IdcSize>({ required: true })
 withDefaults(defineProps<{ minDisk?: number }>(), { minDisk: 1 })
 </script>
@@ -34,5 +34,19 @@ withDefaults(defineProps<{ minDisk?: number }>(), { minDisk: 1 })
         <FormField label="快照数量" for="size-snapshots" required>
             <NumberInput id="size-snapshots" v-model="size.snapshot_limit" :max="50" unit="个" />
         </FormField>
+        <div class="col-span-full grid grid-cols-2 gap-3.5 sm:grid-cols-4">
+            <FormField label="备份数量" for="size-backups" required>
+                <NumberInput id="size-backups" v-model="size.backup_limit" :max="50" unit="个" />
+            </FormField>
+            <FormField label="CPU 上限" for="size-cpu">
+                <NumberInput id="size-cpu" v-model="size.cpu_percent" :min="1" :max="100" optional unit="%" />
+            </FormField>
+            <FormField label="硬盘 IOPS" for="size-iops">
+                <NumberInput id="size-iops" v-model="size.disk_iops" :min="10" optional />
+            </FormField>
+            <FormField label="硬盘读写" for="size-mbps">
+                <NumberInput id="size-mbps" v-model="size.disk_mbps" :min="1" optional unit="MB/s" />
+            </FormField>
+        </div>
     </div>
 </template>

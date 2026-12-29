@@ -1,13 +1,14 @@
 //! What there is to sell: clusters, addresses, images and products.
 
+use super::capacity::Market;
 use super::contracts::*;
-use super::db::{Cols, Entity, Tx, json};
 use super::entities::*;
-use super::{Idc, now};
+use super::{Idc, addresses, now, provision};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{generate_machine_token, generate_uuid_v4};
 use crate::shared::text::{optional_text, required_text};
-use std::collections::HashMap;
+use crate::shared::tx::{Cols, Entity, Tx, json};
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use thorn_data::SqlValue;
 use thorn_idc_protocol::Cidr;
@@ -48,6 +49,11 @@ impl Idc {
         if !(1..=100_000).contains(&settings.throttle_mbps) {
             return Err(AppError::bad_request("限速需在 1~100000 Mbps 之间"));
         }
+        let hours = 0..=24 * 365;
+        if !hours.contains(&settings.cancel_after_hours) || !hours.contains(&settings.ip_rest_hours)
+        {
+            return Err(AppError::bad_request("小时数需在 0~8760 之间"));
+        }
         self.tx(|tx| {
             tx.run(
                 "INSERT INTO system_settings (key, value, updated_at) VALUES ('idc', ?1, ?2)
@@ -70,6 +76,8 @@ impl Idc {
             Ok(clusters
                 .into_iter()
                 .map(|c| ClusterView {
+                    update: self.update_for(&c),
+                    upgrade: self.upgrade_state(c.id),
                     online: self.hub.is_online(c.id),
                     instances: used.get(&c.id).copied().unwrap_or(0),
                     id: c.id,
@@ -79,6 +87,10 @@ impl Idc {
                     region: c.region,
                     next_vmid: c.next_vmid,
                     memory_percent: c.memory_percent,
+                    disk_percent: c.disk_percent,
+                    backup_storage: c.backup_storage,
+                    rescue_iso: c.rescue_iso,
+                    features: c.features,
                     agent_version: c.agent_version,
                     pve_version: c.pve_version,
                     firewall_enabled: c.firewall_enabled,
@@ -101,12 +113,18 @@ impl Idc {
         if !(10..=1000).contains(&req.memory_percent) {
             return Err(AppError::bad_request("内存可分配比例需在 10%~1000% 之间"));
         }
+        if !(10..=1000).contains(&req.disk_percent) {
+            return Err(AppError::bad_request("硬盘可分配比例需在 10%~1000% 之间"));
+        }
+        let chosen = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
+        let (backup_storage, rescue_iso) = (chosen(req.backup_storage), chosen(req.rescue_iso));
         let id = self.tx(|tx| {
             let Some(id) = id else {
                 return tx.insert(
                     "INSERT INTO idc.clusters (agent_id, token, name, region, next_vmid,
-                         memory_percent, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+                         memory_percent, created_at, updated_at, disk_percent, backup_storage,
+                         rescue_iso)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)",
                     &[
                         generate_uuid_v4().into(),
                         generate_machine_token().into(),
@@ -115,6 +133,9 @@ impl Idc {
                         req.next_vmid.into(),
                         req.memory_percent.into(),
                         now().into(),
+                        req.disk_percent.into(),
+                        backup_storage.into(),
+                        rescue_iso.into(),
                     ],
                 );
             };
@@ -123,7 +144,8 @@ impl Idc {
             }
             tx.run(
                 "UPDATE idc.clusters SET name = ?2, region = ?3, next_vmid = ?4,
-                     memory_percent = ?5, updated_at = ?6 WHERE id = ?1",
+                     memory_percent = ?5, updated_at = ?6, disk_percent = ?7,
+                     backup_storage = ?8, rescue_iso = ?9 WHERE id = ?1",
                 &[
                     id.into(),
                     name.into(),
@@ -131,6 +153,9 @@ impl Idc {
                     req.next_vmid.into(),
                     req.memory_percent.into(),
                     now().into(),
+                    req.disk_percent.into(),
+                    backup_storage.into(),
+                    rescue_iso.into(),
                 ],
             )?;
             Ok(id)
@@ -201,6 +226,7 @@ impl Idc {
                         network: network.map(|n| n.to_string()),
                         gateway: p.gateway,
                         nameservers: p.nameservers,
+                        nat: p.nat,
                     })
                 })
                 .collect()
@@ -249,14 +275,20 @@ impl Idc {
                     .map_err(|_| AppError::bad_request(format!("DNS 地址 {s} 不正确")))
             })
             .collect::<AppResult<Vec<_>>>()?;
+        let nat = addresses::checked_nat(req.nat, family)?;
+        let (nat_ip, nat_first, nat_ports) = match nat.clone() {
+            Some(nat) => (Some(nat.ip), Some(nat.first_port), Some(nat.ports)),
+            None => (None, None, None),
+        };
         let id = self.tx(|tx| {
             require_cluster(tx, req.cluster_id)?;
             let vlan = req.vlan;
             let Some(id) = id else {
                 let id = tx.insert(
                     "INSERT INTO idc.ip_pools (cluster_id, name, family, bridge, vlan, prefix,
-                         gateway, nameservers_json, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                         gateway, nameservers_json, created_at, updated_at, nat_ip,
+                         nat_first_port, nat_ports)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10, ?11, ?12)",
                     &[
                         req.cluster_id.into(),
                         name.into(),
@@ -267,14 +299,31 @@ impl Idc {
                         gateway.clone().into(),
                         json(&nameservers),
                         now().into(),
+                        nat_ip.into(),
+                        nat_first.into(),
+                        nat_ports.into(),
                     ],
                 )?;
                 add_addresses(tx, &require_pool(tx, id)?, network, &req.addresses)?;
+                addresses::allot_ports(tx, id)?;
                 return Ok(id);
             };
             let old = require_pool(tx, id)?;
             if (old.cluster_id, old.family) != (req.cluster_id, family) {
                 return Err(AppError::bad_request("已有 IP 池不能换集群或 IP 版本"));
+            }
+            if old.nat != nat {
+                let used = tx.count(
+                    "SELECT COUNT(instance_id) FROM idc.ips WHERE pool_id = ?1",
+                    &[id.into()],
+                )?;
+                refuse_if(used, |n| {
+                    format!("还有 {n} 台云主机在用，不能改公网 IP 和端口")
+                })?;
+                tx.run(
+                    "UPDATE idc.ips SET nat_port = NULL WHERE pool_id = ?1",
+                    &[id.into()],
+                )?;
             }
             let outside: Vec<Ip> = tx.list("WHERE pool_id = ?1", &[id.into()])?;
             if let Some(ip) = outside.iter().find(|ip| !contains(network, &ip.address)) {
@@ -285,7 +334,8 @@ impl Idc {
             }
             tx.run(
                 "UPDATE idc.ip_pools SET name = ?2, bridge = ?3, vlan = ?4, prefix = ?5,
-                     gateway = ?6, nameservers_json = ?7, updated_at = ?8 WHERE id = ?1",
+                     gateway = ?6, nameservers_json = ?7, updated_at = ?8, nat_ip = ?9,
+                     nat_first_port = ?10, nat_ports = ?11 WHERE id = ?1",
                 &[
                     id.into(),
                     name.into(),
@@ -295,8 +345,12 @@ impl Idc {
                     gateway.clone().into(),
                     json(&nameservers),
                     now().into(),
+                    nat_ip.into(),
+                    nat_first.into(),
+                    nat_ports.into(),
                 ],
             )?;
+            addresses::allot_ports(tx, id)?;
             let products: Vec<Product> =
                 tx.list("WHERE ipv4_pool_id = ?1 OR ipv6_pool_id = ?1", &[id.into()])?;
             for p in products {
@@ -334,7 +388,13 @@ impl Idc {
     pub fn addresses(&self, pool_id: i64) -> AppResult<Vec<AddressView>> {
         self.tx(|tx| {
             require_pool(tx, pool_id)?;
-            tx.list::<AddressView>("WHERE a.pool_id = ?1 ORDER BY a.id", &[pool_id.into()])
+            let rest = load_settings(tx)?.ip_rest_hours * 3600;
+            let mut list =
+                tx.list::<AddressView>("WHERE a.pool_id = ?1 ORDER BY a.id", &[pool_id.into()])?;
+            for ip in &mut list {
+                ip.rests_until = ip.rests_until.map(|at| at + rest).filter(|&at| at > now());
+            }
+            Ok(list)
         })
     }
 
@@ -349,7 +409,9 @@ impl Idc {
                     prefix: pool.prefix as u8,
                 },
             };
-            add_addresses(tx, &pool, network, &req.addresses)
+            let added = add_addresses(tx, &pool, network, &req.addresses)?;
+            addresses::allot_ports(tx, pool_id)?;
+            Ok(added)
         })?;
         self.changed(None);
         Ok(added)
@@ -383,6 +445,8 @@ impl Idc {
                     login: i.login,
                     min_disk_gb: i.min_disk_gb,
                     enabled: i.enabled,
+                    container: i.container,
+                    windows: i.windows,
                 })
                 .collect())
         })
@@ -390,7 +454,10 @@ impl Idc {
 
     pub fn save_image(&self, id: Option<i64>, req: SaveImageReq) -> AppResult<i64> {
         let name = required_text(&req.name, "名称", NAME_MAX)?;
-        let template = required_text(&req.template, "模板", 128)?;
+        let template = required_text(&req.template, "模板", 255)?;
+        if req.container && req.windows {
+            return Err(AppError::bad_request("容器不能装 Windows"));
+        }
         let login = required_text(&req.login, "登录用户", 32)?;
         if !login
             .bytes()
@@ -408,12 +475,14 @@ impl Idc {
             req.min_disk_gb.into(),
             req.enabled.into(),
             now().into(),
+            req.container.into(),
+            req.windows.into(),
         ];
         let id = self.tx(|tx| match id {
             None => tx.insert(
                 "INSERT INTO idc.images (name, template, login, min_disk_gb, enabled,
-                     created_at, updated_at, sort_order)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6,
+                     created_at, updated_at, container, windows, sort_order)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8,
                          (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM idc.images))",
                 &params,
             ),
@@ -422,7 +491,8 @@ impl Idc {
                 params.push(id.into());
                 tx.run(
                     "UPDATE idc.images SET name = ?1, template = ?2, login = ?3,
-                         min_disk_gb = ?4, enabled = ?5, updated_at = ?6 WHERE id = ?7",
+                         min_disk_gb = ?4, enabled = ?5, updated_at = ?6, container = ?7,
+                         windows = ?8 WHERE id = ?9",
                     &params,
                 )?;
                 Ok(id)
@@ -459,10 +529,15 @@ impl Idc {
         self.tx(|tx| {
             let used = instances_by_product(tx)?;
             let products: Vec<Product> = tx.list("ORDER BY sort_order, id", &[])?;
+            let clusters: Vec<Cluster> = tx.list("", &[])?;
+            let full = full_ones(tx, &clusters, &products)?;
             Ok(products
                 .into_iter()
                 .map(|p| ProductView {
                     instances: used.get(&p.id).copied().unwrap_or(0),
+                    full: full.contains(&p.id),
+                    container: p.container,
+                    packs: p.packs,
                     id: p.id,
                     cluster_id: p.cluster_id,
                     name: p.name,
@@ -497,6 +572,10 @@ impl Idc {
             return Err(AppError::bad_request("库存不能小于 0"));
         }
         let storage = req.storage.filter(|s| !s.trim().is_empty());
+        if req.container && storage.is_none() {
+            return Err(AppError::bad_request("容器产品需要选择存储"));
+        }
+        let packs = checked_packs(req.packs)?;
         let mut params: Vec<SqlValue> = vec![
             req.cluster_id.into(),
             name.into(),
@@ -517,6 +596,12 @@ impl Idc {
             req.stock.into(),
             req.enabled.into(),
             now().into(),
+            size.cpu_percent.into(),
+            size.disk_iops.into(),
+            size.disk_mbps.into(),
+            size.backup_limit.into(),
+            req.container.into(),
+            json(&packs),
         ];
         let id = self.tx(|tx| {
             require_cluster(tx, req.cluster_id)?;
@@ -526,9 +611,10 @@ impl Idc {
                     "INSERT INTO idc.products (cluster_id, name, description, nodes_json, storage,
                          ipv4_pool_id, ipv6_pool_id, cores, memory_mb, disk_gb, rate_mbps,
                          traffic_gb, snapshot_limit, price_cents, currency, billing_json, stock,
-                         enabled, created_at, updated_at, sort_order)
+                         enabled, created_at, updated_at, cpu_percent, disk_iops, disk_mbps,
+                         backup_limit, container, packs_json, sort_order)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                             ?16, ?17, ?18, ?19, ?19,
+                             ?16, ?17, ?18, ?19, ?19, ?20, ?21, ?22, ?23, ?24, ?25,
                              (SELECT COALESCE(MAX(sort_order), 0) + 1 FROM idc.products))",
                     &params,
                 );
@@ -539,14 +625,21 @@ impl Idc {
                     format!("已有 {n} 台云主机，不能换集群")
                 })?;
             }
+            if old.container != req.container {
+                refuse_if(count_instances(tx, id)?, |n| {
+                    format!("已有 {n} 台云主机，不能在虚拟机和容器之间切换")
+                })?;
+            }
             params.push(id.into());
             tx.run(
                 "UPDATE idc.products SET cluster_id = ?1, name = ?2, description = ?3,
                      nodes_json = ?4, storage = ?5, ipv4_pool_id = ?6, ipv6_pool_id = ?7,
                      cores = ?8, memory_mb = ?9, disk_gb = ?10, rate_mbps = ?11,
                      traffic_gb = ?12, snapshot_limit = ?13, price_cents = ?14, currency = ?15,
-                     billing_json = ?16, stock = ?17, enabled = ?18, updated_at = ?19
-                 WHERE id = ?20",
+                     billing_json = ?16, stock = ?17, enabled = ?18, updated_at = ?19,
+                     cpu_percent = ?20, disk_iops = ?21, disk_mbps = ?22, backup_limit = ?23,
+                     container = ?24, packs_json = ?25
+                 WHERE id = ?26",
                 &params,
             )?;
             Ok(id)
@@ -585,16 +678,20 @@ impl Idc {
             let clusters: Vec<Cluster> = tx.list("", &[])?;
             let products: Vec<Product> =
                 tx.list("WHERE enabled = 1 ORDER BY sort_order, id", &[])?;
+            let full = full_ones(tx, &clusters, &products)?;
             let mut shown = Vec::new();
             for p in products {
                 let Some(cluster) = clusters.iter().find(|c| c.id == p.cluster_id) else {
                     continue;
                 };
+                let v4 = p.ipv4_pool_id.map(|id| require_pool(tx, id)).transpose()?;
                 shown.push(StoreProduct {
-                    sold_out: places_left(tx, &p)?.is_some_and(|left| left <= 0),
+                    sold_out: full.contains(&p.id),
+                    container: p.container,
+                    nat_ports: v4.and_then(|pool| pool.nat).map(|nat| nat.ports),
                     image_ids: images
                         .iter()
-                        .filter(|i| fits(i, &p.size, cluster))
+                        .filter(|i| goes_with(i, &p, cluster))
                         .map(|i| i.id)
                         .collect(),
                     region: cluster.region.clone(),
@@ -617,6 +714,8 @@ impl Idc {
                         id: i.id,
                         name: i.name,
                         min_disk_gb: i.min_disk_gb,
+                        container: i.container,
+                        windows: i.windows,
                     })
                     .collect(),
             })
@@ -625,8 +724,8 @@ impl Idc {
 }
 
 impl Entity for AddressView {
-    const SELECT: &'static str = "a.id, a.address, a.instance_id, i.name
-        FROM idc.ips a LEFT JOIN idc.instances i ON i.id = a.instance_id";
+    const SELECT: &'static str = "a.id, a.address, a.instance_id, i.name, a.nat_port,
+        a.released_at FROM idc.ips a LEFT JOIN idc.instances i ON i.id = a.instance_id";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
         Ok(Self {
@@ -634,6 +733,9 @@ impl Entity for AddressView {
             address: c.text()?,
             instance_id: c.opt_text()?,
             instance_name: c.opt_text()?,
+            nat_port: c.opt_int()?,
+            // Until the caller adds how long that takes.
+            rests_until: c.opt_int()?,
         })
     }
 }
@@ -646,14 +748,22 @@ pub(super) fn load_settings(tx: &Tx<'_>) -> AppResult<IdcSettings> {
     })
 }
 
+fn goes_with(image: &Image, product: &Product, cluster: &Cluster) -> bool {
+    image.container == product.container && fits(image, &product.size, cluster)
+}
+
 /// Whether the image can run in an instance of this size on this cluster.
 pub(super) fn fits(image: &Image, size: &Size, cluster: &Cluster) -> bool {
+    let small_enough = |template: &thorn_idc_protocol::Template| {
+        template.name == image.template && i64::from(template.disk_gb) <= size.disk_gb
+    };
+    let mut templates = cluster.inventory.templates.iter();
     image.min_disk_gb <= size.disk_gb
-        && cluster
-            .inventory
-            .templates
-            .iter()
-            .any(|t| t.name == image.template && i64::from(t.disk_gb) <= size.disk_gb)
+        && if image.container {
+            provision::in_stock(image, cluster)
+        } else {
+            templates.any(small_enough)
+        }
 }
 
 fn instances_by_product(tx: &Tx<'_>) -> AppResult<HashMap<i64, i64>> {
@@ -668,6 +778,58 @@ fn count_instances(tx: &Tx<'_>, product_id: i64) -> AppResult<i64> {
         "SELECT COUNT(*) FROM idc.instances WHERE product_id = ?1",
         &[product_id.into()],
     )
+}
+
+/// The products of which none can be sold right now.
+fn full_ones(tx: &Tx<'_>, clusters: &[Cluster], products: &[Product]) -> AppResult<HashSet<i64>> {
+    let images: Vec<Image> = tx.list("WHERE enabled = 1", &[])?;
+    let mut full = HashSet::new();
+    for cluster in clusters {
+        let mine: Vec<&Product> = products
+            .iter()
+            .filter(|p| p.cluster_id == cluster.id)
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        let market = Market::open(tx, cluster)?;
+        for product in mine {
+            let mut there = false;
+            if places_left(tx, product)?.is_none_or(|left| left > 0) {
+                for image in images.iter().filter(|i| goes_with(i, product, cluster)) {
+                    there |= market.has(tx, product, image)?;
+                }
+            }
+            if !there {
+                full.insert(product.id);
+            }
+        }
+    }
+    Ok(full)
+}
+
+/// Whether one more can be sold, made from this image.
+pub(super) fn is_available(tx: &Tx<'_>, product: &Product, image: &Image) -> AppResult<bool> {
+    if places_left(tx, product)?.is_some_and(|left| left <= 0) {
+        return Ok(false);
+    }
+    let cluster = require_cluster(tx, product.cluster_id)?;
+    Market::open(tx, &cluster)?.has(tx, product, image)
+}
+
+fn checked_packs(mut packs: Vec<Pack>) -> AppResult<Vec<Pack>> {
+    let fine =
+        |p: &Pack| (1..=1_000_000).contains(&p.gb) && (1..=10_000_000_000).contains(&p.price_cents);
+    if packs.len() > 10 || !packs.iter().all(fine) {
+        return Err(AppError::bad_request(
+            "流量包最多 10 个，流量和价格都要大于 0",
+        ));
+    }
+    packs.sort_by_key(|p| p.gb);
+    if packs.windows(2).any(|two| two[0].gb == two[1].gb) {
+        return Err(AppError::bad_request("流量包的大小不能重复"));
+    }
+    Ok(packs)
 }
 
 /// How many more may be sold; `None` for any number.
@@ -705,7 +867,7 @@ fn check_pools(tx: &Tx<'_>, cluster_id: i64, v4: Option<i64>, v6: Option<i64>) -
 }
 
 /// The network of a pool is not kept; its gateway or an address in it tells.
-fn network_of_pool(tx: &Tx<'_>, pool: &Pool) -> AppResult<Option<Cidr>> {
+pub(super) fn network_of_pool(tx: &Tx<'_>, pool: &Pool) -> AppResult<Option<Cidr>> {
     let known = match &pool.gateway {
         Some(gateway) => Some(gateway.clone()),
         None => tx.text(

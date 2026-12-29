@@ -36,6 +36,8 @@ async function run(action: () => Promise<unknown>) {
     }
 }
 
+const resting = (a: IdcAddressView) => a.rests_until !== null && a.rests_until * 1000 > Date.now()
+
 async function add() {
     await run(async () => {
         const { added } = await idcApi.addAddresses(props.pool!.id, input.value)
@@ -73,8 +75,11 @@ watch(
         <ul class="max-h-[50vh] divide-y divide-base-300/50 overflow-y-auto text-[13px]">
             <li v-for="a in addresses" :key="a.id" class="flex h-10 items-center gap-3 px-1">
                 <span class="num">{{ a.address }}</span>
+                <span v-if="a.nat_port !== null && pool?.nat" class="num text-[12px] text-base-content/50">
+                    {{ a.nat_port }}-{{ a.nat_port + pool.nat.ports - 1 }}
+                </span>
                 <span class="ml-auto truncate" :class="a.instance_id ? '' : 'text-base-content/45'">
-                    {{ a.instance_id ? a.instance_name : '空闲' }}
+                    {{ a.instance_id ? a.instance_name : resting(a) ? '刚收回' : '空闲' }}
                 </span>
                 <button
                     v-if="can('idc:update')"

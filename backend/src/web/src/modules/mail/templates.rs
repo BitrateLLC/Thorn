@@ -21,15 +21,27 @@ pub enum SystemMail {
     TicketReply,
     InstanceReady,
     InstanceExpiry,
+    InstanceStopped,
+    InstanceDeleteSoon,
+    InstanceDeleted,
+    InstanceSlowed,
+    RenewFailed,
 }
 
-pub const SYSTEM_MAILS: [SystemMail; 5] = [
+pub const SYSTEM_MAILS: [SystemMail; 10] = [
     SystemMail::Code,
     SystemMail::Expiry,
     SystemMail::TicketReply,
     SystemMail::InstanceReady,
     SystemMail::InstanceExpiry,
+    SystemMail::InstanceStopped,
+    SystemMail::InstanceDeleteSoon,
+    SystemMail::InstanceDeleted,
+    SystemMail::InstanceSlowed,
+    SystemMail::RenewFailed,
 ];
+
+const INSTANCE: VariableView = var("instance", "云主机名称", "web-1");
 
 const fn var(name: &'static str, label: &'static str, sample: &'static str) -> VariableView {
     VariableView {
@@ -50,6 +62,11 @@ impl SystemMail {
             Self::TicketReply => "ticket_reply",
             Self::InstanceReady => "instance_ready",
             Self::InstanceExpiry => "instance_expiry",
+            Self::InstanceStopped => "instance_stopped",
+            Self::InstanceDeleteSoon => "instance_delete_soon",
+            Self::InstanceDeleted => "instance_deleted",
+            Self::InstanceSlowed => "instance_slowed",
+            Self::RenewFailed => "renew_failed",
         }
     }
 
@@ -67,6 +84,11 @@ impl SystemMail {
             Self::TicketReply => "工单回复通知",
             Self::InstanceReady => "云主机开通通知",
             Self::InstanceExpiry => "云主机到期提醒",
+            Self::InstanceStopped => "云主机停用通知",
+            Self::InstanceDeleteSoon => "云主机删除提醒",
+            Self::InstanceDeleted => "云主机删除通知",
+            Self::InstanceSlowed => "云主机流量用完通知",
+            Self::RenewFailed => "自动续费失败通知",
         }
     }
 
@@ -94,7 +116,7 @@ impl SystemMail {
             Self::InstanceReady => vec![
                 SITE,
                 NAME,
-                var("instance", "云主机名称", "web-1"),
+                INSTANCE,
                 var("image", "系统", "Debian 12"),
                 var("ip", "IP 地址", "192.0.2.10"),
                 var("login", "登录用户", "root"),
@@ -102,9 +124,37 @@ impl SystemMail {
             Self::InstanceExpiry => vec![
                 SITE,
                 NAME,
-                var("instance", "云主机名称", "web-1"),
+                INSTANCE,
                 var("expires_at", "到期时间", "2030-01-01 12:00"),
                 var("days", "剩余天数", "3"),
+            ],
+            Self::InstanceStopped => vec![
+                SITE,
+                NAME,
+                INSTANCE,
+                var("expires_at", "到期时间", "2030-01-01 12:00"),
+                var("keep", "数据保留说明", "数据保留到 2030-01-08 12:00"),
+            ],
+            Self::InstanceDeleteSoon => vec![
+                SITE,
+                NAME,
+                INSTANCE,
+                var("delete_at", "删除时间", "2030-01-08 12:00"),
+            ],
+            Self::InstanceDeleted => vec![SITE, NAME, INSTANCE],
+            Self::InstanceSlowed => vec![
+                SITE,
+                NAME,
+                INSTANCE,
+                var("traffic", "本月流量", "1000 GB"),
+                var("reset_at", "流量重置时间", "2030-01-01 12:00"),
+            ],
+            Self::RenewFailed => vec![
+                SITE,
+                NAME,
+                INSTANCE,
+                var("amount", "续费金额", "30.00 CNY"),
+                var("expires_at", "到期时间", "2030-01-01 12:00"),
             ],
         }
     }
@@ -135,6 +185,26 @@ impl SystemMail {
             Self::InstanceExpiry => (
                 "【{{site}}】云主机「{{instance}}」将在 {{days}} 天后到期",
                 "{{name}}：\n\n你的云主机「{{instance}}」将于 {{expires_at}} 到期（剩余约 {{days}} 天）。\n到期后会关机停用，请及时续费。\n\n—— {{site}}\n",
+            ),
+            Self::InstanceStopped => (
+                "【{{site}}】云主机「{{instance}}」已到期停用",
+                "{{name}}：\n\n你的云主机「{{instance}}」已于 {{expires_at}} 到期，现在已经关机停用。\n{{keep}}，续费后会自动恢复运行。\n\n—— {{site}}\n",
+            ),
+            Self::InstanceDeleteSoon => (
+                "【{{site}}】云主机「{{instance}}」即将删除",
+                "{{name}}：\n\n你的云主机「{{instance}}」到期后一直没有续费，将于 {{delete_at}} 删除。\n删除后数据和备份都无法找回，需要保留请尽快续费。\n\n—— {{site}}\n",
+            ),
+            Self::InstanceDeleted => (
+                "【{{site}}】云主机「{{instance}}」已删除",
+                "{{name}}：\n\n你的云主机「{{instance}}」到期后没有续费，现已删除，数据无法找回。\n\n—— {{site}}\n",
+            ),
+            Self::InstanceSlowed => (
+                "【{{site}}】云主机「{{instance}}」本月流量已用完",
+                "{{name}}：\n\n你的云主机「{{instance}}」本月的 {{traffic}} 流量已经用完，网速会受限，{{reset_at}} 恢复。\n\n—— {{site}}\n",
+            ),
+            Self::RenewFailed => (
+                "【{{site}}】余额不足，云主机「{{instance}}」没有自动续费",
+                "{{name}}：\n\n你的云主机「{{instance}}」续费需要 {{amount}}，余额不够，没有续上。\n它将于 {{expires_at}} 到期，充值后会自动再试。\n\n—— {{site}}\n",
             ),
         };
         MailContent {

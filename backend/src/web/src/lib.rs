@@ -157,6 +157,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::agent::controller::routes())
         .merge(modules::iam::controller::routes())
         .merge(modules::idc::controller::routes())
+        .merge(modules::balance::controller::routes())
         .merge(modules::signin::controller::routes())
         .merge(modules::turnstile::controller::routes())
         .merge(modules::system::controller::routes())

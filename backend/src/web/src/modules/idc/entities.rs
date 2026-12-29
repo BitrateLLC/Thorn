@@ -1,10 +1,13 @@
 //! The rows of the `idc` schema.
 
-use super::db::{Cols, Entity, Tx};
 use crate::modules::subscriptions::terms::PlanBilling;
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::tx::{Cols, Entity, Tx};
 use serde::{Deserialize, Serialize};
-use thorn_idc_protocol::{Inventory, Network, Report, Snapshot};
+use thorn_idc_protocol::{Backup, Firewall, Inventory, Limits, Network, Report, Rule, Snapshot};
+
+/// Not listed for so long, a machine counts as gone.
+pub const MISSING_AFTER_SECS: i64 = 300;
 
 #[derive(Debug, Clone)]
 pub struct Cluster {
@@ -15,6 +18,7 @@ pub struct Cluster {
     pub region: String,
     pub next_vmid: i64,
     pub memory_percent: i64,
+    pub disk_percent: i64,
     pub agent_version: Option<String>,
     pub pve_version: Option<String>,
     pub firewall_enabled: Option<bool>,
@@ -22,11 +26,29 @@ pub struct Cluster {
     /// Without the instances; those have rows of their own.
     pub usage: Report,
     pub last_seen_at: Option<i64>,
+    /// What its agent can do beyond the first release.
+    pub features: Vec<String>,
+    pub backup_storage: Option<String>,
+    /// Disc image that machines in trouble start from.
+    pub rescue_iso: Option<String>,
+}
+
+impl Cluster {
+    pub fn can(&self, feature: &str) -> bool {
+        self.features.iter().any(|f| f == feature)
+    }
+
+    /// Whether the agent lists this storage as one that all nodes share.
+    pub fn is_shared(&self, storage: &str) -> bool {
+        let mut storages = self.inventory.storages.iter();
+        storages.any(|s| s.name == storage && s.shared)
+    }
 }
 
 impl Entity for Cluster {
     const SELECT: &'static str = "id, agent_id, token, name, region, next_vmid, memory_percent,
-        agent_version, pve_version, firewall_enabled, inventory_json, usage_json, last_seen_at
+        disk_percent, agent_version, pve_version, firewall_enabled, inventory_json, usage_json,
+        last_seen_at, features_json, backup_storage, rescue_iso
         FROM idc.clusters";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
@@ -38,12 +60,16 @@ impl Entity for Cluster {
             region: c.text()?,
             next_vmid: c.int()?,
             memory_percent: c.int()?,
+            disk_percent: c.int()?,
             agent_version: c.opt_text()?,
             pve_version: c.opt_text()?,
             firewall_enabled: c.opt_int()?.map(|v| v != 0),
             inventory: loose(c)?,
             usage: loose(c)?,
             last_seen_at: c.opt_int()?,
+            features: loose(c)?,
+            backup_storage: c.opt_text()?,
+            rescue_iso: c.opt_text()?,
         })
     }
 }
@@ -65,11 +91,21 @@ pub struct Pool {
     pub prefix: i64,
     pub gateway: Option<String>,
     pub nameservers: Vec<String>,
+    pub nat: Option<Nat>,
+}
+
+/// Machines behind one public address: each gets a block of its ports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Nat {
+    pub ip: String,
+    pub first_port: i64,
+    /// For each machine.
+    pub ports: i64,
 }
 
 impl Entity for Pool {
     const SELECT: &'static str = "id, cluster_id, name, family, bridge, vlan, prefix, gateway,
-        nameservers_json FROM idc.ip_pools";
+        nameservers_json, nat_ip, nat_first_port, nat_ports FROM idc.ip_pools";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
         Ok(Self {
@@ -82,6 +118,14 @@ impl Entity for Pool {
             prefix: c.int()?,
             gateway: c.opt_text()?,
             nameservers: c.json()?,
+            nat: match (c.opt_text()?, c.opt_int()?, c.opt_int()?) {
+                (Some(ip), Some(first_port), Some(ports)) => Some(Nat {
+                    ip,
+                    first_port,
+                    ports,
+                }),
+                _ => None,
+            },
         })
     }
 }
@@ -92,10 +136,16 @@ pub struct Ip {
     pub pool_id: i64,
     pub address: String,
     pub instance_id: Option<String>,
+    /// Beyond the one a machine has as its own.
+    pub extra: bool,
+    pub rdns: Option<String>,
+    /// First of its ports on the public address of the pool.
+    pub nat_port: Option<i64>,
 }
 
 impl Entity for Ip {
-    const SELECT: &'static str = "id, pool_id, address, instance_id FROM idc.ips";
+    const SELECT: &'static str = "id, pool_id, address, instance_id, extra, rdns, nat_port
+        FROM idc.ips";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
         Ok(Self {
@@ -103,6 +153,9 @@ impl Entity for Ip {
             pool_id: c.int()?,
             address: c.text()?,
             instance_id: c.opt_text()?,
+            extra: c.flag()?,
+            rdns: c.opt_text()?,
+            nat_port: c.opt_int()?,
         })
     }
 }
@@ -115,10 +168,14 @@ pub struct Image {
     pub login: String,
     pub min_disk_gb: i64,
     pub enabled: bool,
+    /// For containers; `template` is then the id of a file.
+    pub container: bool,
+    pub windows: bool,
 }
 
 impl Entity for Image {
-    const SELECT: &'static str = "id, name, template, login, min_disk_gb, enabled FROM idc.images";
+    const SELECT: &'static str = "id, name, template, login, min_disk_gb, enabled, container,
+        windows FROM idc.images";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
         Ok(Self {
@@ -128,6 +185,8 @@ impl Entity for Image {
             login: c.text()?,
             min_disk_gb: c.int()?,
             enabled: c.flag()?,
+            container: c.flag()?,
+            windows: c.flag()?,
         })
     }
 }
@@ -148,13 +207,22 @@ pub struct Product {
     pub billing: PlanBilling,
     pub stock: Option<i64>,
     pub enabled: bool,
+    pub container: bool,
+    pub packs: Vec<Pack>,
+}
+
+/// More traffic for the rest of a month.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pack {
+    pub gb: i64,
+    pub price_cents: i64,
 }
 
 impl Entity for Product {
     const SELECT: &'static str = "id, cluster_id, name, description, nodes_json, storage,
         ipv4_pool_id, ipv6_pool_id, cores, memory_mb, disk_gb, rate_mbps, traffic_gb,
-        snapshot_limit, price_cents, currency, billing_json, stock, enabled
-        FROM idc.products";
+        snapshot_limit, cpu_percent, disk_iops, disk_mbps, backup_limit, price_cents, currency,
+        billing_json, stock, enabled, container, packs_json FROM idc.products";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
         Ok(Self {
@@ -172,6 +240,8 @@ impl Entity for Product {
             billing: c.json()?,
             stock: c.opt_int()?,
             enabled: c.flag()?,
+            container: c.flag()?,
+            packs: c.json()?,
         })
     }
 }
@@ -186,9 +256,29 @@ pub struct Size {
     /// A month, both directions together.
     pub traffic_gb: Option<i64>,
     pub snapshot_limit: i64,
+    /// Share of its cores it may use for long; all if absent.
+    #[serde(default)]
+    pub cpu_percent: Option<i64>,
+    #[serde(default)]
+    pub disk_iops: Option<i64>,
+    /// MB a second, each way.
+    #[serde(default)]
+    pub disk_mbps: Option<i64>,
+    #[serde(default)]
+    pub backup_limit: i64,
 }
 
 impl Size {
+    pub fn limits(&self) -> Limits {
+        Limits {
+            cpu: self
+                .cpu_percent
+                .map(|percent| (self.cores * percent) as f64 / 100.0),
+            disk_iops: self.disk_iops.map(|v| v as u32),
+            disk_mbps: self.disk_mbps.map(|v| v as u32),
+        }
+    }
+
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
         Ok(Self {
             cores: c.int()?,
@@ -197,6 +287,10 @@ impl Size {
             rate_mbps: c.opt_int()?,
             traffic_gb: c.opt_int()?,
             snapshot_limit: c.int()?,
+            cpu_percent: c.opt_int()?,
+            disk_iops: c.opt_int()?,
+            disk_mbps: c.opt_int()?,
+            backup_limit: c.int()?,
         })
     }
 
@@ -223,17 +317,42 @@ impl Size {
         if !(0..=50).contains(&self.snapshot_limit) {
             return Err(AppError::bad_request("快照数量需在 0~50 之间"));
         }
+        if !(0..=50).contains(&self.backup_limit) {
+            return Err(AppError::bad_request("备份数量需在 0~50 之间"));
+        }
+        if let Some(percent) = self.cpu_percent {
+            within(percent, 100, "CPU 限制（%）")?;
+        }
+        if let Some(iops) = self.disk_iops {
+            within(iops, 1_000_000, "硬盘 IOPS")?;
+        }
+        if let Some(speed) = self.disk_mbps {
+            within(speed, 100_000, "硬盘读写（MB/s）")?;
+        }
         Ok(self)
     }
 }
 
-/// Size and network a machine was last given.
+/// What a machine was last given.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Applied {
     pub cores: i64,
     pub memory_mb: i64,
     pub disk_gb: i64,
     pub network: Network,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub firewall: Firewall,
+}
+
+/// What an owner lets in.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FirewallChoice {
+    /// Nothing but what a rule accepts.
+    pub closed: bool,
+    pub rules: Vec<Rule>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -298,16 +417,39 @@ pub struct Instance {
     pub rx_seen: i64,
     pub tx_seen: i64,
     pub created_at: i64,
+    pub container: bool,
+    pub windows: bool,
+    pub backups: Vec<Backup>,
+    /// Between automatic backups; 0 for none.
+    pub backup_days: i64,
+    pub backup_at: Option<i64>,
+    /// Where its disk is, as far as that is known.
+    pub storage: Option<String>,
+    pub firewall: FirewallChoice,
+    /// May send mail to other servers, whatever the settings say.
+    pub allow_smtp: bool,
+    pub rescue: bool,
+    /// Traffic bought on top for this month.
+    pub bonus_gb: i64,
+    pub auto_renew: bool,
+    pub renew_failed_for: Option<i64>,
+    /// Since when Proxmox VE does not list it any more.
+    pub missing_since: Option<i64>,
+    /// When its owner was told that it is about to be deleted.
+    pub warned_at: Option<i64>,
 }
 
 impl Entity for Instance {
     const SELECT: &'static str = "i.id, i.user_id, COALESCE(u.username, i.username),
         i.cluster_id, i.product_id, i.image_id, i.image_name, i.name, i.status, i.note, i.vmid,
         i.node, i.cores, i.memory_mb, i.disk_gb, i.rate_mbps, i.traffic_gb, i.snapshot_limit,
+        i.cpu_percent, i.disk_iops, i.disk_mbps, i.backup_limit,
         i.price_cents, i.currency, i.billing_json, i.expires_at, i.held, i.login, i.password,
         i.ssh_keys_json, i.applied_json, i.retry_at, i.running, i.suspended, i.reboot_required,
         i.cpu, i.memory_used, i.uptime_secs, i.seen_at, i.snapshots_json, i.traffic_used,
-        i.traffic_reset_at, i.rx_seen, i.tx_seen, i.created_at
+        i.traffic_reset_at, i.rx_seen, i.tx_seen, i.created_at, i.container, i.windows,
+        i.backups_json, i.backup_days, i.backup_at, i.storage, i.firewall_json, i.allow_smtp,
+        i.rescue, i.bonus_gb, i.auto_renew, i.renew_failed_for, i.missing_since, i.warned_at
         FROM idc.instances i LEFT JOIN users u ON u.id = i.user_id";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
@@ -355,6 +497,20 @@ impl Entity for Instance {
             rx_seen: c.int()?,
             tx_seen: c.int()?,
             created_at: c.int()?,
+            container: c.flag()?,
+            windows: c.flag()?,
+            backups: c.json()?,
+            backup_days: c.int()?,
+            backup_at: c.opt_int()?,
+            storage: c.opt_text()?,
+            firewall: c.json()?,
+            allow_smtp: c.flag()?,
+            rescue: c.flag()?,
+            bonus_gb: c.int()?,
+            auto_renew: c.flag()?,
+            renew_failed_for: c.opt_int()?,
+            missing_since: c.opt_int()?,
+            warned_at: c.opt_int()?,
         })
     }
 }
@@ -368,7 +524,13 @@ impl Instance {
     pub fn out_of_traffic(&self) -> bool {
         self.size
             .traffic_gb
-            .is_some_and(|gb| self.traffic_used >= gb.saturating_mul(1 << 30))
+            .is_some_and(|gb| self.traffic_used >= (gb + self.bonus_gb).saturating_mul(1 << 30))
+    }
+
+    /// Whether Proxmox VE has not listed it for so long that it must be gone.
+    pub fn missing(&self, now: i64) -> bool {
+        self.missing_since
+            .is_some_and(|at| at + MISSING_AFTER_SECS <= now)
     }
 }
 
@@ -431,6 +593,10 @@ pub struct Order {
     pub paid_at: Option<i64>,
     pub coupon_code: Option<String>,
     pub discount_cents: i64,
+    /// Why it was paid but not carried out.
+    pub problem: String,
+    pub refunded_at: Option<i64>,
+    pub refunded_to_balance: bool,
 }
 
 /// What the buyer chose for a new instance, or what an existing one was like.
@@ -440,6 +606,8 @@ pub struct OrderConfig {
     pub image_id: i64,
     pub name: String,
     pub ssh_keys: Vec<String>,
+    /// Traffic that was bought.
+    pub gb: i64,
     /// What the amount of a renewal or an upgrade was worked out from.
     pub basis: Option<Basis>,
 }
@@ -456,7 +624,8 @@ impl Entity for Order {
     const SELECT: &'static str = "o.id, o.order_no, o.user_id, COALESCE(u.username, o.username),
         o.kind, o.product_id, o.instance_id, o.title, o.months, o.amount_cents, o.currency,
         o.provider, o.provider_trade_no, o.status, o.config_json, o.checkout_url,
-        o.instructions, o.created_at, o.paid_at, o.coupon_code, o.discount_cents
+        o.instructions, o.created_at, o.paid_at, o.coupon_code, o.discount_cents, o.problem,
+        o.refunded_at, o.refunded_to_balance
         FROM idc.orders o LEFT JOIN users u ON u.id = o.user_id";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
@@ -482,6 +651,9 @@ impl Entity for Order {
             paid_at: c.opt_int()?,
             coupon_code: c.opt_text()?,
             discount_cents: c.int()?,
+            problem: c.text()?,
+            refunded_at: c.opt_int()?,
+            refunded_to_balance: c.flag()?,
         })
     }
 }
@@ -503,6 +675,14 @@ require!(require_product, Product, "产品");
 pub fn require_instance(tx: &Tx<'_>, id: &str) -> AppResult<Instance> {
     tx.one("WHERE i.id = ?1", &[id.into()])?
         .ok_or_else(|| AppError::not_found("云主机不存在"))
+}
+
+/// The addresses of an instance: first its own, then those on top.
+pub fn addresses_of(tx: &Tx<'_>, instance_id: &str) -> AppResult<Vec<Ip>> {
+    tx.list(
+        "WHERE instance_id = ?1 ORDER BY extra, id",
+        &[instance_id.into()],
+    )
 }
 
 pub fn open_job(tx: &Tx<'_>, instance_id: &str) -> AppResult<Option<JobRow>> {

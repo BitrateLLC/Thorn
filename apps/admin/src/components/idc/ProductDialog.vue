@@ -6,7 +6,9 @@ import { blankTerms, defaultBilling, termsBilling, termsForm } from '@thorn/shar
 import TermFields from '../subscriptions/TermFields.vue'
 import FormField from '@thorn/ui/FormField.vue'
 import NumberInput from '@thorn/ui/NumberInput.vue'
+import Segmented from '@thorn/ui/Segmented.vue'
 import Select from '@thorn/ui/Select.vue'
+import { sizeOf } from '@thorn/shared/utils/server'
 import Switch from '@thorn/ui/Switch.vue'
 import IdcDialog from './IdcDialog.vue'
 import SizeFields from './SizeFields.vue'
@@ -41,7 +43,13 @@ const blank = () => ({
         rate_mbps: 100,
         traffic_gb: 1024,
         snapshot_limit: 1,
+        cpu_percent: null,
+        disk_iops: null,
+        disk_mbps: null,
+        backup_limit: 0,
     } as IdcSize,
+    kind: 'vm' as 'vm' | 'ct',
+    packs: [] as { gb: number | null; price: number | null }[],
     price: null as number | null,
     currency: 'CNY',
     terms: blankTerms(),
@@ -54,7 +62,7 @@ const cluster = computed(() => props.clusters.find((c) => c.id === form.cluster_
 const uniq = (names: string[]) => [...new Set(names)].sort()
 const nodeNames = computed(() => uniq([...(cluster.value?.nodes.map((n) => n.name) ?? []), ...form.nodes]))
 const storageOptions = computed(() => [
-    { value: TEMPLATE_STORAGE, label: '和模板相同' },
+    { value: TEMPLATE_STORAGE, label: form.kind === 'ct' ? '请选择' : '和模板相同' },
     ...uniq([...(cluster.value?.inventory.storages.map((s) => s.name) ?? []), form.storage])
         .filter((name) => name !== TEMPLATE_STORAGE)
         .map(
@@ -86,7 +94,6 @@ watch(
             pickCluster()
             return
         }
-        const { cores, memory_mb, disk_gb, rate_mbps, traffic_gb, snapshot_limit } = p
         Object.assign(form, {
             name: p.name,
             description: p.description,
@@ -95,7 +102,9 @@ watch(
             storage: p.storage ?? TEMPLATE_STORAGE,
             ipv4: p.ipv4_pool_id ?? NONE,
             ipv6: p.ipv6_pool_id ?? NONE,
-            size: { cores, memory_mb, disk_gb, rate_mbps, traffic_gb, snapshot_limit },
+            size: sizeOf(p),
+            kind: p.container ? 'ct' : 'vm',
+            packs: p.packs.map((x) => ({ gb: x.gb, price: x.price_cents / 100 })),
             price: p.price_cents / 100,
             currency: p.currency,
             terms: termsForm(p.billing),
@@ -105,6 +114,7 @@ watch(
     },
 )
 
+const symbol = computed(() => (form.currency === 'CNY' ? '¥' : form.currency === 'USD' ? '$' : form.currency))
 const priceCents = computed(() => Math.max(0, Math.round((form.price ?? 0) * 100)))
 
 function toggleNode(name: string) {
@@ -114,6 +124,7 @@ function toggleNode(name: string) {
 function submit() {
     if (!form.cluster_id) return pushToast('warning', '请先添加 PVE 集群')
     if (!form.ipv4 && !form.ipv6) return pushToast('warning', '请至少选择一个 IP 池')
+    if (form.kind === 'ct' && form.storage === TEMPLATE_STORAGE) return pushToast('warning', '容器要选择存储')
     emit('submit', {
         cluster_id: form.cluster_id,
         name: form.name.trim(),
@@ -128,6 +139,10 @@ function submit() {
         billing: { ...defaultBilling(), mode: 'monthly', ...termsBilling(form.terms) },
         stock: form.stock,
         enabled: form.enabled,
+        container: form.kind === 'ct',
+        packs: form.size.traffic_gb
+            ? form.packs.map((x) => ({ gb: x.gb ?? 0, price_cents: Math.round((x.price ?? 0) * 100) }))
+            : [],
     })
 }
 </script>
@@ -163,7 +178,16 @@ function submit() {
         </div>
 
         <section class="border-t border-base-300/60 pt-4">
-            <h3 class="mb-3 text-[13px] font-semibold">配置</h3>
+            <div class="mb-3 flex min-h-7 items-center justify-between gap-3">
+                <h3 class="text-[13px] font-semibold">配置</h3>
+                <Segmented
+                    v-model="form.kind"
+                    label="类型"
+                    :options="[
+                        { value: 'vm', label: '虚拟机' },
+                        { value: 'ct', label: 'LXC 容器' },
+                    ]" />
+            </div>
             <SizeFields v-model="form.size" />
         </section>
 
@@ -228,13 +252,51 @@ function submit() {
                         v-model="form.price"
                         :min="0.01"
                         :step="0.01"
-                        :prefix="form.currency === 'CNY' ? '¥' : form.currency === 'USD' ? '$' : form.currency" />
+                        :prefix="symbol" />
                 </FormField>
                 <FormField label="最多开通" for="product-stock">
                     <NumberInput id="product-stock" v-model="form.stock" optional unit="台" />
                 </FormField>
             </div>
             <TermFields v-model="form.terms" :price-cents="priceCents" :currency="form.currency" />
+            <FormField v-if="form.size.traffic_gb" label="流量包" class="mt-4">
+                <ul class="flex flex-wrap items-center gap-2">
+                    <li v-for="(p, i) in form.packs" :key="i" class="flex items-center gap-1.5">
+                        <NumberInput v-model="p.gb" class="!w-28" :min="1" unit="GB" aria-label="流量" />
+                        <NumberInput
+                            v-model="p.price"
+                            class="!w-28"
+                            :min="0.01"
+                            :step="0.01"
+                            :prefix="symbol"
+                            aria-label="价格" />
+                        <button
+                            type="button"
+                            class="flex h-7 w-7 items-center justify-center rounded-md text-base-content/45 transition-colors hover:bg-error/10 hover:text-error"
+                            aria-label="删除这个流量包"
+                            @click="form.packs.splice(i, 1)">
+                            <svg
+                                viewBox="0 0 24 24"
+                                class="h-3.5 w-3.5"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="2"
+                                stroke-linecap="round"
+                                aria-hidden="true">
+                                <path d="M6 6l12 12M18 6 6 18" />
+                            </svg>
+                        </button>
+                    </li>
+                    <li v-if="form.packs.length < 10">
+                        <button
+                            type="button"
+                            class="h-8 rounded-md border border-dashed border-base-content/25 px-3 text-[12.5px] text-base-content/70 transition-colors hover:border-primary/50 hover:text-primary"
+                            @click="form.packs.push({ gb: null, price: null })">
+                            + 添加流量包
+                        </button>
+                    </li>
+                </ul>
+            </FormField>
         </section>
     </IdcDialog>
 </template>

@@ -44,6 +44,18 @@ export function useServerActions(options: {
         if (ok) await act(server, { kind })
     }
 
+    /** 进入救援模式会重启，先问一句；退出不用 */
+    async function rescue(server: IdcInstanceView) {
+        if (server.rescue) return void (await act(server, { kind: 'end_rescue' }))
+        const ok = await confirm({
+            title: t('server.confirmRescue', { name: server.name }),
+            body: t('server.confirmRescueBody'),
+            action: t('server.job.start_rescue'),
+            cancel: t('common.cancel'),
+        })
+        if (ok) await act(server, { kind: 'start_rescue' })
+    }
+
     // 操作要过一会儿才有结果：正在看着的操作失败时提示一下
     watch(options.servers, (now, before) => {
         for (const old of before) {
@@ -55,5 +67,5 @@ export function useServerActions(options: {
         }
     })
 
-    return { sending, act, force }
+    return { sending, act, force, rescue }
 }

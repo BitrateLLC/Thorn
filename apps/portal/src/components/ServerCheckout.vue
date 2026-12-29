@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useToast } from '@thorn/ui/useToast'
 import { useI18n } from '@thorn/i18n'
-import { errorText, serverText } from '@thorn/i18n/server'
+import { errorText } from '@thorn/i18n/server'
 import type { IdcInstanceView, IdcStoreProduct, IdcStoreView, PaymentProviderInfo } from '@thorn/api/models'
 import { myIdcApi } from '@thorn/api/idc'
 import { addMonths, termPrice } from '@thorn/shared/utils/plan'
@@ -15,6 +15,7 @@ import PriceLines from './PriceLines.vue'
 import ProviderPicker from './ProviderPicker.vue'
 import TermPicker from './TermPicker.vue'
 import { useCoupon } from './useCoupon'
+import { usePayment } from '../usePayment'
 
 /** 买一台云主机，或者给已有的续费 */
 const props = defineProps<{
@@ -23,14 +24,13 @@ const props = defineProps<{
     images: IdcStoreView['images']
     providers: PaymentProviderInfo[]
 }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'ordered'): void }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'ordered', paid: boolean): void }>()
 
 const { t, locale } = useI18n()
 const { pushToast } = useToast()
 
 const target = computed(() => props.product ?? props.server)
 const months = ref(1)
-const provider = ref('')
 const imageId = ref<number>()
 const name = ref('')
 const keys = ref('')
@@ -93,7 +93,11 @@ const coupon = useCoupon({
 const { applied, applying } = coupon
 const total = computed(() => applied.value?.amount_cents ?? price.value.amount)
 
-const selected = computed(() => props.providers.find((p) => p.code === provider.value))
+const { provider, choices, selected, submitLabel, settle } = usePayment({
+    providers: () => props.providers,
+    currency: () => target.value?.currency,
+    total: () => total.value,
+})
 /** 全额优惠后不用付款，也就不用选支付方式 */
 const canSubmit = computed(
     () =>
@@ -102,11 +106,6 @@ const canSubmit = computed(
         (total.value <= 0 || Boolean(selected.value)) &&
         (!props.product || Boolean(imageId.value)),
 )
-const submitLabel = computed(() => {
-    if (total.value <= 0) return t('portal.plan.getFree')
-    return t(selected.value?.requires_redirect ? 'portal.checkout.pay' : 'portal.checkout.submit')
-})
-
 async function submit() {
     if (!canSubmit.value || coupon.pending()) return
     const paying = {
@@ -125,15 +124,9 @@ async function submit() {
                   ...paying,
               })
             : await myIdcApi.renew(props.server!.id, paying)
-        if (order.checkout_url) {
-            pushToast('info', t('portal.pay.redirecting'))
-            window.location.assign(order.checkout_url)
-            return
-        }
-        const done = props.product ? 'portal.server.ordered' : 'portal.server.renewOrdered'
-        if (order.status === 'paid') pushToast('success', t('portal.server.done'))
-        else pushToast('info', order.payment_instructions ? serverText(order.payment_instructions) : t(done))
-        emit('ordered')
+        const ordered = t(props.product ? 'portal.server.ordered' : 'portal.server.renewOrdered')
+        if (settle(order, { paid: t('portal.server.done'), ordered })) return
+        emit('ordered', order.status === 'paid')
     } catch (err) {
         pushToast('error', errorText(err))
     } finally {
@@ -193,7 +186,7 @@ async function submit() {
                 :billing="target.billing"
                 :price-cents="target.price_cents"
                 :currency="target.currency" />
-            <ProviderPicker v-if="total > 0" v-model="provider" :providers="providers" />
+            <ProviderPicker v-if="total > 0" v-model="provider" :providers="choices" />
             <CouponField :coupon="coupon" :submitting="submitting" />
             <PriceLines
                 :label="t('portal.server.price')"

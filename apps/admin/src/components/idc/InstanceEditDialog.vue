@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { reactive, watch } from 'vue'
 import type { IdcAdminInstanceView, IdcSize, UpdateIdcInstanceReq } from '@thorn/api/models'
+import { sizeOf } from '@thorn/shared/utils/server'
 import FormField from '@thorn/ui/FormField.vue'
 import NumberInput from '@thorn/ui/NumberInput.vue'
 import Switch from '@thorn/ui/Switch.vue'
@@ -11,7 +12,7 @@ import SizeFields from './SizeFields.vue'
 const props = defineProps<{ server: IdcAdminInstanceView | null; busy: boolean }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'submit', req: UpdateIdcInstanceReq): void }>()
 
-const form = reactive({ size: {} as IdcSize, price: null as number | null, expires: '', held: false })
+const form = reactive({ size: {} as IdcSize, price: null as number | null, expires: '', held: false, smtp: false })
 
 /** 当地日期，YYYY-MM-DD */
 const day = (secs: number) => {
@@ -24,11 +25,11 @@ watch(
     () => {
         const s = props.server
         if (!s) return
-        const { cores, memory_mb, disk_gb, rate_mbps, traffic_gb, snapshot_limit } = s
-        form.size = { cores, memory_mb, disk_gb, rate_mbps, traffic_gb, snapshot_limit }
+        form.size = sizeOf(s)
         form.price = s.price_cents / 100
         form.expires = s.expires_at === null ? '' : day(s.expires_at)
         form.held = s.held
+        form.smtp = s.allow_smtp
     },
 )
 
@@ -46,6 +47,7 @@ function submit() {
         price_cents: Math.round((form.price ?? 0) * 100),
         expires_at,
         held: form.held,
+        allow_smtp: form.smtp,
     })
 }
 </script>
@@ -61,6 +63,10 @@ function submit() {
             <label class="flex cursor-pointer items-center gap-2 text-[12.5px]">
                 <Switch v-model="form.held" size="xs" label="停用" />
                 停用（关机且用户不能操作）
+            </label>
+            <label class="mt-2 flex cursor-pointer items-center gap-2 text-[12.5px]">
+                <Switch v-model="form.smtp" size="xs" label="放行 25 端口" />
+                放行 25 端口（发邮件）
             </label>
         </template>
         <SizeFields v-if="server" v-model="form.size" :min-disk="server.disk_gb" />

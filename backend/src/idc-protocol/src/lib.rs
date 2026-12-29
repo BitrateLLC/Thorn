@@ -29,6 +29,16 @@ pub const WS_PATH: &str = "/api/v1/idc/agent/ws";
 pub const CONSOLE_PATH: &str = "/api/v1/idc/agent/console/";
 pub const AGENT_ID_HEADER: &str = "x-thorn-agent-id";
 
+/// What an agent can do beyond the first release. The panel only asks for what is named in
+/// [`Hello::features`].
+pub const LIMITS: &str = "limits";
+pub const FIREWALL: &str = "firewall";
+pub const BACKUPS: &str = "backups";
+pub const RESCUE: &str = "rescue";
+pub const MIGRATE: &str = "migrate";
+pub const CONTAINERS: &str = "containers";
+pub const UPGRADE: &str = "upgrade";
+
 // ---- Panel to agent ----
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +50,11 @@ pub enum PanelMessage {
         id: String,
     },
     Ask(Ask),
+    /// Replace the agent by this release, such as `v0.2.0`. Only for an agent that names
+    /// [`UPGRADE`] among its features.
+    Upgrade {
+        version: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122,6 +137,36 @@ pub enum Action {
     DeleteSnapshot {
         name: String,
     },
+
+    /// How much of its node the machine may take.
+    SetLimits(Limits),
+    /// Replaces the rules the panel set before; those made by hand stay.
+    SetFirewall(Firewall),
+
+    CreateBackup {
+        storage: String,
+        /// Afterwards only so many are kept, the oldest go.
+        #[serde(default)]
+        keep: Option<u32>,
+    },
+    /// Puts the disks back as they were; size, network and owner stay as they are.
+    RestoreBackup {
+        id: String,
+    },
+    DeleteBackup {
+        id: String,
+    },
+
+    /// Restarts the machine from this disc image instead of its disk.
+    StartRescue {
+        iso: String,
+    },
+    EndRescue,
+
+    /// Moves the machine to another node, without stopping it if that is possible.
+    Migrate {
+        node: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -141,6 +186,62 @@ pub struct CreateSpec {
     pub network: Network,
     #[serde(default)]
     pub login: Login,
+    #[serde(default)]
+    pub limits: Limits,
+    #[serde(default)]
+    pub firewall: Firewall,
+    /// A container instead of a virtual machine; `template` is then the id of a
+    /// [`File`] in [`Inventory::container_templates`], and `storage` is needed.
+    #[serde(default)]
+    pub container: bool,
+}
+
+/// What is absent is not limited.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Limits {
+    /// In cores; may be less than one.
+    #[serde(default)]
+    pub cpu: Option<f64>,
+    /// Reads and as many writes a second. Not for containers, as `disk_mbps`.
+    #[serde(default)]
+    pub disk_iops: Option<u32>,
+    /// MB a second, each way.
+    #[serde(default)]
+    pub disk_mbps: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Firewall {
+    /// No mail to other servers (TCP port 25).
+    #[serde(default)]
+    pub block_smtp: bool,
+    /// Lets nothing in but what a rule accepts.
+    #[serde(default)]
+    pub closed: bool,
+    /// For what comes in; the first that fits decides.
+    #[serde(default)]
+    pub rules: Vec<Rule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rule {
+    pub accept: bool,
+    pub proto: Proto,
+    /// Such as `22`, `80,443` or `8000:8100`; any if absent. Only for TCP and UDP.
+    #[serde(default)]
+    pub ports: Option<String>,
+    /// Any if absent.
+    #[serde(default)]
+    pub source: Option<Cidr>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proto {
+    Any,
+    Tcp,
+    Udp,
+    Icmp,
 }
 
 /// How the owner gets in, set up by cloud-init.
@@ -259,6 +360,8 @@ pub struct Hello {
     pub firewall_enabled: Option<bool>,
     /// Jobs the agent has taken on and not finished.
     pub unfinished_jobs: Vec<String>,
+    #[serde(default)]
+    pub features: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -279,6 +382,9 @@ pub enum Step {
     Cloning,
     Configuring,
     Starting,
+    BackingUp,
+    Restoring,
+    Migrating,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -294,6 +400,9 @@ pub struct JobResult {
     /// For `ListSnapshots`.
     #[serde(default)]
     pub snapshots: Vec<Snapshot>,
+    /// All of the instance, where the action changed them.
+    #[serde(default)]
+    pub backups: Option<Vec<Backup>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -305,6 +414,8 @@ pub struct Machine {
     pub memory_mb: u32,
     pub disk_gb: u32,
     pub mac: Option<String>,
+    #[serde(default)]
+    pub rescue: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -312,6 +423,13 @@ pub struct Snapshot {
     pub name: String,
     pub description: String,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Backup {
+    pub id: String,
+    pub created_at: i64,
+    pub bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +472,23 @@ pub struct Inventory {
     pub templates: Vec<Template>,
     pub storages: Vec<Storage>,
     pub bridges: Vec<Bridge>,
+    /// Where backups can go.
+    #[serde(default)]
+    pub backup_storages: Vec<Storage>,
+    #[serde(default)]
+    pub isos: Vec<File>,
+    #[serde(default)]
+    pub container_templates: Vec<File>,
+}
+
+/// A file on a storage.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct File {
+    /// With the storage, such as `local:iso/rescue.iso`.
+    pub id: String,
+    pub node: String,
+    /// The same on every node.
+    pub shared: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -363,6 +498,9 @@ pub struct Template {
     pub vmid: u32,
     /// The smallest disk a machine made from it can have.
     pub disk_gb: u32,
+    /// Where its disk is, and with it that of a copy for which no storage is named.
+    #[serde(default)]
+    pub storage: Option<String>,
 }
 
 /// A storage that can hold disks of virtual machines.
@@ -421,6 +559,8 @@ pub struct InstanceUsage {
     /// the machine restarts; only an agent that lost its files starts over from zero.
     pub rx_bytes: u64,
     pub tx_bytes: u64,
+    #[serde(default)]
+    pub rescue: bool,
 }
 
 #[cfg(test)]

@@ -14,7 +14,8 @@ const { t } = useI18n()
 watch(
     () => props.providers,
     (list) => {
-        if (!list.some((p) => p.code === provider.value)) provider.value = list[0]?.code ?? ''
+        const usable = list.filter((p) => p.enabled)
+        if (!usable.some((p) => p.code === provider.value)) provider.value = usable[0]?.code ?? ''
     },
     { immediate: true },
 )
@@ -30,11 +31,13 @@ watch(
             <label
                 v-for="p in providers"
                 :key="p.code"
-                class="relative flex cursor-pointer items-center gap-3.5 rounded-xl border px-3.5 py-3 transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-primary/70"
+                class="relative flex items-center gap-3.5 rounded-xl border px-3.5 py-3 transition-colors has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-primary/70"
                 :class="
-                    provider === p.code
-                        ? 'border-primary bg-primary/[0.07]'
-                        : 'border-base-300 hover:border-base-content/25'
+                    !p.enabled
+                        ? 'cursor-not-allowed border-base-300 opacity-55'
+                        : provider === p.code
+                          ? 'cursor-pointer border-primary bg-primary/[0.07]'
+                          : 'cursor-pointer border-base-300 hover:border-base-content/25'
                 ">
                 <input
                     v-model="provider"
@@ -42,6 +45,7 @@ watch(
                     name="checkout-provider"
                     class="sr-only"
                     :value="p.code"
+                    :disabled="!p.enabled"
                     :data-autofocus="provider === p.code ? '' : undefined" />
                 <span
                     class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg transition-colors"

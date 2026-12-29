@@ -7,9 +7,9 @@ use super::gateway::{
     WebhookContext, WebhookEvent, WebhookReply, WebhookRequest,
 };
 use crate::AppState;
-use crate::modules::idc;
 use crate::modules::subscriptions::contracts::{ConfirmOrderReq, PaymentProviderInfo};
 use crate::modules::subscriptions::features::{confirm_order_paid, order_title};
+use crate::modules::{balance, idc};
 use crate::shared::errors::{AppError, AppResult};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -113,8 +113,10 @@ pub fn normalize(
                 "渠道代码「{code}」只能用小写字母、数字、- 和 _，长度 2~32"
             )));
         }
-        if code == FREE_CHANNEL {
-            return Err(AppError::bad_request("渠道代码 free 是系统保留的"));
+        if [FREE_CHANNEL, balance::CHANNEL].contains(&code.as_str()) {
+            return Err(AppError::bad_request(format!(
+                "渠道代码 {code} 是系统保留的"
+            )));
         }
         if !seen.insert(code.clone()) {
             return Err(AppError::bad_request(format!("渠道代码 {code} 重复了")));
@@ -404,6 +406,17 @@ async fn settle(state: &AppState, channel: &PaymentChannel, event: PaidEvent) ->
             &order.currency,
         )?;
         return idc::orders::settle(state, &order.order_no, event.provider_trade_no.as_deref());
+    }
+    if let Some(order) = balance::topups::find(state, &event.order_no)? {
+        check_payment(
+            channel,
+            &event,
+            &order.payment_provider,
+            order.amount_cents,
+            &order.currency,
+        )?;
+        let trade_no = event.provider_trade_no.as_deref();
+        return balance::topups::settle(state, &order.order_no, trade_no);
     }
     let order = state.subscriptions.require_order_by_no(&event.order_no)?;
     check_payment(

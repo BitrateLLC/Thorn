@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from '@thorn/i18n'
 import type { IdcAction, IdcInstanceView } from '@thorn/api/models'
 import ModalShell from '@thorn/ui/ModalShell.vue'
@@ -10,6 +10,8 @@ const emit = defineEmits<{ (e: 'close'): void; (e: 'submit', action: IdcAction):
 
 const { t } = useI18n()
 const password = ref('')
+const WINDOWS_PASSWORD = '(?=.*[a-z])(?=.*[A-Z])(?=.*[0-9])[!-~]+'
+const hint = computed(() => t(props.server?.windows ? 'server.passwordHintWindows' : 'server.passwordHint'))
 watch(
     () => props.server?.id,
     () => (password.value = ''),
@@ -33,9 +35,9 @@ watch(
                     autocomplete="off"
                     minlength="8"
                     maxlength="64"
-                    pattern="[!-~]+"
-                    :title="t('server.passwordHint')"
-                    :placeholder="t('server.passwordHint')"
+                    :pattern="server?.windows ? WINDOWS_PASSWORD : '[!-~]+'"
+                    :title="hint"
+                    :placeholder="hint"
                     data-autofocus
                     required />
             </FormField>

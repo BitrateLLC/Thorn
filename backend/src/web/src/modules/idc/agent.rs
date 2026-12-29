@@ -1,11 +1,13 @@
 //! The WebSocket the agents dial in to.
 
-use super::db::json;
-use super::entities::{Cluster, Instance};
-use super::{jobs, now};
+use super::entities::{Cluster, Instance, Status, require_cluster};
+use super::{alarms, jobs, now};
 use crate::AppState;
+use crate::modules::mail::templates::SystemMail;
+use crate::modules::notify::notifier::format_time;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::constant_time_eq;
+use crate::shared::tx::json;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::HeaderMap;
@@ -118,17 +120,19 @@ fn receive(state: &AppState, cluster_id: i64, text: &str) -> AppResult<()> {
 }
 
 fn greet(state: &AppState, cluster_id: i64, hello: Hello) -> AppResult<()> {
+    state.idc.agents.arrived(cluster_id, &hello.agent_version);
     state.idc.tx(|tx| {
         tx.run(
             "UPDATE idc.clusters SET agent_version = ?2, pve_version = COALESCE(?3, pve_version),
-                 firewall_enabled = COALESCE(?4, firewall_enabled), last_seen_at = ?5
-             WHERE id = ?1",
+                 firewall_enabled = COALESCE(?4, firewall_enabled), last_seen_at = ?5,
+                 features_json = ?6 WHERE id = ?1",
             &[
                 cluster_id.into(),
                 hello.agent_version.into(),
                 hello.pve_version.into(),
                 hello.firewall_enabled.map(i64::from).into(),
                 now().into(),
+                json(&hello.features),
             ],
         )
     })?;
@@ -158,6 +162,8 @@ fn take_inventory(state: &AppState, cluster_id: i64, inventory: Inventory) -> Ap
 
 fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResult<()> {
     let seen = std::mem::take(&mut report.instances);
+    let cluster = state.idc.tx(|tx| require_cluster(tx, cluster_id))?;
+    alarms::look(state, &cluster, &report);
     let first = state.idc.tx(|tx| {
         let known = tx.text(
             "SELECT usage_json FROM idc.clusters WHERE id = ?1",
@@ -179,6 +185,21 @@ fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResu
             .map_err(AppError::from_db)?;
         let busy: Vec<String> = busy.iter().filter_map(|r| r.get_string(0).ok()).collect();
         let mut touched = Vec::new();
+        for lost in &instances {
+            let listed = seen.iter().any(|usage| usage.instance == lost.id);
+            let up = |node: &str| report.nodes.iter().any(|n| n.online && n.name == node);
+            if !listed
+                && lost.missing_since.is_none()
+                && lost.status == Status::Active
+                && lost.node.as_deref().is_some_and(up)
+                && !busy.contains(&lost.id)
+            {
+                tx.run(
+                    "UPDATE idc.instances SET missing_since = ?2, running = 0 WHERE id = ?1",
+                    &[lost.id.as_str().into(), now().into()],
+                )?;
+            }
+        }
         for usage in seen {
             let Some(old) = instances.iter().find(|i| i.id == usage.instance) else {
                 continue;
@@ -188,15 +209,15 @@ fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResu
             let since = |now: i64, before: i64| if now < before { now } else { now - before };
             let used = old.traffic_used + since(rx, old.rx_seen) + since(tx_now, old.tx_seen);
             // While a job runs, its outcome tells the state; this report may be older.
-            let (running, suspended) = if busy.contains(&old.id) {
-                (old.running, old.suspended)
+            let (running, suspended, rescue) = if busy.contains(&old.id) {
+                (old.running, old.suspended, old.rescue)
             } else {
-                (usage.running, usage.suspended)
+                (usage.running, usage.suspended, usage.rescue)
             };
             tx.run(
                 "UPDATE idc.instances SET running = ?2, suspended = ?3, uptime_secs = ?4,
                      cpu = ?5, memory_used = ?6, rx_seen = ?7, tx_seen = ?8, traffic_used = ?9,
-                     seen_at = ?10 WHERE id = ?1",
+                     seen_at = ?10, rescue = ?11, missing_since = NULL WHERE id = ?1",
                 &[
                     old.id.as_str().into(),
                     running.into(),
@@ -208,6 +229,7 @@ fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResu
                     tx_now.into(),
                     used.into(),
                     now().into(),
+                    rescue.into(),
                 ],
             )?;
             let after = Instance {
@@ -217,15 +239,26 @@ fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResu
             };
             let act =
                 after.out_of_traffic() != old.out_of_traffic() || after.suspended != old.suspended;
-            touched.push((old.id.clone(), old.user_id, act));
+            let slowed = after.out_of_traffic() && !old.out_of_traffic();
+            touched.push((after, act, slowed));
         }
         Ok(touched)
     })?;
     state.idc.changed(None);
-    for (id, user_id, act) in touched {
-        state.idc.changed(Some(user_id));
+    for (instance, act, slowed) in touched {
+        state.idc.changed(Some(instance.user_id));
         if act {
-            jobs::reconcile(state, &id)?;
+            jobs::reconcile(state, &instance.id)?;
+        }
+        if slowed {
+            let until = instance.traffic_reset_at.map(format_time);
+            let gb = instance.size.traffic_gb.unwrap_or(0) + instance.bonus_gb;
+            let vars = vec![
+                ("instance", instance.name),
+                ("traffic", format!("{gb} GB")),
+                ("reset_at", until.unwrap_or_default()),
+            ];
+            jobs::mail_owner(state, instance.user_id, SystemMail::InstanceSlowed, vars);
         }
     }
     if first {

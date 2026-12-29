@@ -14,12 +14,14 @@ import AnnouncementBell from '../components/AnnouncementBell.vue'
 import LocaleMenu from '@thorn/ui/LocaleMenu.vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import AccountPanel from '../components/AccountPanel.vue'
+import BalanceCard from '../components/BalanceCard.vue'
 import OrdersPanel, { type PortalOrder } from '../components/OrdersPanel.vue'
 import ServersPanel from '../components/ServersPanel.vue'
 import TicketsPanel from '../components/TicketsPanel.vue'
 import PlansPanel from '../components/PlansPanel.vue'
 import SubscriptionPanel from '../components/SubscriptionPanel.vue'
 import { useAnnouncements } from '../useAnnouncements'
+import { loadBalance } from '../usePayment'
 import { useAuth } from '@thorn/shared/useAuth'
 import { siteName } from '@thorn/i18n/site'
 import { useTheme } from '@thorn/ui/useTheme'
@@ -34,7 +36,9 @@ import type {
     PortalSubscriptionView,
     SubOrderView,
     SubPlanView,
+    TopupView,
 } from '@thorn/api/models'
+import { myBalanceApi } from '@thorn/api/balance'
 import { myIdcApi } from '@thorn/api/idc'
 import { subscriptionApi } from '@thorn/api/subscriptions'
 import { orderTitle } from '@thorn/shared/utils/plan'
@@ -62,17 +66,25 @@ const orders = ref<SubOrderView[]>([])
 const servers = ref<IdcInstanceView[]>([])
 const store = ref<IdcStoreView>({ products: [], images: [] })
 const serverOrders = ref<IdcOrderView[]>([])
+const topups = ref<TopupView[]>([])
 const ready = ref(false)
 
 /** 没有卖云主机、手上也没有时，不显示这一页 */
 const tabs = computed(() =>
     TABS.filter((key) => key !== 'servers' || servers.value.length > 0 || store.value.products.length > 0),
 )
-/** 套餐和云主机的订单，新的在前 */
+/** 套餐、云主机的订单和充值，新的在前 */
 const allOrders = computed<PortalOrder[]>(() =>
     [
-        ...orders.value.map((o) => ({ ...o, server: false, title: orderTitle(o.plan_name, o.months) })),
-        ...serverOrders.value.map((o) => ({ ...o, server: true, title: serverText(o.title) })),
+        ...orders.value.map((o) => ({ ...o, kind: 'plan' as const, title: orderTitle(o.plan_name, o.months) })),
+        ...serverOrders.value.map((o) => ({ ...o, kind: 'server' as const, title: serverText(o.title) })),
+        ...topups.value.map((o) => ({
+            ...o,
+            kind: 'topup' as const,
+            title: t('portal.balance.kind.topup'),
+            coupon_code: null,
+            discount_cents: 0,
+        })),
     ].sort((a, b) => b.created_at - a.created_at),
 )
 
@@ -91,9 +103,15 @@ async function loadServers() {
 }
 
 async function loadOrders() {
-    const [plan, server] = await Promise.all([subscriptionApi.listMyOrders(), myIdcApi.orders()])
+    const [plan, server, topup] = await Promise.all([
+        subscriptionApi.listMyOrders(),
+        myIdcApi.orders(),
+        myBalanceApi.topups(),
+        loadBalance(),
+    ])
     orders.value = plan
     serverOrders.value = server
+    topups.value = topup
 }
 
 async function loadAll() {
@@ -109,7 +127,7 @@ async function loadAll() {
         load(t('portal.tab.subscription'), subscriptionApi.getMySubscription(), (d) => (subView.value = d)),
         load(t('portal.tab.plans'), subscriptionApi.listStorePlans(), (d) => (plans.value = d)),
         load(t('portal.providers'), subscriptionApi.listPaymentProviders(), (d) => (providers.value = d)),
-        load(t('portal.tab.orders'), subscriptionApi.listMyOrders(), (d) => (orders.value = d)),
+        load(t('portal.tab.orders'), loadOrders(), () => undefined),
         load(t('portal.title.servers'), loadServers(), () => undefined),
     ])
     if (failed.length > 0) pushToast('error', t('portal.loadFailed', { msg: failed.join('; ') }))
@@ -128,9 +146,12 @@ async function watchReturnedOrder() {
         const order = allOrders.value.find((o) => o.order_no === no)
         if (!order || order.status !== 'pending') {
             if (order?.status === 'paid') {
-                pushToast('success', t('portal.pay.done', { name: order.title }))
+                pushToast(
+                    'success',
+                    order.kind === 'topup' ? t('portal.balance.done') : t('portal.pay.done', { name: order.title }),
+                )
                 await loadAll()
-                if (order.server) goTab('servers')
+                if (order.kind === 'server') goTab('servers')
             }
             return
         }
@@ -147,6 +168,11 @@ async function watchReturnedOrder() {
 async function handleOrdered(paid: boolean) {
     await loadAll()
     goTab(paid ? 'subscription' : 'orders')
+}
+
+async function handleServerOrdered(paid: boolean) {
+    await loadOrders().catch(() => undefined)
+    if (!paid) goTab('orders')
 }
 
 function toggleTheme() {
@@ -333,10 +359,13 @@ onMounted(async () => {
                     :store="store"
                     :providers="providers"
                     :refresh="loadServers"
-                    @ordered="goTab('orders')"
+                    @ordered="handleServerOrdered"
                     @support="goTab('tickets')" />
                 <TicketsPanel v-else-if="tab === 'tickets'" />
-                <OrdersPanel v-else :orders="allOrders" @browse-plans="goTab('plans')" @changed="loadAll" />
+                <template v-else>
+                    <BalanceCard :providers="providers" @changed="loadAll" />
+                    <OrdersPanel :orders="allOrders" @browse-plans="goTab('plans')" @changed="loadAll" />
+                </template>
             </div>
         </main>
 

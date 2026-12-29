@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import TablePagination from '@thorn/ui/TablePagination.vue'
+import AddressesDialog from '../../components/idc/AddressesDialog.vue'
 import IdcDialog from '../../components/idc/IdcDialog.vue'
 import IdcSettingsDialog from '../../components/idc/IdcSettingsDialog.vue'
 import IdcTable from '../../components/idc/IdcTable.vue'
@@ -9,6 +10,9 @@ import InstanceDetailDialog from '../../components/idc/InstanceDetailDialog.vue'
 import InstanceEditDialog from '../../components/idc/InstanceEditDialog.vue'
 import ModuleHeader from '../../layout/ModuleHeader.vue'
 import SubPageTabs from '../../layout/SubPageTabs.vue'
+import BackupsDialog from '@thorn/shared/servers/BackupsDialog.vue'
+import FirewallDialog from '@thorn/shared/servers/FirewallDialog.vue'
+import RdnsDialog from '@thorn/shared/servers/RdnsDialog.vue'
 import MetricsDialog from '@thorn/shared/servers/MetricsDialog.vue'
 import PasswordDialog from '@thorn/shared/servers/PasswordDialog.vue'
 import ReinstallDialog from '@thorn/shared/servers/ReinstallDialog.vue'
@@ -22,7 +26,16 @@ import { useDataTable } from '@thorn/ui/useDataTable'
 import { useIdcPage } from '../../composables/useIdcPage'
 import { useServerActions } from '@thorn/shared/useServerActions'
 import { useI18n } from '@thorn/i18n'
-import type { IdcAction, IdcAdminInstanceView, IdcImageView, IdcProductView } from '@thorn/api/models'
+import type {
+    IdcAction,
+    IdcAdminInstanceView,
+    IdcClusterView,
+    IdcFirewall,
+    IdcImageView,
+    IdcPoolView,
+    IdcProductView,
+    IdcSettings,
+} from '@thorn/api/models'
 import { idcApi } from '@thorn/api/idc'
 import { formatBytes, formatDay } from '@thorn/shared/utils/format'
 import { canAct, sizeText } from '@thorn/shared/utils/server'
@@ -35,13 +48,23 @@ const { confirm } = useConfirm()
 const servers = ref<IdcAdminInstanceView[]>([])
 const products = ref<IdcProductView[]>([])
 const images = ref<IdcImageView[]>([])
+const pools = ref<IdcPoolView[]>([])
+const clusters = ref<IdcClusterView[]>([])
 const { ready, busy, run, reload } = useIdcPage(async () => {
-    const [s, p, i] = await Promise.all([idcApi.instances(), idcApi.products.list(), idcApi.images.list()])
+    const [s, p, i, o, c] = await Promise.all([
+        idcApi.instances(),
+        idcApi.products.list(),
+        idcApi.images.list(),
+        idcApi.pools.list(),
+        idcApi.clusters.list(),
+    ])
+    pools.value = o
+    clusters.value = c
     servers.value = s
     products.value = p
     images.value = i
 })
-const { sending, act, force } = useServerActions({ servers: () => servers.value, act: idcApi.act, reload })
+const { sending, act, force, rescue } = useServerActions({ servers: () => servers.value, act: idcApi.act, reload })
 
 const search = ref('')
 const clusterId = ref(0)
@@ -53,6 +76,7 @@ const STATES: { value: string; label: string; match: (s: IdcAdminInstanceView) =
     { value: 'suspended', label: '到期或停用', match: (s) => s.suspended },
     { value: 'waiting', label: '开通中', match: (s) => s.status === 'waiting' || s.status === 'creating' },
     { value: 'failed', label: '开通失败', match: (s) => s.status === 'failed' },
+    { value: 'missing', label: 'PVE 上找不到', match: (s) => s.missing },
 ]
 const clusterOptions = computed(() => [
     { value: 0, label: '全部集群' },
@@ -79,6 +103,9 @@ const detailId = ref('')
 const detail = computed(() => servers.value.find((s) => s.id === detailId.value) ?? null)
 const watchingId = ref('')
 const watching = computed(() => servers.value.find((s) => s.id === watchingId.value) ?? null)
+const openId = ref<{ kind: 'addresses' | 'backups' | 'firewall' | 'rdns' | 'migrate'; id: string } | null>(null)
+const opened = (kind: NonNullable<typeof openId.value>['kind']) =>
+    openId.value?.kind === kind ? (servers.value.find((s) => s.id === openId.value?.id) ?? null) : null
 const editing = ref<IdcAdminInstanceView | null>(null)
 const reinstalling = ref<IdcAdminInstanceView | null>(null)
 const changingPassword = ref<IdcAdminInstanceView | null>(null)
@@ -87,7 +114,7 @@ const retryImage = ref<number>()
 const creating = ref(false)
 const settingsOpen = ref(false)
 const imagesFor = (s: IdcAdminInstanceView | null) =>
-    images.value.filter((i) => i.enabled && i.min_disk_gb <= (s?.disk_gb ?? 0))
+    images.value.filter((i) => s && i.enabled && i.container === s.container && i.min_disk_gb <= s.disk_gb)
 
 /** 默认还用原来的系统；原来的已经删掉时换第一个 */
 function openRetry(s: IdcAdminInstanceView) {
@@ -129,6 +156,14 @@ async function remove(s: IdcAdminInstanceView, forget: boolean) {
     if (ok) await run(() => idcApi.removeInstance(s.id, forget), forget ? '已移除' : '已提交删除')
 }
 
+async function saveSettings(req: IdcSettings, rdns: { url: string; key: string }) {
+    const save = async () => {
+        await idcApi.saveRdns(rdns)
+        await idcApi.saveSettings(req)
+    }
+    if (await run(save, '已保存')) settingsOpen.value = false
+}
+
 async function resetTraffic(s: IdcAdminInstanceView) {
     const ok = await confirm({
         title: `重置「${s.name}」的本月流量？`,
@@ -142,6 +177,24 @@ async function resetTraffic(s: IdcAdminInstanceView) {
     if (ok) await run(() => idcApi.resetTraffic(s.id), '已重置流量')
 }
 
+const node = ref<string>()
+const otherNodes = (s: IdcAdminInstanceView) =>
+    (clusters.value.find((c) => c.id === s.cluster_id)?.nodes ?? []).filter((n) => n.name !== s.node)
+function openMigrate(s: IdcAdminInstanceView) {
+    node.value = otherNodes(s).find((n) => n.online)?.name
+    openId.value = { kind: 'migrate', id: s.id }
+}
+async function migrate() {
+    const s = opened('migrate')
+    const to = node.value
+    if (s && to && (await run(() => idcApi.migrate(s.id, to), '已开始迁移'))) openId.value = null
+}
+
+async function saveFirewall(firewall: IdcFirewall) {
+    const id = openId.value?.id
+    if (id && (await run(() => idcApi.setFirewall(id, firewall), '已保存'))) openId.value = null
+}
+
 const openConsole = (s: IdcAdminInstanceView) =>
     window.open(`/admin/idc/instances/${s.id}/console`, '_blank', 'noopener')
 
@@ -149,7 +202,10 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
     const locked = !can('idc:update')
     const idle = canAct(s)
     const active = s.status === 'active'
-    const stuck = s.status === 'failed'
+    const stuck = s.status === 'failed' || s.missing
+    const show = (kind: 'addresses' | 'backups' | 'firewall' | 'rdns') => () => {
+        openId.value = { kind, id: s.id }
+    }
     return [
         { label: '详情', onSelect: () => (detailId.value = s.id) },
         { label: '控制台', hidden: locked || !active || !s.running || s.suspended, onSelect: () => void openConsole(s) },
@@ -166,7 +222,23 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
         { label: '强制关机', hidden: locked || !active || !s.running, disabled: !idle, onSelect: () => void force(s, 'stop') },
         { label: '强制重启', hidden: locked || !active || !s.running, disabled: !idle, onSelect: () => void force(s, 'reset') },
         { label: '重置流量', hidden: locked || !active || !s.traffic_used, onSelect: () => void resetTraffic(s) },
-        { label: '修改密码', hidden: locked || !active, disabled: !idle, onSelect: () => (changingPassword.value = s) },
+        { label: '管理 IP', hidden: locked || !active, onSelect: show('addresses') },
+        { label: '反向解析', hidden: locked || !active || !s.can.includes('rdns'), onSelect: show('rdns') },
+        { label: '防火墙', hidden: locked || !active || !s.can.includes('firewall'), onSelect: show('firewall') },
+        { label: '备份', hidden: locked || !active || !s.can.includes('backups'), onSelect: show('backups') },
+        {
+            label: s.rescue ? '退出救援模式' : '救援模式',
+            hidden: locked || !active || !(s.rescue || s.can.includes('rescue')),
+            disabled: !idle,
+            onSelect: () => void rescue(s),
+        },
+        {
+            label: '迁移到其他节点',
+            hidden: locked || !active || s.missing || !otherNodes(s).length,
+            disabled: s.job?.state === 'open',
+            onSelect: () => openMigrate(s),
+        },
+        { label: '修改密码', hidden: locked || !active || s.container, disabled: !idle, onSelect: () => (changingPassword.value = s) },
         { label: '重装系统', hidden: locked || !active, disabled: !idle, onSelect: () => (reinstalling.value = s) },
         { label: '只从面板移除', danger: true, hidden: !can('idc:delete'), onSelect: () => void remove(s, true) },
         {
@@ -262,6 +334,39 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
             </IdcTable>
         </main>
 
+        <AddressesDialog :server="opened('addresses')" :pools="pools" :busy="busy" :run="run" @close="openId = null" />
+        <BackupsDialog
+            :server="opened('backups')"
+            :sending="sending || busy"
+            :act="(s, action) => act(s, action)"
+            @close="openId = null"
+            @options="(options) => void run(() => idcApi.setOptions(openId!.id, options), '已保存')" />
+        <FirewallDialog :server="opened('firewall')" :sending="busy" @close="openId = null" @submit="saveFirewall" />
+        <RdnsDialog
+            :server="opened('rdns')"
+            :save="(s, id, name) => run(() => idcApi.setRdns(s.id, id, name), '已保存')"
+            @close="openId = null" />
+        <IdcDialog
+            :open="opened('migrate') !== null"
+            :title="`迁移「${opened('migrate')?.name ?? ''}」`"
+            action="迁移"
+            width="max-w-sm"
+            :busy="busy || !node"
+            @close="openId = null"
+            @submit="migrate">
+            <FormField label="迁移到" required>
+                <Select
+                    v-model="node"
+                    class="w-full"
+                    placeholder="没有在线的节点"
+                    :options="
+                        (opened('migrate') ? otherNodes(opened('migrate')!) : [])
+                            .filter((n) => n.online)
+                            .map((n) => ({ value: n.name, label: n.name }))
+                    " />
+            </FormField>
+            <p v-if="opened('migrate')?.container" class="text-[12.5px] text-warning">容器迁移时会重启</p>
+        </IdcDialog>
         <InstanceDetailDialog :server="detail" @close="detailId = ''" />
         <MetricsDialog :server="watching" :load="idcApi.metrics" @close="watchingId = ''" />
         <InstanceEditDialog
@@ -280,7 +385,7 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
             :open="settingsOpen"
             :busy="busy"
             @close="settingsOpen = false"
-            @submit="async (req) => (await run(() => idcApi.saveSettings(req), '已保存')) && (settingsOpen = false)" />
+            @submit="saveSettings" />
         <IdcDialog
             :open="retrying !== null"
             :title="`重新开通「${retrying?.name ?? ''}」`"

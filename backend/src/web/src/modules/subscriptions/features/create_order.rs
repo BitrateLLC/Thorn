@@ -1,6 +1,7 @@
 use super::common::{MAX_PENDING_ORDERS_PER_USER, order_title, to_order_view};
 use super::coupons::{apply_coupon, plan_item};
 use crate::AppState;
+use crate::modules::balance;
 use crate::modules::payments::features::{FREE_CHANNEL, resolve_channel, start_checkout};
 use crate::modules::payments::gateway::{CheckoutResult, Invoice};
 use crate::modules::subscriptions::contracts::{CreateOrderReq, SubOrderView};
@@ -47,18 +48,18 @@ pub async fn create_order(
     let amount = price - discount;
 
     // 0 元订单（免费套餐或全额优惠）直接开通，不经过任何支付渠道
-    let channel = if amount <= 0 {
+    let chosen = req.payment_provider.trim().to_ascii_lowercase();
+    let from_balance = amount > 0 && chosen == balance::CHANNEL;
+    let channel = if amount <= 0 || from_balance {
         None
     } else {
-        Some(resolve_channel(
-            state,
-            &req.payment_provider.trim().to_ascii_lowercase(),
-            &plan.currency,
-        )?)
+        Some(resolve_channel(state, &chosen, &plan.currency)?)
     };
-    let provider_code = channel
-        .as_ref()
-        .map_or(FREE_CHANNEL.to_string(), |c| c.channel.code.clone());
+    let provider_code = match &channel {
+        Some(c) => c.channel.code.clone(),
+        None if from_balance => balance::CHANNEL.to_string(),
+        None => FREE_CHANNEL.to_string(),
+    };
 
     let order_no = generate_order_no();
     let mut order = state.subscriptions.insert_order_checked(&NewOrder {
@@ -96,6 +97,7 @@ pub async fn create_order(
                 return Err(e);
             }
         },
+        None if from_balance => CheckoutResult::default(),
         None => CheckoutResult {
             instructions: Some(format!("免费套餐「{}」已自动开通", plan.name)),
             provider_trade_no: Some(format!("FREE-{}", order.order_no)),
@@ -115,7 +117,7 @@ pub async fn create_order(
     )?;
 
     if channel.is_none() {
-        let (settled_order, _) = state.subscriptions.settle_order_and_activate(
+        let settled = state.subscriptions.settle_order_and_activate(
             &order.order_no,
             checkout.provider_trade_no.as_deref(),
             &plan,
@@ -124,9 +126,25 @@ pub async fn create_order(
             &generate_random_password(24),
             &generate_base64_bytes(16),
             &generate_base64_bytes(32),
-        )?;
-        order = settled_order;
-        state.sync.changed("free order auto-activated");
+        );
+        // Not enough in the balance, for one.
+        order = match settled {
+            Ok((order, _)) => order,
+            Err(e) => {
+                let _ = state.subscriptions.mark_order_cancelled(&order.order_no);
+                return Err(e);
+            }
+        };
+        state.sync.changed("order settled at once");
+        if from_balance {
+            state.notify.order_paid(
+                &order.order_no,
+                &user.username,
+                &order_title(&plan.name, months),
+                order.amount_cents,
+                &order.currency,
+            );
+        }
     }
 
     let users_by_id = HashMap::from([(user.id, user.username)]);

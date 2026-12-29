@@ -1,7 +1,8 @@
 use super::console::Viewer;
 use super::contracts::*;
+use super::entities::FirewallChoice;
 use super::instances::{self, Caller};
-use super::{agent, console, orders};
+use super::{addresses, agent, console, orders, rdns};
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::AppResult;
@@ -35,12 +36,18 @@ pub fn routes() -> Router<AppState> {
             get(console::from_browser),
         )
         .route("/api/v1/idc/settings", get(settings).put(save_settings))
+        .route(
+            "/api/v1/idc/settings/rdns",
+            get(rdns_settings).put(save_rdns_settings),
+        )
+        .route("/api/v1/idc/releases/check", post(check_releases))
         .route("/api/v1/idc/clusters", get(clusters).post(create_cluster))
         .route(
             "/api/v1/idc/clusters/{id}",
             put(update_cluster).delete(delete_cluster),
         )
         .route("/api/v1/idc/clusters/{id}/token", post(rotate_token))
+        .route("/api/v1/idc/clusters/{id}/upgrade", post(upgrade_agent))
         .route("/api/v1/idc/pools", get(pools).post(create_pool))
         .route(
             "/api/v1/idc/pools/{id}",
@@ -50,6 +57,7 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/idc/pools/{id}/addresses",
             get(addresses).post(add_addresses),
         )
+        .route("/api/v1/idc/pools/{id}/nat", get(nat_script))
         .route("/api/v1/idc/addresses/{id}", delete(delete_address))
         .route("/api/v1/idc/images", get(images).post(create_image))
         .route("/api/v1/idc/images/order", put(reorder_images))
@@ -74,6 +82,22 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/idc/instances/{id}/jobs", get(instance_jobs))
         .route("/api/v1/idc/instances/{id}/actions", post(admin_act))
         .route("/api/v1/idc/instances/{id}/retry", post(retry))
+        .route("/api/v1/idc/instances/{id}/migrate", post(migrate))
+        .route("/api/v1/idc/instances/{id}/options", put(set_options))
+        .route("/api/v1/idc/instances/{id}/firewall", put(set_firewall))
+        .route("/api/v1/idc/instances/{id}/addresses", post(give_address))
+        .route(
+            "/api/v1/idc/instances/{id}/addresses/{ip_id}",
+            delete(take_address),
+        )
+        .route(
+            "/api/v1/idc/instances/{id}/addresses/{ip_id}/replace",
+            post(replace_address),
+        )
+        .route(
+            "/api/v1/idc/instances/{id}/addresses/{ip_id}/rdns",
+            put(set_rdns),
+        )
         .route(
             "/api/v1/idc/instances/{id}/traffic/reset",
             post(reset_traffic),
@@ -83,6 +107,8 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/idc/orders", get(all_orders))
         .route("/api/v1/idc/orders/{order_no}/confirm", post(confirm_order))
         .route("/api/v1/idc/orders/{order_no}/cancel", post(admin_cancel))
+        .route("/api/v1/idc/orders/{order_no}/refund", post(refund_order))
+        .route("/api/v1/idc/orders/{order_no}/retry", post(retry_order))
         .route("/api/v1/portal/idc/store", get(store))
         .route("/api/v1/portal/idc/events", get(events))
         .route("/api/v1/portal/idc/instances", get(my_instances))
@@ -96,6 +122,22 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/portal/idc/instances/{id}/upgrades",
             get(my_upgrades).post(my_upgrade),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/traffic",
+            post(buy_traffic),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/options",
+            put(set_my_options),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/firewall",
+            put(set_my_firewall),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/addresses/{ip_id}/rdns",
+            put(set_my_rdns),
         )
         .route("/api/v1/portal/idc/coupons/quote", post(quote))
         .route("/api/v1/portal/idc/orders", get(my_orders).post(buy))
@@ -189,6 +231,43 @@ async fn delete_cluster(
     Ok(done())
 }
 
+async fn upgrade_agent(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    state.idc.upgrade_agent(id)?;
+    Ok(done())
+}
+
+async fn check_releases(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:read")?;
+    state.idc.check_releases().await?;
+    Ok(done())
+}
+
+async fn rdns_settings(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:read")?;
+    Ok(Json(state.idc.rdns_settings()?))
+}
+
+async fn save_rdns_settings(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<SaveRdnsReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    state.idc.save_rdns_settings(req)?;
+    Ok(done())
+}
+
 // ---- Addresses ----
 
 async fn pools(
@@ -255,6 +334,59 @@ async fn delete_address(
 ) -> AppResult<impl IntoResponse> {
     may(&principal, "idc:update")?;
     state.idc.delete_address(id)?;
+    Ok(done())
+}
+
+async fn nat_script(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:read")?;
+    Ok(Json(state.idc.nat_script(id)?))
+}
+
+async fn give_address(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<AddInstanceAddressReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    addresses::add(&state, &id, req)?;
+    Ok(done())
+}
+
+async fn take_address(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, ip_id)): Path<(String, i64)>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    addresses::drop_one(&state, &id, ip_id)?;
+    Ok(done())
+}
+
+async fn replace_address(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, ip_id)): Path<(String, i64)>,
+    Json(req): Json<ReplaceAddressReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    addresses::replace(&state, &id, ip_id, req.address_id)?;
+    Ok(done())
+}
+
+async fn set_rdns(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, ip_id)): Path<(String, i64)>,
+    Json(req): Json<RdnsReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    let caller = Caller::Admin(&principal.user.username);
+    rdns::set(&state, caller, &id, ip_id, &req.name).await?;
     Ok(done())
 }
 
@@ -479,6 +611,41 @@ async fn open_console(
     Ok(Json(console::open(&state, viewer, &id).await?))
 }
 
+async fn migrate(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<MigrateReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    instances::migrate(&state, &id, &req.node, &principal.user.username)?;
+    Ok(done())
+}
+
+async fn set_options(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<InstanceOptionsReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    let caller = Caller::Admin(&principal.user.username);
+    instances::set_options(&state, caller, &id, req)?;
+    Ok(done())
+}
+
+async fn set_firewall(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<FirewallChoice>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    let caller = Caller::Admin(&principal.user.username);
+    instances::set_firewall(&state, caller, &id, req)?;
+    Ok(done())
+}
+
 // ---- Orders ----
 
 async fn all_orders(
@@ -506,6 +673,26 @@ async fn admin_cancel(
 ) -> AppResult<impl IntoResponse> {
     may(&principal, "idc:update")?;
     Ok(Json(state.idc.cancel_order(&order_no, None)?))
+}
+
+async fn refund_order(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(order_no): Path<String>,
+    Json(req): Json<RefundReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    let actor = &principal.user.username;
+    Ok(Json(orders::refund(&state, &order_no, req, actor)?))
+}
+
+async fn retry_order(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(order_no): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    Ok(Json(orders::retry(&state, &order_no)?))
 }
 
 // ---- Portal ----
@@ -591,6 +778,53 @@ async fn my_upgrade(
     may_buy(&principal)?;
     let order = orders::upgrade(&state, &principal.user, &id, req).await?;
     Ok((StatusCode::CREATED, Json(order)))
+}
+
+async fn buy_traffic(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<BuyTrafficReq>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let order = orders::buy_traffic(&state, &principal.user, &id, req).await?;
+    Ok((StatusCode::CREATED, Json(order)))
+}
+
+async fn set_my_options(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<InstanceOptionsReq>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let caller = Caller::Owner(principal.user.id, &principal.user.username);
+    instances::set_options(&state, caller, &id, req)?;
+    Ok(done())
+}
+
+async fn set_my_firewall(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<FirewallChoice>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let caller = Caller::Owner(principal.user.id, &principal.user.username);
+    instances::set_firewall(&state, caller, &id, req)?;
+    Ok(done())
+}
+
+async fn set_my_rdns(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, ip_id)): Path<(String, i64)>,
+    Json(req): Json<RdnsReq>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let caller = Caller::Owner(principal.user.id, &principal.user.username);
+    rdns::set(&state, caller, &id, ip_id, &req.name).await?;
+    Ok(done())
 }
 
 async fn quote(

@@ -19,3 +19,4 @@ pub mod startup;
 pub mod sync_queue;
 pub mod text;
 pub mod ttl_store;
+pub mod tx;

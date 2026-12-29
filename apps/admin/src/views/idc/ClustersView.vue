@@ -8,6 +8,7 @@ import UsageBar from '@thorn/ui/UsageBar.vue'
 import FormField from '@thorn/ui/FormField.vue'
 import NumberInput from '@thorn/ui/NumberInput.vue'
 import RowActions from '@thorn/ui/RowActions.vue'
+import Select from '@thorn/ui/Select.vue'
 import { useAuth } from '@thorn/shared/useAuth'
 import { useConfirm } from '@thorn/ui/useConfirm'
 import { useIdcPage } from '../../composables/useIdcPage'
@@ -27,7 +28,15 @@ const { ready, busy, run } = useIdcPage(async () => {
     clusters.value = await idcApi.clusters.list()
 })
 
-const blank = (): SaveIdcClusterReq => ({ name: '', region: '', next_vmid: 10000, memory_percent: 100 })
+const blank = (): SaveIdcClusterReq => ({
+    name: '',
+    region: '',
+    next_vmid: 10000,
+    memory_percent: 100,
+    disk_percent: 100,
+    backup_storage: null,
+    rescue_iso: null,
+})
 const form = reactive(blank())
 /** undefined：没打开；null：新增 */
 const editing = ref<IdcClusterView | null>()
@@ -37,16 +46,50 @@ const connecting = computed(() => clusters.value.find((c) => c.id === connecting
 function open(cluster: IdcClusterView | null) {
     Object.assign(form, blank())
     if (cluster) {
-        const { name, region, next_vmid, memory_percent } = cluster
-        Object.assign(form, { name, region, next_vmid, memory_percent })
+        const { name, region, next_vmid, memory_percent, disk_percent, backup_storage, rescue_iso } = cluster
+        Object.assign(form, {
+            name,
+            region,
+            next_vmid,
+            memory_percent,
+            disk_percent,
+            backup_storage: backup_storage ?? NONE,
+            rescue_iso: rescue_iso ?? NONE,
+        })
     }
     editing.value = cluster
+}
+
+/** 下拉框里的「不开」 */
+const NONE = '-'
+const choices = (current: string | null, names: string[], label = (name: string) => name) => [
+    { value: NONE, label: '不开' },
+    ...[...new Set([...names, ...(current && current !== NONE ? [current] : [])])]
+        .sort()
+        .map((name) => ({ value: name, label: label(name) })),
+]
+const backupOptions = computed(() =>
+    choices(form.backup_storage, editing.value?.inventory.backup_storages.map((s) => s.name) ?? []),
+)
+const isoOptions = computed(() =>
+    choices(form.rescue_iso, editing.value?.inventory.isos.map((f) => f.id) ?? [], (id) => id.split('/').pop() ?? id),
+)
+
+async function upgrade(cluster: IdcClusterView) {
+    const ok = await confirm({
+        title: `把「${cluster.name}」的 Orris 升级到 ${cluster.update}？`,
+        body: '升级时面板会短暂连不上这个集群，云主机不受影响。',
+        action: '升级',
+    })
+    if (ok) await run(() => idcApi.upgradeAgent(cluster.id), '已开始升级')
 }
 
 async function save() {
     const known = new Set(clusters.value.map((c) => c.id))
     const id = editing.value?.id ?? null
-    if (!(await run(() => idcApi.clusters.save(id, { ...form }), '已保存'))) return
+    const chosen = (value: string | null) => (value === NONE ? null : value)
+    const req = { ...form, backup_storage: chosen(form.backup_storage), rescue_iso: chosen(form.rescue_iso) }
+    if (!(await run(() => idcApi.clusters.save(id, req), '已保存'))) return
     editing.value = undefined
     // 新增后马上给出接入配置
     if (id === null) connectingId.value = clusters.value.find((c) => !known.has(c.id))?.id ?? null
@@ -75,6 +118,14 @@ function storages(cluster: IdcClusterView) {
     <div class="flex min-h-0 flex-1 flex-col">
         <ModuleHeader :title="t('nav.idc.clusters')">
             <template #actions>
+                <button
+                    v-if="clusters.length"
+                    type="button"
+                    class="btn btn-sm h-9 min-h-9 border-base-300 bg-base-100 px-3.5 text-[13.5px] font-normal shadow-none"
+                    :disabled="busy"
+                    @click="run(() => idcApi.checkReleases(), '已检查 Orris 更新')">
+                    检查更新
+                </button>
                 <button
                     v-if="can('idc:create')"
                     type="button"
@@ -109,7 +160,22 @@ function storages(cluster: IdcClusterView) {
                         title="PVE 数据中心防火墙没有打开，云主机可以冒用别人的 IP">
                         防火墙未开启
                     </span>
+                    <span
+                        v-if="c.upgrade"
+                        class="flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-medium"
+                        :class="TONE_CLASS[c.upgrade.stuck ? 'error' : 'warning']">
+                        <span v-if="!c.upgrade.stuck" class="loading loading-spinner h-3 w-3" aria-hidden="true" />
+                        {{ c.upgrade.stuck ? `升级到 ${c.upgrade.version} 没有完成` : `正在升级到 ${c.upgrade.version}` }}
+                    </span>
                     <div class="ml-auto flex items-center gap-2">
+                        <button
+                            v-if="c.update && c.online && (!c.upgrade || c.upgrade.stuck) && can('idc:update')"
+                            type="button"
+                            class="act !text-primary"
+                            :disabled="busy"
+                            @click="upgrade(c)">
+                            升级到 {{ c.update }}
+                        </button>
                         <button type="button" class="act !text-primary" @click="connectingId = c.id">接入配置</button>
                         <RowActions
                             :items="[
@@ -205,6 +271,17 @@ function storages(cluster: IdcClusterView) {
                 <FormField label="内存可分配比例" for="cluster-memory" required>
                     <NumberInput id="cluster-memory" v-model="form.memory_percent" :min="10" :max="1000" unit="%" />
                 </FormField>
+                <FormField label="硬盘可分配比例" for="cluster-disk" required>
+                    <NumberInput id="cluster-disk" v-model="form.disk_percent" :min="10" :max="1000" unit="%" />
+                </FormField>
+                <template v-if="editing">
+                    <FormField label="备份存储">
+                        <Select :model-value="form.backup_storage ?? NONE" class="w-full" :options="backupOptions" @update:model-value="form.backup_storage = String($event)" />
+                    </FormField>
+                    <FormField label="救援光盘" class="sm:col-span-2">
+                        <Select :model-value="form.rescue_iso ?? NONE" class="w-full" :options="isoOptions" @update:model-value="form.rescue_iso = String($event)" />
+                    </FormField>
+                </template>
             </div>
         </IdcDialog>
     </div>

@@ -6,6 +6,7 @@ import { useI18n } from '@thorn/i18n'
 import ExtendUsersModal from '../../components/users/ExtendUsersModal.vue'
 import MoveUsersModal from '../../components/users/MoveUsersModal.vue'
 import SetLimitsModal from '../../components/users/SetLimitsModal.vue'
+import UserBalanceModal from '../../components/users/UserBalanceModal.vue'
 import UserEditorModal from '../../components/users/UserEditorModal.vue'
 import { useAuth } from '@thorn/shared/useAuth'
 import { useConfirm } from '@thorn/ui/useConfirm'
@@ -43,6 +44,7 @@ const childId = computed(() => route.meta.child || 'list')
 
 const users = ref<UserView[]>([])
 const groups = ref<PermissionGroupView[]>([])
+const balanceUser = ref<UserView | null>(null)
 /** 每个用户最多一条订阅，按用户 ID 索引；没读到时为 null */
 const subs = ref<Map<number, UserSubscriptionView> | null>(null)
 
@@ -620,6 +622,11 @@ onMounted(() => {
                                         :items="[
                                             { label: '编辑', hidden: !canUpdateUser, onSelect: () => openEditUser(u) },
                                             {
+                                                label: '余额',
+                                                hidden: !hasPermission('orders:read'),
+                                                onSelect: () => (balanceUser = u),
+                                            },
+                                            {
                                                 label: '重置两步验证',
                                                 hidden: !canUpdateUser || signinOf(u.id)?.totp_enabled === false,
                                                 onSelect: () => handleResetTotp(u),
@@ -639,6 +646,7 @@ onMounted(() => {
             </section>
         </main>
 
+        <UserBalanceModal :user="balanceUser" @close="balanceUser = null" />
         <MoveUsersModal
             :open="moveModalOpen"
             :users="checkedUsers"

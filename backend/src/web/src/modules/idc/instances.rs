@@ -1,16 +1,17 @@
 //! Instances as their owners and administrators see them, and what they can do with them.
 
+use super::capacity::{Room, Want};
 use super::catalog::fits;
 use super::contracts::*;
-use super::db::{Tx, json};
 use super::entities::*;
-use super::{Idc, jobs, now, provision};
+use super::{Idc, jobs, now, provision, rdns};
 use crate::AppState;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::generate_uuid_v4;
 use crate::shared::text::required_text;
+use crate::shared::tx::{Tx, json};
 use std::collections::HashMap;
-use thorn_idc_protocol::{Action, Secret};
+use thorn_idc_protocol::{self as protocol, Action, Proto, Rule, Secret};
 
 const NAME_MAX: usize = 60;
 const MOST_KEYS: usize = 10;
@@ -58,11 +59,25 @@ impl Idc {
             }
             let clusters = by_id(tx.list::<Cluster>("", &[])?, |c| c.id);
             let products = by_id(tx.list::<Product>("", &[])?, |p| p.id);
-            let mut ips: HashMap<String, Vec<String>> = HashMap::new();
-            for ip in tx.list::<Ip>("WHERE instance_id IS NOT NULL ORDER BY id", &[])? {
-                ips.entry(ip.instance_id.unwrap_or_default())
-                    .or_default()
-                    .push(ip.address);
+            let pools = by_id(tx.list::<Pool>("", &[])?, |p| p.id);
+            let has_rdns = rdns::is_on(tx)?;
+            let mut ips: HashMap<String, Vec<InstanceAddress>> = HashMap::new();
+            for ip in tx.list::<Ip>("WHERE instance_id IS NOT NULL ORDER BY extra, id", &[])? {
+                let nat = pools.get(&ip.pool_id).and_then(|p| p.nat.as_ref());
+                let nat = nat.zip(ip.nat_port).map(|(nat, first)| NatPorts {
+                    ip: nat.ip.clone(),
+                    first,
+                    last: first + nat.ports - 1,
+                });
+                let address = InstanceAddress {
+                    id: ip.id,
+                    address: ip.address,
+                    extra: ip.extra,
+                    rdns: ip.rdns,
+                    nat,
+                };
+                let owner = ip.instance_id.unwrap_or_default();
+                ips.entry(owner).or_default().push(address);
             }
             let latest = tx.list::<JobRow>(
                 "WHERE id IN (SELECT MAX(id) FROM idc.jobs GROUP BY instance_id)",
@@ -87,16 +102,36 @@ impl Idc {
                         node: i.node.clone(),
                         note: i.note.clone(),
                         seen_at: i.seen_at,
+                        allow_smtp: i.allow_smtp,
+                        missing: i.missing(now()),
                     });
+                    let mut can = cluster.map(|c| abilities(c, &i)).unwrap_or_default();
+                    if has_rdns {
+                        can.push("rdns");
+                    }
+                    let product = products.get(&i.product_id);
+                    let addresses = ips.remove(&i.id).unwrap_or_default();
                     InstanceView {
-                        region: cluster.map(|c| c.region.clone()).unwrap_or_default(),
-                        product_name: products
-                            .get(&i.product_id)
-                            .map(|p| p.name.clone())
-                            .unwrap_or_default(),
-                        ips: ips.remove(&i.id).unwrap_or_default(),
                         suspended: i.suspended || i.held || i.expired(now()),
                         throttled: i.out_of_traffic(),
+                        region: cluster.map(|c| c.region.clone()).unwrap_or_default(),
+                        product_name: product.map(|p| p.name.clone()).unwrap_or_default(),
+                        packs: product
+                            .filter(|_| i.size.traffic_gb.is_some())
+                            .map(|p| p.packs.clone())
+                            .unwrap_or_default(),
+                        ips: addresses.iter().map(|a| a.address.clone()).collect(),
+                        addresses,
+                        container: i.container,
+                        windows: i.windows,
+                        can,
+                        bonus_gb: i.bonus_gb,
+                        backups: i.backups,
+                        backup_days: i.backup_days,
+                        backup_at: i.backup_at,
+                        firewall: i.firewall,
+                        rescue: i.rescue,
+                        auto_renew: i.auto_renew,
                         password: i.password.clone().filter(|_| owner.is_some()),
                         job: latest.remove(&i.id).map(|j| job_view(j, owner.is_none())),
                         admin,
@@ -140,6 +175,31 @@ impl Idc {
     }
 }
 
+/// What the cluster offers for this instance beyond the usual.
+fn abilities(cluster: &Cluster, instance: &Instance) -> Vec<&'static str> {
+    let mut can = Vec::new();
+    if cluster.can(protocol::FIREWALL) {
+        can.push("firewall");
+    }
+    let backups = cluster.can(protocol::BACKUPS) && cluster.backup_storage.is_some();
+    if backups && instance.size.backup_limit > 0 {
+        can.push("backups");
+    }
+    if rescue_iso(cluster, instance).is_some() {
+        can.push("rescue");
+    }
+    can
+}
+
+/// The disc image this machine can be rescued with.
+fn rescue_iso(cluster: &Cluster, instance: &Instance) -> Option<String> {
+    let iso = cluster.rescue_iso.clone()?;
+    let node = instance.node.as_ref()?;
+    let mut isos = cluster.inventory.isos.iter();
+    let there = isos.any(|f| f.id == iso && (f.shared || f.node == *node));
+    (there && !instance.container && cluster.can(protocol::RESCUE)).then_some(iso)
+}
+
 fn by_id<T>(list: Vec<T>, id: impl Fn(&T) -> i64) -> HashMap<i64, T> {
     list.into_iter().map(|x| (id(&x), x)).collect()
 }
@@ -180,9 +240,10 @@ pub(super) fn insert(tx: &Tx<'_>, new: &NewInstance<'_>) -> AppResult<String> {
         "INSERT INTO idc.instances (id, user_id, username, cluster_id, product_id, image_id,
              image_name, name, status, cores, memory_mb, disk_gb, rate_mbps, traffic_gb,
              snapshot_limit, price_cents, currency, billing_json, expires_at, login,
-             ssh_keys_json, created_at, updated_at)
+             ssh_keys_json, created_at, updated_at, cpu_percent, disk_iops, disk_mbps,
+             backup_limit, container, windows)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting', ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                 ?16, ?17, ?18, ?19, ?20, ?21, ?21)",
+                 ?16, ?17, ?18, ?19, ?20, ?21, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
         &[
             id.as_str().into(),
             new.user_id.into(),
@@ -205,6 +266,12 @@ pub(super) fn insert(tx: &Tx<'_>, new: &NewInstance<'_>) -> AppResult<String> {
             new.image.login.as_str().into(),
             json(&new.ssh_keys),
             now().into(),
+            size.cpu_percent.into(),
+            size.disk_iops.into(),
+            size.disk_mbps.into(),
+            size.backup_limit.into(),
+            product.container.into(),
+            new.image.windows.into(),
         ],
     )?;
     Ok(id)
@@ -223,7 +290,7 @@ pub fn create(state: &AppState, req: CreateInstanceReq) -> AppResult<String> {
     }
     let id = state.idc.tx(|tx| {
         let product = require_product(tx, req.product_id)?;
-        let image = usable_image(tx, req.image_id, &product.size, product.cluster_id, true)?;
+        let image = usable_image(tx, req.image_id, &product.size, &product, true)?;
         insert(
             tx,
             &NewInstance {
@@ -279,8 +346,13 @@ pub(super) fn checked_keys(raw: &[String]) -> AppResult<Vec<String>> {
     Ok(keys)
 }
 
-fn checked_password(raw: &str) -> AppResult<String> {
+fn checked_password(raw: &str, windows: bool) -> AppResult<String> {
     let fits = (8..=64).contains(&raw.len()) && raw.bytes().all(|b| b.is_ascii_graphic());
+    if windows && !provision::mixed(raw) {
+        return Err(AppError::bad_request(
+            "Windows 的密码要同时有大写字母、小写字母和数字",
+        ));
+    }
     if fits {
         Ok(raw.to_string())
     } else {
@@ -296,15 +368,24 @@ pub(super) fn usable_image(
     tx: &Tx<'_>,
     id: i64,
     size: &Size,
-    cluster_id: i64,
+    product: &Product,
     admin: bool,
 ) -> AppResult<Image> {
     let image = require_image(tx, id)?;
-    let cluster = require_cluster(tx, cluster_id)?;
-    if (!image.enabled && !admin) || !fits(&image, size, &cluster) {
+    let cluster = require_cluster(tx, product.cluster_id)?;
+    if (!image.enabled && !admin)
+        || image.container != product.container
+        || !fits(&image, size, &cluster)
+    {
         return Err(AppError::bad_request("这个系统不能用在这个配置上"));
     }
     Ok(image)
+}
+
+/// An image for an existing instance.
+fn image_for(tx: &Tx<'_>, id: i64, instance: &Instance, admin: bool) -> AppResult<Image> {
+    let product = require_product(tx, instance.product_id)?;
+    usable_image(tx, id, &instance.size, &product, admin)
 }
 
 /// Carries out what the owner or an administrator asked for.
@@ -338,6 +419,12 @@ pub fn act(
         if !idc.hub.is_online(instance.cluster_id) {
             return Err(AppError::conflict("机房暂时连不上，请稍后再试"));
         }
+        if instance.missing(now()) {
+            return Err(AppError::conflict("机房里找不到这台云主机，请联系客服"));
+        }
+        if instance.rescue && needs_own_disk(&action) {
+            return Err(AppError::conflict("请先退出救援模式"));
+        }
         let job = match action {
             InstanceAction::Rename { .. } => unreachable!(),
             InstanceAction::Start => Action::Start,
@@ -345,9 +432,39 @@ pub fn act(
             InstanceAction::Stop => Action::Stop,
             InstanceAction::Reboot => Action::Reboot,
             InstanceAction::Reset => Action::Reset,
+            InstanceAction::SetPassword { .. } if instance.container => {
+                return Err(AppError::conflict("容器不能在这里改密码，请登录后修改"));
+            }
             InstanceAction::SetPassword { password } => Action::SetPassword {
-                password: Secret(checked_password(&password)?),
+                password: Secret(checked_password(&password, instance.windows)?),
             },
+            InstanceAction::CreateBackup => {
+                if instance.backups.len() as i64 >= instance.size.backup_limit {
+                    return Err(AppError::conflict(format!(
+                        "最多保留 {} 个备份，请先删除旧的",
+                        instance.size.backup_limit
+                    )));
+                }
+                let cluster = require_cluster(tx, instance.cluster_id)?;
+                jobs::backup(&cluster, &instance)
+                    .ok_or_else(|| AppError::conflict("这台云主机没有开通备份"))?
+            }
+            InstanceAction::RestoreBackup { id } => Action::RestoreBackup {
+                id: known_backup(&instance, id)?,
+            },
+            InstanceAction::DeleteBackup { id } => Action::DeleteBackup {
+                id: known_backup(&instance, id)?,
+            },
+            InstanceAction::StartRescue => {
+                let cluster = require_cluster(tx, instance.cluster_id)?;
+                let iso = rescue_iso(&cluster, &instance)
+                    .ok_or_else(|| AppError::conflict("这台云主机没有救援模式"))?;
+                Action::StartRescue { iso }
+            }
+            InstanceAction::EndRescue if !instance.rescue => {
+                return Err(AppError::conflict("没有在救援模式"));
+            }
+            InstanceAction::EndRescue => Action::EndRescue,
             InstanceAction::CreateSnapshot { name } => {
                 if instance.snapshots.len() as i64 >= instance.size.snapshot_limit {
                     return Err(AppError::conflict(format!(
@@ -374,12 +491,12 @@ pub fn act(
                 password,
                 ssh_keys,
             } => {
+                let admin = matches!(caller, Caller::Admin(_));
+                let image = image_for(tx, image_id, &instance, admin)?;
                 let password = match password.as_str() {
                     "" => None,
-                    given => Some(checked_password(given)?),
+                    given => Some(checked_password(given, image.windows)?),
                 };
-                let admin = matches!(caller, Caller::Admin(_));
-                let image = usable_image(tx, image_id, &instance.size, instance.cluster_id, admin)?;
                 let keys = checked_keys(&ssh_keys)?;
                 rebuild(tx, &instance, &image, password, Some(&keys), caller.name())?;
                 return Ok(instance.user_id);
@@ -409,6 +526,29 @@ fn snapshot_name(name: String) -> AppResult<String> {
     }
 }
 
+/// Whether it makes no sense while the machine runs from a rescue disc.
+fn needs_own_disk(action: &InstanceAction) -> bool {
+    use InstanceAction::*;
+    matches!(
+        action,
+        SetPassword { .. }
+            | CreateSnapshot { .. }
+            | RollbackSnapshot { .. }
+            | DeleteSnapshot { .. }
+            | CreateBackup
+            | RestoreBackup { .. }
+            | StartRescue
+    )
+}
+
+fn known_backup(instance: &Instance, id: String) -> AppResult<String> {
+    if instance.backups.iter().any(|b| b.id == id) {
+        Ok(id)
+    } else {
+        Err(AppError::not_found("备份不存在"))
+    }
+}
+
 fn known_snapshot(instance: &Instance, name: String) -> AppResult<String> {
     if instance.snapshots.iter().any(|s| s.name == name) {
         Ok(name)
@@ -430,8 +570,8 @@ fn rebuild(
     let keys = ssh_keys.unwrap_or(&instance.ssh_keys);
     tx.run(
         "UPDATE idc.instances SET status = 'waiting', note = '', retry_at = NULL, image_id = ?2,
-             image_name = ?3, login = ?4, password = ?5, ssh_keys_json = ?6, updated_at = ?7
-         WHERE id = ?1",
+             image_name = ?3, login = ?4, password = ?5, ssh_keys_json = ?6, updated_at = ?7,
+             windows = ?8, rescue = 0 WHERE id = ?1",
         &[
             instance.id.as_str().into(),
             image.id.into(),
@@ -440,6 +580,7 @@ fn rebuild(
             password.into(),
             json(&keys),
             now().into(),
+            image.windows.into(),
         ],
     )?;
     let instance = require_instance(tx, &instance.id)?;
@@ -456,13 +597,22 @@ fn rebuild(
 pub fn retry(state: &AppState, id: &str, image_id: Option<i64>, actor: &str) -> AppResult<()> {
     let owner = state.idc.tx(|tx| {
         let instance = require_instance(tx, id)?;
-        if !matches!(instance.status, Status::Failed | Status::Waiting) {
+        let missing = instance.status == Status::Active && instance.missing(now());
+        if !missing && !matches!(instance.status, Status::Failed | Status::Waiting) {
             return Err(AppError::conflict("只有没开通成功的云主机才能重试"));
+        }
+        if missing {
+            // There is nothing left to take the place of, nor anything saved.
+            tx.run(
+                "UPDATE idc.instances SET applied_json = NULL, missing_since = NULL,
+                     snapshots_json = '[]' WHERE id = ?1",
+                &[id.into()],
+            )?;
         }
         let Some(image_id) = image_id.or(instance.image_id) else {
             return Err(AppError::bad_request("原来的镜像已不存在，请选择一个镜像"));
         };
-        let image = usable_image(tx, image_id, &instance.size, instance.cluster_id, true)?;
+        let image = image_for(tx, image_id, &instance, true)?;
         let password = instance.password.clone();
         rebuild(tx, &instance, &image, password, None, actor)?;
         Ok(instance.user_id)
@@ -485,7 +635,10 @@ pub fn update(state: &AppState, id: &str, req: UpdateInstanceReq) -> AppResult<(
         tx.run(
             "UPDATE idc.instances SET cores = ?2, memory_mb = ?3, disk_gb = ?4, rate_mbps = ?5,
                  traffic_gb = ?6, snapshot_limit = ?7, price_cents = ?8, expires_at = ?9,
-                 held = ?10, retry_at = NULL, updated_at = ?11 WHERE id = ?1",
+                 held = ?10, retry_at = NULL, updated_at = ?11, cpu_percent = ?12,
+                 disk_iops = ?13, disk_mbps = ?14, backup_limit = ?15, allow_smtp = ?16,
+                 warned_at = CASE WHEN expires_at = ?9 THEN warned_at ELSE NULL END
+             WHERE id = ?1",
             &[
                 id.into(),
                 size.cores.into(),
@@ -498,12 +651,161 @@ pub fn update(state: &AppState, id: &str, req: UpdateInstanceReq) -> AppResult<(
                 req.expires_at.into(),
                 req.held.into(),
                 now().into(),
+                size.cpu_percent.into(),
+                size.disk_iops.into(),
+                size.disk_mbps.into(),
+                size.backup_limit.into(),
+                req.allow_smtp.into(),
             ],
         )?;
         state.idc.changed(Some(instance.user_id));
         Ok(())
     })?;
     jobs::reconcile(state, id)
+}
+
+/// What an owner or administrator settles; the machine need not be reachable for it.
+fn settle_down(
+    state: &AppState,
+    caller: Caller<'_>,
+    id: &str,
+    f: impl FnOnce(&Tx<'_>, &Instance) -> AppResult<()>,
+) -> AppResult<()> {
+    let owner = state.idc.tx(|tx| {
+        let instance = caller.instance(tx, id)?;
+        f(tx, &instance)?;
+        Ok(instance.user_id)
+    })?;
+    jobs::reconcile(state, id)?;
+    state.idc.changed(Some(owner));
+    Ok(())
+}
+
+pub fn set_options(
+    state: &AppState,
+    caller: Caller<'_>,
+    id: &str,
+    req: InstanceOptionsReq,
+) -> AppResult<()> {
+    if ![0, 1, 7].contains(&req.backup_days) {
+        return Err(AppError::bad_request("自动备份只能是每天、每周或关闭"));
+    }
+    settle_down(state, caller, id, |tx, instance| {
+        let next = match req.backup_days {
+            0 => None,
+            days if days == instance.backup_days => instance.backup_at,
+            // The first one right away.
+            _ => Some(now()),
+        };
+        tx.run(
+            "UPDATE idc.instances SET auto_renew = ?2, backup_days = ?3, backup_at = ?4,
+                 updated_at = ?5 WHERE id = ?1",
+            &[
+                id.into(),
+                req.auto_renew.into(),
+                req.backup_days.into(),
+                next.into(),
+                now().into(),
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+const MOST_RULES: usize = 50;
+
+pub fn set_firewall(
+    state: &AppState,
+    caller: Caller<'_>,
+    id: &str,
+    choice: FirewallChoice,
+) -> AppResult<()> {
+    if choice.rules.len() > MOST_RULES {
+        return Err(AppError::bad_request(format!("规则最多 {MOST_RULES} 条")));
+    }
+    if !choice.rules.iter().all(fine_rule) {
+        return Err(AppError::bad_request(
+            "端口格式如 22、80,443 或 8000:8100，只有 TCP 和 UDP 能填端口",
+        ));
+    }
+    settle_down(state, caller, id, |tx, instance| {
+        if !require_cluster(tx, instance.cluster_id)?.can(protocol::FIREWALL) {
+            return Err(AppError::conflict("机房的 Orris 版本太旧，不能设置防火墙"));
+        }
+        tx.run(
+            "UPDATE idc.instances SET firewall_json = ?2, retry_at = NULL, updated_at = ?3
+             WHERE id = ?1",
+            &[id.into(), json(&choice), now().into()],
+        )?;
+        Ok(())
+    })
+}
+
+fn fine_rule(rule: &Rule) -> bool {
+    let Some(ports) = &rule.ports else {
+        return true;
+    };
+    let port = |p: &str| {
+        let digits = !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+        p.parse::<u16>().ok().filter(|&n| digits && n > 0)
+    };
+    let part = |p: &str| match p.split_once(':') {
+        Some((from, to)) => port(from).zip(port(to)).is_some_and(|(a, b)| a < b),
+        None => port(p).is_some(),
+    };
+    matches!(rule.proto, Proto::Tcp | Proto::Udp)
+        && ports.split(',').count() <= 15
+        && ports.split(',').all(part)
+}
+
+/// Moves a machine to another node of its cluster.
+pub fn migrate(state: &AppState, id: &str, node: &str, actor: &str) -> AppResult<()> {
+    let idc = &state.idc;
+    let owner = idc.tx(|tx| {
+        let instance = require_instance(tx, id)?;
+        let cluster = require_cluster(tx, instance.cluster_id)?;
+        if instance.status != Status::Active || instance.missing(now()) {
+            return Err(AppError::conflict("云主机还没有就绪"));
+        }
+        if instance.node.as_deref() == Some(node) {
+            return Err(AppError::bad_request("云主机已经在这个节点上"));
+        }
+        if !cluster.can(protocol::MIGRATE) {
+            return Err(AppError::conflict("机房的 Orris 版本太旧，不能迁移"));
+        }
+        if instance.rescue {
+            return Err(AppError::conflict("请先退出救援模式"));
+        }
+        if open_job(tx, id)?.is_some() {
+            return Err(AppError::conflict("上一个操作还没有完成"));
+        }
+        if !idc.hub.is_online(cluster.id) {
+            return Err(AppError::conflict("Orris 不在线"));
+        }
+        let mut bridges = Vec::new();
+        for ip in addresses_of(tx, id)? {
+            bridges.push(require_pool(tx, ip.pool_id)?.bridge);
+        }
+        let shared = instance.storage.as_deref();
+        let shared = shared.is_some_and(|s| cluster.is_shared(s));
+        let want = Want {
+            memory_mb: instance.size.memory_mb,
+            disk_gb: instance.size.disk_gb,
+            growth_gb: if shared { 0 } else { instance.size.disk_gb },
+            storage: instance.storage.as_deref(),
+            nodes: &[],
+            bridges,
+            image: None,
+        };
+        let room = Room::of(tx, &cluster, id)?;
+        room.fits_on(&want, node).map_err(AppError::conflict)?;
+        let action = Action::Migrate { node: node.into() };
+        jobs::queue(tx, &instance, &action, actor)?;
+        Ok(instance.user_id)
+    })?;
+    idc.push(id)?;
+    idc.changed(Some(owner));
+    Ok(())
 }
 
 /// Starts the traffic of this month over; the machine gets its speed back.

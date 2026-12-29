@@ -3,9 +3,21 @@
 use crate::shared::errors::{AppError, AppResult};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use thorn_data::{SqlRow, SqlTx, SqlValue};
+use thorn_data::{Database, SqlRow, SqlTx, SqlValue};
 
 pub struct Tx<'a>(pub &'a SqlTx<'a>);
+
+/// Runs `f` in a transaction. An error undoes it.
+pub fn transaction<T>(db: &Database, f: impl FnOnce(&Tx<'_>) -> AppResult<T>) -> AppResult<T> {
+    let mut refused = None;
+    let result = db.transaction(|tx| {
+        f(&Tx(tx)).map_err(|e| {
+            refused = Some(e);
+            String::new()
+        })
+    });
+    result.map_err(|e| refused.unwrap_or_else(|| AppError::from_db(e)))
+}
 
 /// Something that can be read from a row.
 pub trait Entity: Sized {

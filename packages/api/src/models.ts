@@ -1105,6 +1105,12 @@ export interface IdcSize {
     /** 每月流量，进出合计；null 为不限 */
     traffic_gb: number | null
     snapshot_limit: number
+    /** 长期能用到全部 CPU 的百分之几；null 为全部 */
+    cpu_percent: number | null
+    disk_iops: number | null
+    /** 每秒 MB，读写各算 */
+    disk_mbps: number | null
+    backup_limit: number
 }
 
 export interface IdcSettings {
@@ -1112,6 +1118,18 @@ export interface IdcSettings {
     delete_after_days: number
     /** 流量用完后的限速 */
     throttle_mbps: number
+    /** 多少小时没付款就取消订单，0 为不取消 */
+    cancel_after_hours: number
+    /** 收回的 IP 隔多久才分给别人 */
+    ip_rest_hours: number
+    /** 拦截对外的 25 端口，单台可以放行 */
+    block_smtp: boolean
+}
+
+/** 反向解析用的 PowerDNS；地址为空就是没开 */
+export interface IdcRdnsSettings {
+    url: string
+    key_set: boolean
 }
 
 export interface IdcClusterView {
@@ -1123,6 +1141,15 @@ export interface IdcClusterView {
     region: string
     next_vmid: number
     memory_percent: number
+    disk_percent: number
+    backup_storage: string | null
+    rescue_iso: string | null
+    /** Orris 会的本事，旧版本没有 */
+    features: string[]
+    /** Orris 有新版本时是版本号 */
+    update: string | null
+    /** 正在升级 Orris */
+    upgrade: { version: string; stuck: boolean } | null
     online: boolean
     agent_version: string | null
     pve_version: string | null
@@ -1143,8 +1170,18 @@ export interface IdcClusterView {
         templates: { name: string; node: string; vmid: number; disk_gb: number }[]
         storages: { name: string; node: string; kind: string; shared: boolean }[]
         bridges: { name: string; node: string }[]
+        backup_storages: { name: string; node: string; kind: string; shared: boolean }[]
+        isos: IdcFile[]
+        container_templates: IdcFile[]
     }
     instances: number
+}
+
+/** PVE 存储里的文件 */
+export interface IdcFile {
+    id: string
+    node: string
+    shared: boolean
 }
 
 export interface SaveIdcClusterReq {
@@ -1152,6 +1189,16 @@ export interface SaveIdcClusterReq {
     region: string
     next_vmid: number
     memory_percent: number
+    disk_percent: number
+    backup_storage: string | null
+    rescue_iso: string | null
+}
+
+/** 多台共享一个公网 IP，每台分到一段端口 */
+export interface IdcNat {
+    ip: string
+    first_port: number
+    ports: number
 }
 
 export interface IdcPoolView {
@@ -1164,6 +1211,7 @@ export interface IdcPoolView {
     network: string | null
     gateway: string | null
     nameservers: string[]
+    nat: IdcNat | null
     total: number
     used: number
 }
@@ -1176,6 +1224,7 @@ export interface SaveIdcPoolReq {
     network: string
     gateway: string
     nameservers: string[]
+    nat: IdcNat | null
     addresses: string
 }
 
@@ -1184,6 +1233,9 @@ export interface IdcAddressView {
     address: string
     instance_id: string | null
     instance_name: string | null
+    nat_port: number | null
+    /** 空闲，但在这之前不会自动分给别人 */
+    rests_until: number | null
 }
 
 export interface SaveIdcImageReq {
@@ -1192,10 +1244,19 @@ export interface SaveIdcImageReq {
     login: string
     min_disk_gb: number
     enabled: boolean
+    /** 容器用的系统，template 是 PVE 上的文件 */
+    container: boolean
+    windows: boolean
 }
 
 export interface IdcImageView extends SaveIdcImageReq {
     id: number
+}
+
+/** 流量包 */
+export interface IdcPack {
+    gb: number
+    price_cents: number
 }
 
 export interface SaveIdcProductReq extends IdcSize {
@@ -1213,11 +1274,15 @@ export interface SaveIdcProductReq extends IdcSize {
     /** null 为不限 */
     stock: number | null
     enabled: boolean
+    container: boolean
+    packs: IdcPack[]
 }
 
 export interface IdcProductView extends SaveIdcProductReq {
     id: number
     instances: number
+    /** 在售，但现在一台也开不出来 */
+    full: boolean
 }
 
 export interface IdcStoreProduct extends IdcSize {
@@ -1227,6 +1292,9 @@ export interface IdcStoreProduct extends IdcSize {
     region: string
     ipv4: boolean
     ipv6: boolean
+    container: boolean
+    /** 没有自己的 IPv4，用共享 IP 的几个端口 */
+    nat_ports: number | null
     price_cents: number
     currency: string
     billing: PlanBilling
@@ -1236,7 +1304,7 @@ export interface IdcStoreProduct extends IdcSize {
 
 export interface IdcStoreView {
     products: IdcStoreProduct[]
-    images: { id: number; name: string; min_disk_gb: number }[]
+    images: { id: number; name: string; min_disk_gb: number; container: boolean; windows: boolean }[]
 }
 
 export interface IdcJobView {
@@ -1252,6 +1320,30 @@ export interface IdcJobView {
     finished_at: number | null
 }
 
+export interface IdcInstanceAddress {
+    id: number
+    address: string
+    /** 附加的地址 */
+    extra: boolean
+    rdns: string | null
+    /** 共享的公网 IP：first 通向 SSH，下一个通向远程桌面，其余端口号不变 */
+    nat: { ip: string; first: number; last: number } | null
+}
+
+export interface IdcFirewallRule {
+    accept: boolean
+    proto: 'any' | 'tcp' | 'udp' | 'icmp'
+    ports: string | null
+    /** 网段，null 为所有来源 */
+    source: string | null
+}
+
+export interface IdcFirewall {
+    /** 只放行规则允许的 */
+    closed: boolean
+    rules: IdcFirewallRule[]
+}
+
 export interface IdcInstanceView extends IdcSize {
     id: string
     name: string
@@ -1261,6 +1353,10 @@ export interface IdcInstanceView extends IdcSize {
     image_id: number | null
     image_name: string
     ips: string[]
+    addresses: IdcInstanceAddress[]
+    container: boolean
+    windows: boolean
+    can: ('firewall' | 'backups' | 'rescue' | 'rdns')[]
     price_cents: number
     currency: string
     billing: PlanBilling
@@ -1277,7 +1373,17 @@ export interface IdcInstanceView extends IdcSize {
     traffic_used: number
     traffic_reset_at: number | null
     throttled: boolean
+    /** 这个月另买的流量 */
+    bonus_gb: number
+    packs: IdcPack[]
     snapshots: { name: string; description: string; created_at: number }[]
+    backups: { id: string; created_at: number; bytes: number }[]
+    /** 隔几天自动备份，0 为关闭 */
+    backup_days: number
+    backup_at: number | null
+    firewall: IdcFirewall
+    rescue: boolean
+    auto_renew: boolean
     login: string
     /** 面板生成、用户还没改过的密码 */
     password: string | null
@@ -1296,6 +1402,9 @@ export interface IdcAdminInstanceView extends IdcInstanceView {
     node: string | null
     note: string
     seen_at: number | null
+    allow_smtp: boolean
+    /** PVE 上已经没有这台 */
+    missing: boolean
 }
 
 export interface CreateIdcInstanceReq {
@@ -1310,10 +1419,18 @@ export interface UpdateIdcInstanceReq extends IdcSize {
     price_cents: number
     expires_at: number | null
     held: boolean
+    allow_smtp: boolean
+}
+
+export interface IdcOptions {
+    auto_renew: boolean
+    backup_days: number
 }
 
 export type IdcAction =
     | { kind: 'start' | 'shutdown' | 'stop' | 'reboot' | 'reset' }
+    | { kind: 'create_backup' | 'start_rescue' | 'end_rescue' }
+    | { kind: 'restore_backup' | 'delete_backup'; id: string }
     | { kind: 'reinstall'; image_id: number; password: string; ssh_keys: string[] }
     | { kind: 'set_password'; password: string }
     | { kind: 'create_snapshot' | 'rollback_snapshot' | 'delete_snapshot' | 'rename'; name: string }
@@ -1323,7 +1440,7 @@ export interface IdcOrderView {
     order_no: string
     user_id: number
     username: string
-    kind: 'new' | 'renew' | 'upgrade'
+    kind: 'new' | 'renew' | 'upgrade' | 'traffic'
     instance_id: string | null
     title: string
     months: number
@@ -1331,7 +1448,7 @@ export interface IdcOrderView {
     currency: string
     payment_provider: string
     provider_trade_no: string | null
-    status: 'pending' | 'paid' | 'cancelled'
+    status: 'pending' | 'paid' | 'cancelled' | 'refunded'
     checkout_url: string | null
     payment_instructions: string | null
     created_at: number
@@ -1339,6 +1456,10 @@ export interface IdcOrderView {
     coupon_code: string | null
     /** 优惠码减掉的 */
     discount_cents: number
+    /** 付了款却没开通的原因 */
+    problem: string
+    refunded_at: number | null
+    refunded_to_balance: boolean
 }
 
 export interface BuyIdcReq {
@@ -1380,4 +1501,43 @@ export interface IdcConsoleView {
     /** WebSocket 地址，只能用一次，很快过期 */
     path: string
     password: string
+}
+
+// ---- 余额 ----
+
+export interface BalanceEntry {
+    id: number
+    currency: string
+    /** 付出去时为负 */
+    cents: number
+    /** 之后还剩多少 */
+    balance: number
+    kind: 'topup' | 'payment' | 'refund' | 'adjust'
+    order_no: string | null
+    note: string
+    /** 只有管理员看得到 */
+    actor: string
+    created_at: number
+}
+
+export interface BalanceView {
+    balances: { currency: string; cents: number }[]
+    currencies: string[]
+    entries: BalanceEntry[]
+}
+
+export interface TopupView {
+    order_no: string
+    /** 账户已删除时为 null */
+    user_id: number | null
+    username: string
+    amount_cents: number
+    currency: string
+    payment_provider: string
+    provider_trade_no: string | null
+    status: 'pending' | 'paid' | 'cancelled'
+    checkout_url: string | null
+    payment_instructions: string | null
+    created_at: number
+    paid_at: number | null
 }

@@ -1,5 +1,7 @@
+use crate::modules::balance::{self, ledger};
 use crate::modules::subscriptions::terms::{self, Activation, Term, TrafficReset};
 use crate::shared::errors::{AppError, AppResult};
+use crate::shared::tx::Tx;
 use chrono::Utc;
 use thorn_data::entities::{
     SubEndpointEntity, SubOrderEntity, SubPlanEntity, SubTemplateEntity, UserSubscriptionEntity,
@@ -727,7 +729,8 @@ impl SubscriptionRepository {
             .conn
             .transaction(|tx| {
                 let order_row = tx.query_one(
-                    "SELECT user_id, months, status FROM sub_orders WHERE order_no = ?1",
+                    "SELECT user_id, months, status, payment_provider, amount_cents, currency
+                     FROM sub_orders WHERE order_no = ?1",
                     &[SqlValue::from(order_no)],
                 )?;
                 let Some(order_row) = order_row else {
@@ -740,6 +743,15 @@ impl SubscriptionRepository {
                 let status = order_row.get_string(2)?;
                 if status != "pending" {
                     return Err(format!("CONFLICT:order '{order_no}' is not pending"));
+                }
+                if order_row.get_string(3)? == balance::CHANNEL {
+                    let (cents, currency) = (order_row.get_i64(4)?, order_row.get_string(5)?);
+                    let paid = ledger::pay(
+                        &Tx(tx), user_id, &currency, cents, order_no, &plan.name,
+                    );
+                    if !paid.map_err(|e| e.to_string())? {
+                        return Err("CONFLICT:余额不足，请先充值".to_string());
+                    }
                 }
 
                 let (changes, _) = tx.execute(

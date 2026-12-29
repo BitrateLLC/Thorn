@@ -197,6 +197,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0034_server_coupons",
         sql: include_str!("../../../migrations/0034_server_coupons.sql"),
     },
+    Migration {
+        version: 35,
+        name: "0035_balances",
+        sql: include_str!("../../../migrations/0035_balances.sql"),
+    },
 ];
 
 const IDC_MIGRATIONS: &[Migration] = &[
@@ -209,6 +214,11 @@ const IDC_MIGRATIONS: &[Migration] = &[
         version: 2,
         name: "0002_upgrades_and_coupons",
         sql: include_str!("../../../migrations/idc/0002_upgrades_and_coupons.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "0003_everyday_business",
+        sql: include_str!("../../../migrations/idc/0003_everyday_business.sql"),
     },
 ];
 
@@ -283,6 +293,11 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         name: "0034_server_coupons",
         sql: include_str!("../../../migrations/postgres/0034_server_coupons.sql"),
     },
+    Migration {
+        version: 35,
+        name: "0035_balances",
+        sql: include_str!("../../../migrations/postgres/0035_balances.sql"),
+    },
 ];
 
 const IDC_POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -295,6 +310,11 @@ const IDC_POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 2,
         name: "0002_upgrades_and_coupons",
         sql: include_str!("../../../migrations/idc/postgres/0002_upgrades_and_coupons.sql"),
+    },
+    Migration {
+        version: 3,
+        name: "0003_everyday_business",
+        sql: include_str!("../../../migrations/idc/postgres/0003_everyday_business.sql"),
     },
 ];
 
@@ -998,6 +1018,36 @@ mod tests {
             sqlite_from_baseline, pg_versions,
             "every migration from {baseline} onward must exist for both SQLite and PostgreSQL"
         );
+    }
+
+    #[test]
+    fn server_orders_survive_the_rebuild() {
+        let conn = Database::open_sqlite(":memory:").unwrap();
+        let old = &IDC_MIGRATIONS[2];
+        assert_eq!(old.name, "0003_everyday_business");
+        for m in MIGRATIONS.iter().chain(&IDC_MIGRATIONS[..2]) {
+            conn.exec_batch(m.sql).unwrap();
+        }
+        conn.exec_batch(
+            "INSERT INTO idc.orders (id, order_no, user_id, username, kind, instance_id, title,
+                months, amount_cents, currency, provider, provider_trade_no, status, config_json,
+                checkout_url, instructions, created_at, paid_at, updated_at, coupon_id, coupon_code,
+                discount_cents)
+             VALUES (9, 'N1', 7, 'alice', 'renew', 'i', 'T', 3, 100, 'CNY', 'alipay', 'T1', 'paid',
+                '{\"a\":1}', 'u', 'x', 11, 12, 13, 5, 'C', 1);",
+        )
+        .unwrap();
+        let orders = || {
+            let sql = "SELECT id || order_no || user_id || username || kind || instance_id || title
+                    || months || amount_cents || currency || provider || provider_trade_no || status
+                    || config_json || checkout_url || instructions || created_at || paid_at
+                    || updated_at || coupon_id || coupon_code || discount_cents FROM idc.orders";
+            conn.query_one(sql, &[]).unwrap().unwrap().get_string(0)
+        };
+        let before = orders().unwrap();
+        conn.transaction(|tx| tx.exec_batch(old.sql)).unwrap();
+        assert_eq!(orders().unwrap(), before);
+        assert!(conn.exec_batch("INSERT INTO idc.orders (order_no, user_id, username, kind, title, months, amount_cents, currency, provider, status, created_at, updated_at) VALUES ('N1', 1, 'a', 'new', 't', 1, 1, 'CNY', 'x', 'paid', 1, 1)").is_err());
     }
 
     #[test]

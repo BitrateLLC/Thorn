@@ -1,14 +1,16 @@
 //! Buying, renewing and upgrading instances. Payment goes through the same channels as for
 //! subscription plans.
 
-use super::catalog::places_left;
+use super::catalog::is_available;
 use super::contracts::*;
-use super::db::{Tx, json};
 use super::entities::*;
 use super::instances::{Caller, NewInstance, checked_keys, insert, instance_name, usable_image};
 use super::{Idc, jobs, now, provision};
 use crate::AppState;
-use crate::modules::payments::features::{ResolvedChannel, resolve_channel, start_checkout};
+use crate::modules::balance::{self, ledger};
+use crate::modules::payments::features::{
+    FREE_CHANNEL, ResolvedChannel, resolve_channel, start_checkout,
+};
 use crate::modules::payments::gateway::Invoice;
 use crate::modules::subscriptions::contracts::CouponQuoteView;
 use crate::modules::subscriptions::features::{Item, ItemKind, apply_coupon, quote_item};
@@ -16,6 +18,7 @@ use crate::modules::subscriptions::repositories::{OrderCoupon, coupon_used_up};
 use crate::modules::subscriptions::terms::{self, PlanBilling};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::generate_order_no;
+use crate::shared::tx::{Tx, json};
 use thorn_data::entities::UserEntity;
 
 /// Order numbers begin with this, so a payment finds its way here.
@@ -110,6 +113,9 @@ fn view(o: Order) -> OrderView {
         paid_at: o.paid_at,
         coupon_code: o.coupon_code,
         discount_cents: o.discount_cents,
+        problem: o.problem,
+        refunded_at: o.refunded_at,
+        refunded_to_balance: o.refunded_to_balance,
     }
 }
 
@@ -123,6 +129,16 @@ fn cancel(tx: &Tx<'_>, order_no: &str) -> AppResult<()> {
         "UPDATE idc.orders SET status = 'cancelled', updated_at = ?2
          WHERE order_no = ?1 AND status = 'pending'",
         &[order_no.into(), now().into()],
+    )?;
+    Ok(())
+}
+
+/// Cancels those that nobody paid since `before`. A payment that comes later still counts.
+pub(super) fn cancel_old(tx: &Tx<'_>, before: i64) -> AppResult<()> {
+    tx.run(
+        "UPDATE idc.orders SET status = 'cancelled', updated_at = ?2
+         WHERE status = 'pending' AND created_at <= ?1",
+        &[before.into(), now().into()],
     )?;
     Ok(())
 }
@@ -177,13 +193,13 @@ pub async fn buy(state: &AppState, user: &UserEntity, req: BuyReq) -> AppResult<
         image_id: req.image_id,
         name: instance_name(&req.name)?,
         ssh_keys: checked_keys(&req.ssh_keys)?,
-        basis: None,
+        ..OrderConfig::default()
     };
     let make = |tx: &Tx<'_>| {
         let (product, offer) = offer_of(tx, req.product_id)?;
-        usable_image(tx, req.image_id, &product.size, product.cluster_id, false)?;
+        let image = usable_image(tx, req.image_id, &product.size, &product, false)?;
         let months = offer.billing.check_months(Some(req.months))?;
-        if places_left(tx, &product)?.is_some_and(|left| left <= 0) {
+        if !is_available(tx, &product, &image)? {
             return Err(AppError::conflict("该产品已售罄"));
         }
         Ok(NewOrder {
@@ -232,6 +248,30 @@ pub async fn renew(
     };
     let coupon = req.coupon_code.as_deref();
     place(state, user, &req.payment_provider, coupon, make).await
+}
+
+/// Pays the next term from the balance. `Ok(Err(cents))` if it costs more than there is.
+pub(super) async fn renew_from_balance(
+    state: &AppState,
+    user: &UserEntity,
+    instance: &Instance,
+) -> AppResult<Result<(), i64>> {
+    let months = instance.billing.month_options.iter().min().copied();
+    let months = months.unwrap_or(1);
+    let cost = instance.billing.price(instance.price_cents, months);
+    let held = state
+        .idc
+        .tx(|tx| ledger::held(tx, user.id, &instance.currency))?;
+    if held < cost {
+        return Ok(Err(cost));
+    }
+    let req = RenewReq {
+        months,
+        payment_provider: balance::CHANNEL.into(),
+        coupon_code: None,
+    };
+    renew(state, user, &instance.id, req).await?;
+    Ok(Ok(()))
 }
 
 pub fn quote(state: &AppState, user: &UserEntity, req: QuoteReq) -> AppResult<CouponQuoteView> {
@@ -306,6 +346,44 @@ pub async fn upgrade(
     place(state, user, &req.payment_provider, None, make).await
 }
 
+// ---- Traffic ----
+
+/// More traffic for an instance until its month is over.
+pub async fn buy_traffic(
+    state: &AppState,
+    user: &UserEntity,
+    instance_id: &str,
+    req: BuyTrafficReq,
+) -> AppResult<OrderView> {
+    let make = |tx: &Tx<'_>| {
+        let instance = Caller::Owner(user.id, &user.username).instance(tx, instance_id)?;
+        if instance.status != Status::Active {
+            return Err(AppError::conflict("云主机还没有就绪"));
+        }
+        if instance.size.traffic_gb.is_none() {
+            return Err(AppError::conflict("这台云主机不限流量"));
+        }
+        let product = require_product(tx, instance.product_id)?;
+        let pack = product.packs.iter().find(|p| p.gb == req.gb);
+        let pack = pack.ok_or_else(|| AppError::bad_request("没有这个流量包，请刷新后重选"))?;
+        Ok(NewOrder {
+            kind: "traffic",
+            product_id: product.id,
+            instance_id: Some(instance_id),
+            title: format!("流量 {} · {} GB", instance.name, pack.gb),
+            months: 0,
+            amount_cents: pack.price_cents,
+            currency: product.currency,
+            config: OrderConfig {
+                gb: pack.gb,
+                ..OrderConfig::default()
+            },
+            offer: None,
+        })
+    };
+    place(state, user, &req.payment_provider, None, make).await
+}
+
 /// An instance of this user that can be upgraded, and until when it runs.
 fn upgradable(tx: &Tx<'_>, user: &UserEntity, id: &str) -> AppResult<(Instance, i64)> {
     let (instance, end, _) = renewable(tx, user, id)?;
@@ -329,6 +407,7 @@ fn obstacle(
     let same_place = product.id != now_is.id
         && product.cluster_id == instance.cluster_id
         && product.currency == instance.currency
+        && product.container == instance.container
         && product.storage == now_is.storage
         && product.ipv4_pool_id == now_is.ipv4_pool_id
         && product.ipv6_pool_id == now_is.ipv6_pool_id;
@@ -339,7 +418,7 @@ fn obstacle(
     if !same_place || !bigger {
         return Ok(Some("这台云主机不能升级到该产品"));
     }
-    if places_left(tx, product)?.is_some_and(|left| left <= 0) {
+    if super::catalog::places_left(tx, product)?.is_some_and(|left| left <= 0) {
         return Ok(Some("该产品已售罄"));
     }
     if !provision::has_room(tx, instance, product)? {
@@ -391,15 +470,21 @@ async fn place<'a>(
         None => None,
     };
     let discount = coupon.as_ref().map_or(0, |(_, off)| *off);
-    let channel: Option<ResolvedChannel> = if draft.amount_cents > discount {
-        let code = provider.trim().to_ascii_lowercase();
-        Some(resolve_channel(state, &code, &draft.currency)?)
+    let chosen = provider.trim().to_ascii_lowercase();
+    let costs = draft.amount_cents > discount;
+    let from_balance = costs && chosen == balance::CHANNEL;
+    let channel: Option<ResolvedChannel> = if costs && !from_balance {
+        Some(resolve_channel(state, &chosen, &draft.currency)?)
     } else {
         None
     };
-    let code = channel.as_ref().map_or("free", |c| c.channel.code.as_str());
+    let code = match &channel {
+        Some(c) => c.channel.code.as_str(),
+        None if from_balance => balance::CHANNEL,
+        None => FREE_CHANNEL,
+    };
     let order_no = format!("{PREFIX}{}", generate_order_no());
-    let order = idc.tx(|tx| {
+    let (order, settled) = idc.tx(|tx| {
         // Asked again: someone else may have taken the last one meanwhile.
         let new = make(tx)?;
         // The price of an upgrade falls by the second; anything else means a new price.
@@ -410,7 +495,7 @@ async fn place<'a>(
             "SELECT COUNT(*) FROM idc.orders WHERE user_id = ?1 AND status = 'pending'",
             &[user.id.into()],
         )?;
-        if pending >= MAX_PENDING_PER_USER {
+        if channel.is_some() && pending >= MAX_PENDING_PER_USER {
             return Err(AppError::too_many_requests(
                 "待支付订单过多，请先支付或取消已有订单",
             ));
@@ -452,12 +537,29 @@ async fn place<'a>(
                 discount.into(),
             ],
         )?;
-        require(tx, &order_no)
+        let order = require(tx, &order_no)?;
+        if channel.is_some() {
+            return Ok((order, None));
+        }
+        // Paid and carried out with it, or there never was an order.
+        if from_balance {
+            let (cents, currency) = (order.amount_cents, &order.currency);
+            if !ledger::pay(tx, user.id, currency, cents, &order_no, &order.title)? {
+                return Err(AppError::conflict("余额不足，请先充值"));
+            }
+        }
+        let settled = settle_in(tx, &order, None, true)?;
+        if let Err(why) = &settled {
+            return Err(AppError::conflict(why.to_string()));
+        }
+        Ok((require(tx, &order_no)?, Some(settled)))
     })?;
 
     let Some(channel) = &channel else {
-        settle(state, &order_no, None)?;
-        return idc.tx(|tx| require(tx, &order_no)).map(view);
+        if let Some(done) = settled {
+            follow_up(state, &order, done);
+        }
+        return Ok(view(order));
     };
     let invoice = Invoice {
         order_no: order_no.clone(),
@@ -500,33 +602,66 @@ pub fn settle(state: &AppState, order_no: &str, trade_no: Option<&str>) -> AppRe
     };
     let settled = state.idc.tx(|tx| {
         let order = require(tx, order_no)?;
-        if order.status == "paid" {
+        if matches!(order.status.as_str(), "paid" | "refunded") {
             return Ok(None);
         }
-        tx.run(
-            "UPDATE idc.orders SET status = 'paid', paid_at = ?2, updated_at = ?2,
-                 provider_trade_no = COALESCE(?3, provider_trade_no) WHERE order_no = ?1",
-            &[
-                order_no.into(),
-                now().into(),
-                trade_no.map(str::to_string).into(),
-            ],
-        )?;
-        let done = if !buyer_exists {
-            Err("账户已删除")
-        } else {
-            hand_over(tx, &order)?
-        };
+        let done = settle_in(tx, &order, trade_no, buyer_exists)?;
         Ok(Some((order, done)))
     })?;
-    let Some((order, done)) = settled else {
-        return Ok(());
+    if let Some((order, done)) = settled {
+        follow_up(state, &order, done);
+    }
+    Ok(())
+}
+
+/// Id of the instance an order was for, or why it could not be carried out.
+type Done = Result<String, &'static str>;
+
+/// Writes down that an order is paid and hands over what was bought.
+fn settle_in(
+    tx: &Tx<'_>,
+    order: &Order,
+    trade_no: Option<&str>,
+    buyer_exists: bool,
+) -> AppResult<Done> {
+    tx.run(
+        "UPDATE idc.orders SET status = 'paid', paid_at = ?2, updated_at = ?2,
+             provider_trade_no = COALESCE(?3, provider_trade_no) WHERE id = ?1",
+        &[
+            order.id.into(),
+            now().into(),
+            trade_no.map(str::to_string).into(),
+        ],
+    )?;
+    let done = if buyer_exists {
+        hand_over(tx, order)?
+    } else {
+        Err("账户已删除")
     };
+    if let Err(why) = done {
+        set_problem(tx, order.id, why)?;
+    }
+    Ok(done)
+}
+
+fn set_problem(tx: &Tx<'_>, id: i64, why: &str) -> AppResult<()> {
+    tx.run(
+        "UPDATE idc.orders SET problem = ?2, updated_at = ?3 WHERE id = ?1",
+        &[id.into(), why.into(), now().into()],
+    )?;
+    Ok(())
+}
+
+/// Tells of an order that was paid just now, and gets on with it.
+fn follow_up(state: &AppState, order: &Order, done: Done) {
     let who = match done {
-        Ok(_) => order.username,
+        Ok(_) => order.username.clone(),
         Err(why) => {
             tracing::warn!(event = "idc.order_unfulfilled", order = %order.order_no, why, "a paid order could not be carried out");
-            format!("{}（{why}，没有开通，需要退款）", order.username)
+            format!(
+                "{}（{why}，没有开通，请到订单里退款或重新开通）",
+                order.username
+            )
         }
     };
     state.notify.order_paid(
@@ -536,18 +671,92 @@ pub fn settle(state: &AppState, order_no: &str, trade_no: Option<&str>) -> AppRe
         order.amount_cents,
         &order.currency,
     );
+    go_on(state, order.user_id, done);
+}
+
+fn go_on(state: &AppState, user_id: i64, done: Done) {
     if let Ok(instance_id) = done
         && let Err(e) = jobs::reconcile(state, &instance_id)
     {
         // The worker comes back to it within a minute.
         tracing::warn!(instance = %instance_id, error = %e, "could not go on with an instance");
     }
+    state.idc.changed(Some(user_id));
+}
+
+/// Tries again to carry out an order that was paid.
+pub fn retry(state: &AppState, order_no: &str) -> AppResult<OrderView> {
+    let (order, done) = state.idc.tx(|tx| {
+        let order = require(tx, order_no)?;
+        if order.status != "paid" || order.problem.is_empty() {
+            return Err(AppError::conflict("只有付了款但没开通的订单才能重新开通"));
+        }
+        let buyer = tx.count(
+            "SELECT COUNT(*) FROM users WHERE id = ?1",
+            &[order.user_id.into()],
+        )?;
+        if buyer == 0 {
+            return Err(AppError::conflict("账户已删除，不能重新开通"));
+        }
+        match hand_over(tx, &order)? {
+            Ok(id) => {
+                set_problem(tx, order.id, "")?;
+                Ok((require(tx, order_no)?, Ok(id)))
+            }
+            Err(why) => Err(AppError::conflict(format!("还是不能开通：{why}"))),
+        }
+    })?;
+    go_on(state, order.user_id, done);
+    Ok(view(order))
+}
+
+/// Writes down that the money went back, and credits it if it goes to the balance. What was
+/// bought is left as it is.
+pub fn refund(
+    state: &AppState,
+    order_no: &str,
+    req: RefundReq,
+    actor: &str,
+) -> AppResult<OrderView> {
+    let order = state.idc.tx(|tx| {
+        let order = require(tx, order_no)?;
+        if order.status != "paid" {
+            return Err(AppError::conflict("只有已支付的订单才能退款"));
+        }
+        if req.to_balance && order.amount_cents > 0 {
+            let buyer = tx.count(
+                "SELECT COUNT(*) FROM users WHERE id = ?1",
+                &[order.user_id.into()],
+            )?;
+            if buyer == 0 {
+                return Err(AppError::conflict("账户已删除，不能退到余额"));
+            }
+            ledger::change(
+                tx,
+                &ledger::Change {
+                    user_id: order.user_id,
+                    currency: &order.currency,
+                    cents: order.amount_cents,
+                    kind: ledger::Kind::Refund,
+                    order_no: Some(order_no),
+                    note: &order.title,
+                    actor,
+                },
+            )?;
+        }
+        tx.run(
+            "UPDATE idc.orders SET status = 'refunded', refunded_at = ?2, updated_at = ?2,
+                 refunded_to_balance = ?3 WHERE id = ?1",
+            &[order.id.into(), now().into(), req.to_balance.into()],
+        )?;
+        require(tx, order_no)
+    })?;
     state.idc.changed(Some(order.user_id));
-    Ok(())
+    Ok(view(order))
 }
 
 /// The instance bought or renewed, or why there is none.
-fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<Result<String, &'static str>> {
+fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<Done> {
     let now = now();
     if order.kind == "renew" {
         let id = order.instance_id.as_deref().unwrap_or_default();
@@ -565,12 +774,24 @@ fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<Result<String, &'static st
                 until = from + at_price(until - from, basis.price_cents, instance.price_cents);
             }
             tx.run(
-                "UPDATE idc.instances SET expires_at = ?2, retry_at = NULL, updated_at = ?3
-                 WHERE id = ?1",
+                "UPDATE idc.instances SET expires_at = ?2, retry_at = NULL, updated_at = ?3,
+                     warned_at = NULL WHERE id = ?1",
                 &[id.into(), until.into(), now.into()],
             )?;
         }
         return Ok(Ok(instance.id));
+    }
+    if order.kind == "traffic" {
+        let id = order.instance_id.as_deref().unwrap_or_default();
+        let changed = tx.run(
+            "UPDATE idc.instances SET bonus_gb = bonus_gb + ?2, retry_at = NULL, updated_at = ?3
+             WHERE id = ?1 AND status <> 'deleting'",
+            &[id.into(), order.config.gb.into(), now.into()],
+        )?;
+        return Ok(match changed {
+            0 => Err("云主机已删除"),
+            _ => Ok(id.to_string()),
+        });
     }
     let product: Option<Product> = match order.product_id {
         Some(id) => tx.one("WHERE id = ?1", &[id.into()])?,
@@ -605,11 +826,7 @@ fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<Result<String, &'static st
     Ok(Ok(id))
 }
 
-fn hand_over_upgrade(
-    tx: &Tx<'_>,
-    order: &Order,
-    product: &Product,
-) -> AppResult<Result<String, &'static str>> {
+fn hand_over_upgrade(tx: &Tx<'_>, order: &Order, product: &Product) -> AppResult<Done> {
     let id = order.instance_id.as_deref().unwrap_or_default();
     let instance: Option<Instance> =
         tx.one("WHERE i.id = ?1 AND i.status = 'active'", &[id.into()])?;
@@ -634,7 +851,8 @@ fn hand_over_upgrade(
     tx.run(
         "UPDATE idc.instances SET product_id = ?2, cores = ?3, memory_mb = ?4, disk_gb = ?5,
              rate_mbps = ?6, traffic_gb = ?7, snapshot_limit = ?8, price_cents = ?9,
-             billing_json = ?10, expires_at = ?11, retry_at = NULL, updated_at = ?12
+             billing_json = ?10, expires_at = ?11, retry_at = NULL, updated_at = ?12,
+             cpu_percent = ?13, disk_iops = ?14, disk_mbps = ?15, backup_limit = ?16
          WHERE id = ?1",
         &[
             id.into(),
@@ -649,6 +867,10 @@ fn hand_over_upgrade(
             json(&product.billing),
             until.into(),
             now().into(),
+            gets.cpu_percent.into(),
+            gets.disk_iops.into(),
+            gets.disk_mbps.into(),
+            gets.backup_limit.into(),
         ],
     )?;
     Ok(Ok(instance.id))
@@ -662,13 +884,8 @@ fn at_price(time: i64, old_cents: i64, new_cents: i64) -> i64 {
     (i128::from(time) * i128::from(old_cents) / i128::from(new_cents)) as i64
 }
 
-/// An administrator saw the money arrive.
+/// An administrator saw the money arrive, maybe after the order was cancelled.
 pub fn confirm(state: &AppState, order_no: &str, req: ConfirmReq) -> AppResult<OrderView> {
-    if let Some(order) = find(state, order_no)?
-        && order.status == "cancelled"
-    {
-        return Err(AppError::conflict("订单已取消"));
-    }
     let trade_no = req
         .provider_trade_no
         .as_deref()

@@ -8,28 +8,36 @@
 //!
 //! All tables are in the `idc` schema (`migrations/idc`).
 
+mod addresses;
 pub mod agent;
+mod alarms;
+mod capacity;
 pub mod catalog;
 mod console;
 pub mod contracts;
 pub mod controller;
-mod db;
 mod entities;
 pub mod hub;
 pub mod instances;
 pub mod jobs;
 pub mod orders;
 mod provision;
+mod rdns;
+mod upgrade;
 pub mod worker;
 
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::live::{Live, Topic};
-use db::Tx;
+use crate::shared::security::AttemptLimiter;
+use crate::shared::tx::{Tx, transaction};
+use alarms::Alarms;
 use hub::Hub;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 use thorn_data::Database;
 use tokio::sync::broadcast;
+pub use upgrade::AgentReleases;
 
 #[derive(Clone)]
 pub struct Idc {
@@ -39,6 +47,10 @@ pub struct Idc {
     /// Ids of users whose instances changed, for their open pages.
     owners: broadcast::Sender<i64>,
     worker_claimed: Arc<AtomicBool>,
+    pub agents: AgentReleases,
+    alarms: Arc<Mutex<Alarms>>,
+    /// Names given to addresses, per user.
+    rdns_limiter: AttemptLimiter,
 }
 
 impl Idc {
@@ -49,19 +61,19 @@ impl Idc {
             live,
             owners: broadcast::channel(256).0,
             worker_claimed: Arc::default(),
+            agents: AgentReleases::default(),
+            alarms: Arc::default(),
+            rdns_limiter: AttemptLimiter::new(Duration::from_secs(3600), 30),
         }
     }
 
     /// Runs `f` in a transaction. An error undoes it.
     fn tx<T>(&self, f: impl FnOnce(&Tx<'_>) -> AppResult<T>) -> AppResult<T> {
-        let mut refused = None;
-        let result = self.db.transaction(|tx| {
-            f(&Tx(tx)).map_err(|e| {
-                refused = Some(e);
-                String::new()
-            })
-        });
-        result.map_err(|e| refused.unwrap_or_else(|| AppError::from_db(e)))
+        transaction(&self.db, f)
+    }
+
+    fn alarms(&self) -> MutexGuard<'_, Alarms> {
+        self.alarms.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Tells open pages that something changed; `owner` if it is one of their instances.

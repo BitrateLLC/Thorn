@@ -2,7 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { useToast } from '@thorn/ui/useToast'
 import { useI18n } from '@thorn/i18n'
-import { errorText, serverText } from '@thorn/i18n/server'
+import { errorText } from '@thorn/i18n/server'
 import type { IdcInstanceView, IdcSize, IdcUpgradeView, PaymentProviderInfo } from '@thorn/api/models'
 import { myIdcApi } from '@thorn/api/idc'
 import { formatPrice } from '@thorn/shared/utils/price'
@@ -10,10 +10,11 @@ import { formatDay } from '@thorn/shared/utils/format'
 import { diskText, memoryText, sizeText } from '@thorn/shared/utils/server'
 import CheckoutFrame from './CheckoutFrame.vue'
 import ProviderPicker from './ProviderPicker.vue'
+import { usePayment } from '../usePayment'
 
 /** 换成更大的产品，补剩余时间的差价 */
 const props = defineProps<{ server: IdcInstanceView | null; providers: PaymentProviderInfo[] }>()
-const emit = defineEmits<{ (e: 'close'): void; (e: 'ordered'): void }>()
+const emit = defineEmits<{ (e: 'close'): void; (e: 'ordered', paid: boolean): void }>()
 
 const { t } = useI18n()
 const { pushToast } = useToast()
@@ -22,7 +23,6 @@ const options = ref<IdcUpgradeView[]>([])
 const loading = ref(false)
 const failure = ref('')
 const productId = ref<number>()
-const provider = ref('')
 const submitting = ref(false)
 
 watch(
@@ -48,8 +48,12 @@ watch(
 )
 
 const chosen = computed(() => options.value.find((o) => o.product_id === productId.value))
-const selected = computed(() => props.providers.find((p) => p.code === provider.value))
 const total = computed(() => chosen.value?.amount_cents ?? 0)
+const { provider, choices, selected, submitLabel, settle } = usePayment({
+    providers: () => props.providers,
+    currency: () => props.server?.currency,
+    total: () => total.value,
+})
 const canSubmit = computed(
     () => !submitting.value && Boolean(chosen.value) && (total.value <= 0 || Boolean(selected.value)),
 )
@@ -80,19 +84,8 @@ async function submit() {
     submitting.value = true
     try {
         const order = await myIdcApi.upgrade(props.server!.id, productId.value!, provider.value)
-        if (order.checkout_url) {
-            pushToast('info', t('portal.pay.redirecting'))
-            window.location.assign(order.checkout_url)
-            return
-        }
-        if (order.status === 'paid') pushToast('success', t('portal.server.done'))
-        else {
-            pushToast(
-                'info',
-                order.payment_instructions ? serverText(order.payment_instructions) : t('portal.upgrade.ordered'),
-            )
-        }
-        emit('ordered')
+        if (settle(order, { paid: t('portal.server.done'), ordered: t('portal.upgrade.ordered') })) return
+        emit('ordered', order.status === 'paid')
     } catch (err) {
         pushToast('error', errorText(err))
     } finally {
@@ -113,7 +106,7 @@ async function submit() {
         :currency="server?.currency ?? ''"
         :can-submit="canSubmit"
         :submitting="submitting"
-        :submit-label="t(selected?.requires_redirect ? 'portal.checkout.pay' : 'portal.checkout.submit')"
+        :submit-label="submitLabel"
         @close="emit('close')"
         @submit="submit">
         <div v-if="loading" class="flex flex-1 items-center justify-center py-16">
@@ -150,7 +143,7 @@ async function submit() {
                     </button>
                 </div>
             </div>
-            <ProviderPicker v-if="total > 0" v-model="provider" :providers="providers" />
+            <ProviderPicker v-if="total > 0" v-model="provider" :providers="choices" />
         </template>
     </CheckoutFrame>
 </template>

@@ -21,7 +21,12 @@ const blank = () => ({
 const form = reactive(blank())
 const product = computed(() => props.products.find((p) => p.id === form.product_id))
 const usable = computed(() =>
-    props.images.filter((i) => i.enabled && i.min_disk_gb <= (product.value?.disk_gb ?? Infinity)),
+    props.images.filter(
+        (i) =>
+            i.enabled &&
+            i.container === (product.value?.container ?? false) &&
+            i.min_disk_gb <= (product.value?.disk_gb ?? Infinity),
+    ),
 )
 
 watch(

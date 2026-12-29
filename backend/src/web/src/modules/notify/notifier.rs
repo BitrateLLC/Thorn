@@ -247,6 +247,21 @@ impl Notifier {
         });
     }
 
+    /// Something in a cluster went wrong, or is right again.
+    pub fn cluster_alert(&self, good: bool, cluster: &str, what: &str) {
+        let Some(settings) = self.settings().filter(|s| s.events.machine_offline) else {
+            return;
+        };
+        let mark = if good { "🟢" } else { "🔴" };
+        let text = format!("{mark} <b>{}</b>\n{}", escape(cluster), escape(what));
+        self.telegram_alert(&settings, "cluster_alert", text);
+    }
+
+    /// Whether [`Notifier::mail_owner`] would try to reach this user.
+    pub fn can_mail(&self, user: &UserEntity) -> bool {
+        self.settings().is_some_and(|s| s.mail.enabled) && !user.email.trim().is_empty()
+    }
+
     /// Mails the owner of a virtual machine; without an address or mail server, nothing
     /// happens. Returns whether it was sent.
     pub async fn mail_owner(

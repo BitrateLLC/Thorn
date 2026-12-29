@@ -4,7 +4,7 @@ import type { IdcAdminInstanceView, IdcJobView } from '@thorn/api/models'
 import { idcApi } from '@thorn/api/idc'
 import { formatBytes, formatClock, formatDay, formatTimeAgo, formatUptime } from '@thorn/shared/utils/format'
 import { formatPrice } from '@thorn/shared/utils/price'
-import { TONE_CLASS, jobText, sizeText, type Tone } from '@thorn/shared/utils/server'
+import { TONE_CLASS, jobText, sizeText, trafficLimit, type Tone } from '@thorn/shared/utils/server'
 import ModalShell from '@thorn/ui/ModalShell.vue'
 import UsageBar from '@thorn/ui/UsageBar.vue'
 import StateTag from '@thorn/shared/servers/StateTag.vue'
@@ -39,7 +39,13 @@ const facts = computed(() => {
         { label: '配置', value: sizeText(s) },
         { label: '带宽', value: s.rate_mbps ? `${s.rate_mbps} Mbps${s.throttled ? '（已限速）' : ''}` : '不限速' },
         { label: '系统', value: `${s.image_name}（${s.login}）` },
-        { label: 'IP', value: s.ips.join('\n') || '—' },
+        {
+            label: 'IP',
+            value:
+                s.addresses
+                    .map((a) => [a.address, a.nat && `${a.nat.ip}:${a.nat.first}-${a.nat.last}`, a.rdns].filter(Boolean).join('  '))
+                    .join('\n') || '—',
+        },
         { label: '位置', value: [s.cluster_name, s.node, s.vmid && `VMID ${s.vmid}`].filter(Boolean).join(' · ') },
         { label: '续费价格', value: `${formatPrice(s.price_cents, s.currency)} / 月` },
         { label: '到期', value: s.expires_at === null ? '永久' : when(s.expires_at) },
@@ -48,8 +54,12 @@ const facts = computed(() => {
         { label: '最近上报', value: s.seen_at ? formatTimeAgo(s.seen_at) : '—' },
         { label: '编号', value: s.id },
         { label: '快照', value: s.snapshots.map((x) => x.name).join('、') || '—' },
+        { label: '备份', value: `${s.backups.length} / ${s.backup_limit}` },
+        { label: '自动续费', value: s.auto_renew ? '开' : '关' },
     ]
 })
+
+const limit = computed(() => (props.server ? trafficLimit(props.server) : null))
 
 const JOB_TONE: Record<IdcJobView['state'], { label: string; tone: Tone }> = {
     open: { label: '执行中', tone: 'warning' },
@@ -85,10 +95,8 @@ const JOB_TONE: Record<IdcJobView['state'], { label: string; tone: Tone }> = {
                     :pct="server.memory_used === null ? null : (server.memory_used / (server.memory_mb * 1024 ** 2)) * 100" />
                 <UsageBar
                     label="本月流量"
-                    :detail="`${formatBytes(server.traffic_used)} / ${server.traffic_gb ? `${server.traffic_gb} GB` : '不限'}`"
-                    :pct="
-                        server.traffic_gb ? Math.min(100, (server.traffic_used / (server.traffic_gb * 1024 ** 3)) * 100) : null
-                    " />
+                    :detail="`${formatBytes(server.traffic_used)} / ${limit ? `${limit} GB` : '不限'}`"
+                    :pct="limit ? Math.min(100, (server.traffic_used / (limit * 1024 ** 3)) * 100) : null" />
             </div>
 
             <h3 class="mt-6 mb-1 text-[13px] font-semibold">操作记录</h3>

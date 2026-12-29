@@ -1,10 +1,14 @@
-use super::entities::{Size, Status};
+use super::entities::{FirewallChoice, Nat, Pack, Size, Status};
 use crate::modules::subscriptions::terms::PlanBilling;
 use serde::{Deserialize, Serialize};
-use thorn_idc_protocol::{Inventory, NodeUsage, Point, Snapshot, StorageUsage};
+use thorn_idc_protocol::{Backup, Inventory, NodeUsage, Point, Snapshot, StorageUsage};
 
 fn yes() -> bool {
     true
+}
+
+fn hundred() -> i64 {
+    100
 }
 
 // ---- Clusters ----
@@ -15,6 +19,11 @@ pub struct SaveClusterReq {
     #[serde(default)]
     pub region: String,
     pub memory_percent: i64,
+    /// How much of a storage may be promised to instances.
+    #[serde(default = "hundred")]
+    pub disk_percent: i64,
+    pub backup_storage: Option<String>,
+    pub rescue_iso: Option<String>,
     /// First id for new machines; may only go up.
     pub next_vmid: i64,
 }
@@ -29,6 +38,13 @@ pub struct ClusterView {
     pub region: String,
     pub next_vmid: i64,
     pub memory_percent: i64,
+    pub disk_percent: i64,
+    pub backup_storage: Option<String>,
+    pub rescue_iso: Option<String>,
+    pub features: Vec<String>,
+    /// The newest release of the agent, if this one is older.
+    pub update: Option<String>,
+    pub upgrade: Option<UpgradeState>,
     pub online: bool,
     pub agent_version: Option<String>,
     pub pve_version: Option<String>,
@@ -38,6 +54,14 @@ pub struct ClusterView {
     pub storages: Vec<StorageUsage>,
     pub inventory: Inventory,
     pub instances: i64,
+}
+
+/// An agent that is being replaced by a newer one.
+#[derive(Debug, Clone, Serialize)]
+pub struct UpgradeState {
+    pub version: String,
+    /// It should have been back long ago.
+    pub stuck: bool,
 }
 
 // ---- Addresses ----
@@ -54,6 +78,7 @@ pub struct SavePoolReq {
     pub gateway: String,
     #[serde(default)]
     pub nameservers: Vec<String>,
+    pub nat: Option<Nat>,
     /// For a new pool: the addresses to hand out, as [`AddAddressesReq`] takes them.
     #[serde(default)]
     pub addresses: String,
@@ -78,6 +103,7 @@ pub struct PoolView {
     pub network: Option<String>,
     pub gateway: Option<String>,
     pub nameservers: Vec<String>,
+    pub nat: Option<Nat>,
     pub total: i64,
     pub used: i64,
 }
@@ -88,6 +114,33 @@ pub struct AddressView {
     pub address: String,
     pub instance_id: Option<String>,
     pub instance_name: Option<String>,
+    pub nat_port: Option<i64>,
+    /// Free, but not handed out again before this.
+    pub rests_until: Option<i64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct NatScriptView {
+    pub script: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AddInstanceAddressReq {
+    pub pool_id: i64,
+    /// The next free one if absent.
+    pub address_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReplaceAddressReq {
+    pub address_id: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RdnsReq {
+    /// Empty takes the name away.
+    #[serde(default)]
+    pub name: String,
 }
 
 // ---- Images ----
@@ -101,6 +154,10 @@ pub struct SaveImageReq {
     pub min_disk_gb: i64,
     #[serde(default = "yes")]
     pub enabled: bool,
+    #[serde(default)]
+    pub container: bool,
+    #[serde(default)]
+    pub windows: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -111,6 +168,8 @@ pub struct ImageView {
     pub login: String,
     pub min_disk_gb: i64,
     pub enabled: bool,
+    pub container: bool,
+    pub windows: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -140,6 +199,10 @@ pub struct SaveProductReq {
     pub stock: Option<i64>,
     #[serde(default = "yes")]
     pub enabled: bool,
+    #[serde(default)]
+    pub container: bool,
+    #[serde(default)]
+    pub packs: Vec<Pack>,
 }
 
 #[derive(Debug, Serialize)]
@@ -159,7 +222,11 @@ pub struct ProductView {
     pub billing: PlanBilling,
     pub stock: Option<i64>,
     pub enabled: bool,
+    pub container: bool,
+    pub packs: Vec<Pack>,
     pub instances: i64,
+    /// On sale, but none can be built right now.
+    pub full: bool,
 }
 
 /// What buyers see.
@@ -179,6 +246,9 @@ pub struct StoreProduct {
     pub size: Size,
     pub ipv4: bool,
     pub ipv6: bool,
+    pub container: bool,
+    /// Ports of a shared IPv4 address instead of one of its own.
+    pub nat_ports: Option<i64>,
     pub price_cents: i64,
     pub currency: String,
     pub billing: PlanBilling,
@@ -192,6 +262,8 @@ pub struct StoreImage {
     pub id: i64,
     pub name: String,
     pub min_disk_gb: i64,
+    pub container: bool,
+    pub windows: bool,
 }
 
 // ---- Instances ----
@@ -218,6 +290,23 @@ pub struct UpdateInstanceReq {
     pub expires_at: Option<i64>,
     /// Kept off, whatever is paid.
     pub held: bool,
+    /// May send mail to other servers.
+    #[serde(default)]
+    pub allow_smtp: bool,
+}
+
+/// What an owner settles about an instance.
+#[derive(Debug, Deserialize)]
+pub struct InstanceOptionsReq {
+    /// Pays the next term from the balance.
+    pub auto_renew: bool,
+    /// Between automatic backups: 0 (none), 1 or 7.
+    pub backup_days: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MigrateReq {
+    pub node: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -248,6 +337,15 @@ pub enum InstanceAction {
     DeleteSnapshot {
         name: String,
     },
+    CreateBackup,
+    RestoreBackup {
+        id: String,
+    },
+    DeleteBackup {
+        id: String,
+    },
+    StartRescue,
+    EndRescue,
     Rename {
         name: String,
     },
@@ -263,6 +361,11 @@ pub struct InstanceView {
     pub image_id: Option<i64>,
     pub image_name: String,
     pub ips: Vec<String>,
+    pub addresses: Vec<InstanceAddress>,
+    pub container: bool,
+    pub windows: bool,
+    /// Which of `firewall`, `backups`, `rescue` and `rdns` there are for it.
+    pub can: Vec<&'static str>,
     #[serde(flatten)]
     pub size: Size,
     pub price_cents: i64,
@@ -281,7 +384,16 @@ pub struct InstanceView {
     pub traffic_reset_at: Option<i64>,
     /// Slowed down until then.
     pub throttled: bool,
+    /// Bought on top for this month.
+    pub bonus_gb: i64,
+    pub packs: Vec<Pack>,
     pub snapshots: Vec<Snapshot>,
+    pub backups: Vec<Backup>,
+    pub backup_days: i64,
+    pub backup_at: Option<i64>,
+    pub firewall: FirewallChoice,
+    pub rescue: bool,
+    pub auto_renew: bool,
     pub login: String,
     /// As long as it is the one the panel made up.
     pub password: Option<String>,
@@ -305,6 +417,28 @@ pub struct InstanceInternals {
     pub node: Option<String>,
     pub note: String,
     pub seen_at: Option<i64>,
+    pub allow_smtp: bool,
+    /// Proxmox VE does not have it any more.
+    pub missing: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct InstanceAddress {
+    pub id: i64,
+    pub address: String,
+    pub extra: bool,
+    pub rdns: Option<String>,
+    /// How it is reached from outside, if it shares a public address.
+    pub nat: Option<NatPorts>,
+}
+
+/// The first port leads to SSH, the second to Remote Desktop, the others to the same port of
+/// the machine.
+#[derive(Debug, Serialize)]
+pub struct NatPorts {
+    pub ip: String,
+    pub first: i64,
+    pub last: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -367,6 +501,18 @@ pub struct UpgradeReq {
     pub payment_provider: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct BuyTrafficReq {
+    pub gb: i64,
+    pub payment_provider: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RefundReq {
+    /// Credit it to the buyer; otherwise it was paid back elsewhere.
+    pub to_balance: bool,
+}
+
 /// A bigger product an instance can become.
 #[derive(Debug, Serialize)]
 pub struct UpgradeView {
@@ -400,7 +546,7 @@ pub struct OrderView {
     pub order_no: String,
     pub user_id: i64,
     pub username: String,
-    /// `new`, `renew` or `upgrade`.
+    /// `new`, `renew`, `upgrade` or `traffic`.
     pub kind: String,
     pub instance_id: Option<String>,
     pub title: String,
@@ -417,6 +563,10 @@ pub struct OrderView {
     pub coupon_code: Option<String>,
     /// What the coupon took off.
     pub discount_cents: i64,
+    /// Why it was paid but not carried out.
+    pub problem: String,
+    pub refunded_at: Option<i64>,
+    pub refunded_to_balance: bool,
 }
 
 // ---- Settings ----
@@ -428,6 +578,27 @@ pub struct IdcSettings {
     pub delete_after_days: i64,
     /// Speed once the traffic of the month is used up.
     pub throttle_mbps: i64,
+    /// Cancel an order that is not paid so many hours later; 0 never does.
+    pub cancel_after_hours: i64,
+    /// How long an address rests before somebody else gets it.
+    pub ip_rest_hours: i64,
+    /// Machines cannot send mail to other servers, unless one is exempt.
+    pub block_smtp: bool,
+}
+
+/// Where the names of addresses are kept; off without an address.
+#[derive(Debug, Serialize)]
+pub struct RdnsSettingsView {
+    pub url: String,
+    pub key_set: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SaveRdnsReq {
+    pub url: String,
+    /// The one that is stored if empty.
+    #[serde(default)]
+    pub key: String,
 }
 
 impl Default for IdcSettings {
@@ -435,6 +606,9 @@ impl Default for IdcSettings {
         Self {
             delete_after_days: 0,
             throttle_mbps: 1,
+            cancel_after_hours: 24,
+            ip_rest_hours: 24,
+            block_smtp: true,
         }
     }
 }

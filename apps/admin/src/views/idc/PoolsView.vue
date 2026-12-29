@@ -2,6 +2,7 @@
 import { computed, reactive, ref } from 'vue'
 import IdcDialog from '../../components/idc/IdcDialog.vue'
 import IdcTable from '../../components/idc/IdcTable.vue'
+import NatScriptDialog from '../../components/idc/NatScriptDialog.vue'
 import PoolAddresses from '../../components/idc/PoolAddresses.vue'
 import ModuleHeader from '../../layout/ModuleHeader.vue'
 import SubPageTabs from '../../layout/SubPageTabs.vue'
@@ -9,6 +10,7 @@ import FormField from '@thorn/ui/FormField.vue'
 import NumberInput from '@thorn/ui/NumberInput.vue'
 import RowActions from '@thorn/ui/RowActions.vue'
 import Select from '@thorn/ui/Select.vue'
+import Switch from '@thorn/ui/Switch.vue'
 import { useAuth } from '@thorn/shared/useAuth'
 import { useConfirm } from '@thorn/ui/useConfirm'
 import { useIdcPage } from '../../composables/useIdcPage'
@@ -41,11 +43,16 @@ const blank = () => ({
     gateway: '',
     nameservers: '',
     addresses: '',
+    shared: false,
+    natIp: '',
+    natFirst: 20000 as number | null,
+    natPorts: 20 as number | null,
 })
 const form = reactive(blank())
 /** undefined：没打开；null：新增 */
 const editing = ref<IdcPoolView | null>()
 const showing = ref<IdcPoolView | null>(null)
+const scripting = ref<IdcPoolView | null>(null)
 
 const bridges = computed(() => {
     const cluster = clusters.value.find((c) => c.id === form.cluster_id)
@@ -65,6 +72,12 @@ function open(pool: IdcPoolView | null) {
             network: pool.network ?? '',
             gateway: pool.gateway ?? '',
             nameservers: pool.nameservers.join(' '),
+            ...(pool.nat && {
+                shared: true,
+                natIp: pool.nat.ip,
+                natFirst: pool.nat.first_port,
+                natPorts: pool.nat.ports,
+            }),
         })
     } else form.bridge = bridges.value[0]?.value ?? ''
     editing.value = pool
@@ -81,9 +94,11 @@ async function save() {
         return
     }
     const id = editing.value?.id ?? null
+    const { shared, natIp, natFirst, natPorts, ...rest } = form
     const req = {
-        ...form,
+        ...rest,
         cluster_id: form.cluster_id,
+        nat: shared ? { ip: natIp.trim(), first_port: natFirst ?? 0, ports: natPorts ?? 0 } : null,
         nameservers: form.nameservers.split(/[\s,，]+/).filter(Boolean),
     }
     if (await run(() => idcApi.pools.save(id, req), '已保存')) editing.value = undefined
@@ -119,7 +134,10 @@ async function remove(pool: IdcPoolView) {
                 <tr v-for="p in pools" :key="p.id" class="border-b border-base-300/40">
                     <td class="font-medium">{{ p.name }}</td>
                     <td>{{ clusterName(p.cluster_id) }}</td>
-                    <td class="num">{{ p.network ?? '—' }}</td>
+                    <td class="num">
+                        {{ p.network ?? '—' }}
+                        <div v-if="p.nat" class="text-[12px] text-base-content/50">共享 {{ p.nat.ip }}</div>
+                    </td>
                     <td class="num">{{ p.gateway ?? '—' }}</td>
                     <td class="num">
                         {{ p.bridge }}<span v-if="p.vlan" class="text-base-content/50"> · VLAN {{ p.vlan }}</span>
@@ -137,6 +155,7 @@ async function remove(pool: IdcPoolView) {
                         <RowActions
                             :items="[
                                 { label: '查看地址', onSelect: () => (showing = p) },
+                                { label: '端口转发脚本', hidden: !p.nat, onSelect: () => (scripting = p) },
                                 { label: '编辑', hidden: !can('idc:update'), onSelect: () => open(p) },
                                 { label: '删除', danger: true, hidden: !can('idc:delete'), onSelect: () => remove(p) },
                             ]" />
@@ -145,6 +164,7 @@ async function remove(pool: IdcPoolView) {
             </IdcTable>
         </main>
 
+        <NatScriptDialog :pool="scripting" @close="scripting = null" />
         <PoolAddresses :pool="showing" @close="showing = null" @changed="reload" />
 
         <IdcDialog
@@ -217,6 +237,28 @@ async function remove(pool: IdcPoolView) {
                         required />
                 </FormField>
             </div>
+            <section v-if="!form.network.includes(':')" class="border-t border-base-300/60 pt-4">
+                <label class="flex w-fit cursor-pointer items-center gap-2 text-[12.5px]">
+                    <Switch v-model="form.shared" size="xs" label="共享一个公网 IP" />
+                    共享一个公网 IP，每台分一段端口（NAT）
+                </label>
+                <div v-if="form.shared" class="mt-3.5 grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                    <FormField label="公网 IP" for="pool-nat-ip" required>
+                        <input
+                            id="pool-nat-ip"
+                            v-model="form.natIp"
+                            class="input input-sm num w-full"
+                            placeholder="203.0.113.5"
+                            required />
+                    </FormField>
+                    <FormField label="起始端口" for="pool-nat-first" required>
+                        <NumberInput id="pool-nat-first" v-model="form.natFirst" :min="1024" :max="65000" />
+                    </FormField>
+                    <FormField label="每台端口数" for="pool-nat-ports" required>
+                        <NumberInput id="pool-nat-ports" v-model="form.natPorts" :min="3" :max="1000" unit="个" />
+                    </FormField>
+                </div>
+            </section>
         </IdcDialog>
     </div>
 </template>

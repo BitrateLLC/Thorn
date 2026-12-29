@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import ModalShell from '@thorn/ui/ModalShell.vue'
 import ModuleHeader from '../../layout/ModuleHeader.vue'
 import CouponsPanel from '../../components/subscriptions/CouponsPanel.vue'
+import TopupsPanel from '../../components/subscriptions/TopupsPanel.vue'
 import PlanDialog from '../../components/subscriptions/PlanDialog.vue'
 import Switch from '@thorn/ui/Switch.vue'
 import RowActions from '@thorn/ui/RowActions.vue'
@@ -23,9 +24,11 @@ import type {
     SubOrderView,
     SubPlanView,
     SubscriptionPreviewResponse,
+    TopupView,
     UserSubscriptionView,
     UserView,
 } from '@thorn/api/models'
+import { balanceApi } from '@thorn/api/balance'
 import { iamApi } from '@thorn/api/iam'
 import { machineApi } from '@thorn/api/machines'
 import { nodeApi } from '@thorn/api/nodes'
@@ -52,8 +55,10 @@ const { confirm } = useConfirm()
 
 const activeTab = computed(() => String(route.meta.child || 'endpoints'))
 /** 订单管理里的两个视图：订单流水与用户订阅，放在地址栏（?view=subscriptions） */
-const orderView = computed(() => (route.query.view === 'subscriptions' ? 'subscriptions' : 'orders'))
-function setOrderView(view: 'orders' | 'subscriptions') {
+const ORDER_VIEWS = ['orders', 'topups', 'subscriptions'] as const
+type OrderView = (typeof ORDER_VIEWS)[number]
+const orderView = computed<OrderView>(() => ORDER_VIEWS.find((v) => v === route.query.view) ?? 'orders')
+function setOrderView(view: OrderView) {
     void router.replace({ query: view === 'orders' ? {} : { view } })
 }
 const couponsPanel = ref<InstanceType<typeof CouponsPanel> | null>(null)
@@ -82,6 +87,10 @@ const plansByEndpoint = computed(() => {
 const canPickPlans = computed(() => can('plans:read') && can('plans:update'))
 const userSubs = ref<UserSubscriptionView[]>([])
 const orders = ref<SubOrderView[]>([])
+const topups = ref<TopupView[]>([])
+async function loadTopups() {
+    if (can('orders:read')) topups.value = await balanceApi.topups().catch(() => topups.value)
+}
 const physicalNodes = ref<NodeView[]>([])
 const machines = ref<MachineView[]>([])
 const allUsers = ref<UserView[]>([])
@@ -89,6 +98,7 @@ const allUsers = ref<UserView[]>([])
 async function refreshAll() {
     loading.value = true
     void couponsPanel.value?.reload()
+    void loadTopups()
     try {
         const [eps, pls, subs, ords, nodesRes, usersRes, machinesRes] = await Promise.allSettled([
             // 只拉有查看权限的数据，避免分页面授权后出现无权限报错
@@ -1078,6 +1088,7 @@ const grantPlanOptions = computed(() =>
                 <button
                     v-for="v in [
                         { id: 'orders', label: '订单', n: orders.length },
+                        { id: 'topups', label: '余额充值', n: topups.length },
                         { id: 'subscriptions', label: '用户订阅', n: userSubs.length },
                     ] as const"
                     :key="v.id"
@@ -1095,7 +1106,11 @@ const grantPlanOptions = computed(() =>
                 </button>
             </div>
 
-            <section v-if="activeTab === 'orders' && orderView === 'subscriptions'" class="panel overflow-hidden">
+            <TopupsPanel
+                v-if="activeTab === 'orders' && orderView === 'topups'"
+                :topups="topups"
+                @changed="loadTopups" />
+            <section v-else-if="activeTab === 'orders' && orderView === 'subscriptions'" class="panel overflow-hidden">
                 <div v-if="userSubs.length === 0" class="py-12 text-center text-[12px] text-base-content/55">
                     暂无用户订阅记录。
                 </div>
@@ -1205,7 +1220,9 @@ const grantPlanOptions = computed(() =>
                                         {{ o.coupon_code }} −{{ formatPrice(o.discount_cents, o.currency) }}
                                     </div>
                                 </td>
-                                <td class="num text-[12px]">{{ o.payment_provider }}</td>
+                                <td class="num text-[12px]">
+                                    {{ o.payment_provider === 'balance' ? '余额' : o.payment_provider }}
+                                </td>
                                 <td>
                                     <span
                                         class="rounded-md px-2 py-0.5 text-[11.5px] whitespace-nowrap"

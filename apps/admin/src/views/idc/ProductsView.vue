@@ -48,7 +48,7 @@ async function save(req: SaveIdcProductReq) {
 const soldOut = (p: IdcProductView) => p.stock !== null && p.instances >= p.stock
 
 function toggle(p: IdcProductView) {
-    const { id, instances: _, ...req } = p
+    const { id, instances: _, full: __, ...req } = p
     void run(() => idcApi.products.save(id, { ...req, enabled: !p.enabled }), p.enabled ? '已下架' : '已上架')
 }
 
@@ -88,7 +88,10 @@ async function remove(p: IdcProductView) {
                     <td class="w-8 pr-0">
                         <DragHandle v-if="can('idc:update')" :id="p.id" :name="p.name" :sort="sort" />
                     </td>
-                    <td class="font-medium">{{ p.name }}</td>
+                    <td class="font-medium">
+                        {{ p.name }}
+                        <span v-if="p.container" class="ml-1.5 text-[12px] font-normal text-base-content/50">容器</span>
+                    </td>
                     <td>{{ clusterNames.get(p.cluster_id) }}</td>
                     <td class="num whitespace-nowrap">{{ sizeText(p) }}</td>
                     <td class="num whitespace-nowrap">
@@ -102,8 +105,8 @@ async function remove(p: IdcProductView) {
                     <td>
                         <span
                             class="rounded-full px-2.5 py-0.5 text-[12px] font-medium whitespace-nowrap"
-                            :class="TONE_CLASS[!p.enabled ? 'muted' : soldOut(p) ? 'warning' : 'success']">
-                            {{ !p.enabled ? '已下架' : soldOut(p) ? '已售罄' : '在售' }}
+                            :class="TONE_CLASS[!p.enabled ? 'muted' : soldOut(p) || p.full ? 'warning' : 'success']">
+                            {{ !p.enabled ? '已下架' : soldOut(p) ? '已售罄' : p.full ? '资源不足' : '在售' }}
                         </span>
                     </td>
                     <td class="text-right">

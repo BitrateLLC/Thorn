@@ -16,6 +16,8 @@ type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 #[derive(Clone)]
 pub struct Vm {
+    pub rescue: bool,
+    pub backups: Vec<Backup>,
     /// Whose it is; none if someone made it by hand.
     pub instance: Option<String>,
     pub spec: CreateSpec,
@@ -34,6 +36,16 @@ pub struct World {
     pub hold: bool,
     /// The next machine is copied, but then this goes wrong.
     pub fail: Option<&'static str>,
+    /// The panel wants this release.
+    pub upgrade_to: Option<String>,
+    /// What the agent says it is.
+    pub version: Option<String>,
+    /// Nodes that are down.
+    pub down: Vec<String>,
+    /// GB in use on `local-lvm` of each node.
+    pub disk_used: u64,
+    /// An agent of the first release.
+    pub old: bool,
     waiting: Vec<Job>,
     known: HashSet<String>,
     /// Outcomes the panel has not acknowledged.
@@ -137,6 +149,9 @@ async fn serve(dial: Dial, world: Arc<Mutex<World>>) {
                     PanelMessage::JobAck { id } => {
                         world.lock().unwrap().outcomes.remove(&id);
                     }
+                    PanelMessage::Upgrade { version } => {
+                        world.lock().unwrap().upgrade_to = Some(version);
+                    }
                     PanelMessage::Ask(ask) => {
                         tokio::spawn(answer(dial.clone(), world.clone(), ask, say.clone()));
                     }
@@ -157,25 +172,48 @@ async fn serve(dial: Dial, world: Arc<Mutex<World>>) {
     }
 }
 
+const NODES: [&str; 2] = ["pve1", "pve3"];
+
 fn inventory() -> AgentMessage {
     let node = || "pve1".to_string();
+    let storage = |name: &str, node: &str| Storage {
+        name: name.into(),
+        node: node.into(),
+        kind: "lvmthin".into(),
+        shared: false,
+    };
+    let file = |id: &str| File {
+        id: id.into(),
+        node: node(),
+        shared: false,
+    };
     AgentMessage::Inventory(Inventory {
-        templates: vec![Template {
-            name: "debian-12".into(),
-            node: node(),
-            vmid: 900,
-            disk_gb: 3,
-        }],
-        storages: vec![Storage {
-            name: "local-lvm".into(),
-            node: node(),
-            kind: "lvmthin".into(),
-            shared: false,
-        }],
-        bridges: vec![Bridge {
-            name: "vmbr0".into(),
-            node: node(),
-        }],
+        templates: vec![
+            Template {
+                name: "debian-12".into(),
+                node: node(),
+                vmid: 900,
+                disk_gb: 3,
+                storage: Some("local-lvm".into()),
+            },
+            Template {
+                name: "windows-2025".into(),
+                node: node(),
+                vmid: 901,
+                disk_gb: 15,
+                storage: Some("local-lvm".into()),
+            },
+        ],
+        storages: NODES.map(|n| storage("local-lvm", n)).to_vec(),
+        bridges: NODES
+            .map(|n| Bridge {
+                name: "vmbr0".into(),
+                node: n.into(),
+            })
+            .to_vec(),
+        backup_storages: vec![storage("backup", "pve1")],
+        isos: vec![file("local:iso/rescue.iso")],
+        container_templates: vec![file("local:vztmpl/debian-12.tar.zst")],
     })
 }
 
@@ -186,6 +224,7 @@ fn fail<T>(code: ErrorCode, message: &str) -> Result<T, JobError> {
 
 impl World {
     /// A machine somebody made without the panel.
+    #[allow(dead_code)]
     pub fn by_hand(&mut self, vmid: u32) {
         let spec = CreateSpec {
             node: "pve1".into(),
@@ -205,6 +244,9 @@ impl World {
                 nameservers: vec![],
             },
             login: Login::default(),
+            limits: Limits::default(),
+            firewall: Firewall::default(),
+            container: false,
         };
         self.vms.insert(vmid, Vm::new(None, spec));
     }
@@ -212,10 +254,19 @@ impl World {
     fn hello(&self) -> AgentMessage {
         AgentMessage::Hello(Hello {
             protocol: PROTOCOL_VERSION,
-            agent_version: "0.0.0".into(),
+            agent_version: self.version.clone().unwrap_or("0.0.0".into()),
             pve_version: Some("9.1.2".into()),
             firewall_enabled: Some(true),
             unfinished_jobs: self.waiting.iter().map(|j| j.id.clone()).collect(),
+            features: if self.old {
+                vec![]
+            } else {
+                [
+                    LIMITS, FIREWALL, BACKUPS, RESCUE, MIGRATE, CONTAINERS, UPGRADE,
+                ]
+                .map(String::from)
+                .to_vec()
+            },
         })
     }
 
@@ -232,24 +283,30 @@ impl World {
                 memory_used: 1000,
                 rx_bytes: vm.rx,
                 tx_bytes: vm.tx,
+                rescue: vm.rescue,
             })
         });
         AgentMessage::Report(Report {
-            nodes: vec![NodeUsage {
-                name: "pve1".into(),
-                online: true,
-                uptime_secs: 99,
-                cpu: 0.25,
-                cpus: 32,
-                memory_used: 1,
-                memory_total: 8 << 30,
-            }],
-            storages: vec![StorageUsage {
-                name: "local-lvm".into(),
-                node: "pve1".into(),
-                used: 10,
-                total: 100,
-            }],
+            // The second one is there but has no template, so nothing is built on it.
+            nodes: NODES
+                .map(|name| NodeUsage {
+                    name: name.into(),
+                    online: !self.down.iter().any(|d| d == name),
+                    uptime_secs: 99,
+                    cpu: 0.25,
+                    cpus: 32,
+                    memory_used: 1,
+                    memory_total: 8 << 30,
+                })
+                .to_vec(),
+            storages: NODES
+                .map(|node| StorageUsage {
+                    name: "local-lvm".into(),
+                    node: node.into(),
+                    used: self.disk_used << 30,
+                    total: 100 << 30,
+                })
+                .to_vec(),
             instances: instances.collect(),
         })
     }
@@ -301,7 +358,12 @@ impl World {
             return fail(ErrorCode::NotFound, "there is no such machine");
         };
         let snapshots = vm.change(&job.action)?;
+        let backups = matches!(
+            job.action,
+            Action::CreateBackup { .. } | Action::DeleteBackup { .. }
+        );
         Ok(JobResult {
+            backups: backups.then(|| vm.backups.clone()),
             machine: Some(vm.machine()),
             snapshots: if snapshots {
                 vm.snapshots.clone()
@@ -323,6 +385,8 @@ impl Vm {
             rx: 0,
             tx: 0,
             snapshots: vec![],
+            rescue: false,
+            backups: vec![],
         }
     }
 
@@ -335,6 +399,7 @@ impl Vm {
             memory_mb: self.spec.memory_mb,
             disk_gb: self.spec.disk_gb,
             mac: Some("BC:24:11:00:00:01".into()),
+            rescue: self.rescue,
         }
     }
 
@@ -363,6 +428,30 @@ impl Vm {
             Action::SetPassword { password } => {
                 self.spec.login.password = Some(password.clone());
             }
+            Action::SetLimits(limits) => self.spec.limits = limits.clone(),
+            Action::SetFirewall(firewall) => self.spec.firewall = firewall.clone(),
+            Action::CreateBackup { storage, keep } => {
+                let n = self.backups.iter().map(|b| b.created_at).max().unwrap_or(0) + 1;
+                self.backups.push(Backup {
+                    id: format!("{storage}:backup/{n}"),
+                    created_at: n,
+                    bytes: 1 << 30,
+                });
+                let most = keep.unwrap_or(u32::MAX) as usize;
+                let over = self.backups.len().saturating_sub(most);
+                self.backups.drain(..over);
+            }
+            Action::RestoreBackup { id } => {
+                if !self.backups.iter().any(|b| b.id == *id) {
+                    return fail(ErrorCode::NotFound, "there is no such backup");
+                }
+                self.snapshots.clear();
+                return Ok(true);
+            }
+            Action::DeleteBackup { id } => self.backups.retain(|b| b.id != *id),
+            Action::StartRescue { .. } => (self.rescue, self.running) = (true, true),
+            Action::EndRescue => self.rescue = false,
+            Action::Migrate { node } => self.spec.node = node.clone(),
             Action::ListSnapshots => return Ok(true),
             Action::CreateSnapshot { name, .. } if known(name) => {
                 return fail(ErrorCode::AlreadyExists, "there already is such a snapshot");

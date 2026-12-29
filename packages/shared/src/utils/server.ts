@@ -1,5 +1,5 @@
 import { t } from '@thorn/i18n'
-import type { IdcInstanceView, IdcSize } from '@thorn/api/models'
+import type { IdcInstanceView, IdcOptions, IdcSize } from '@thorn/api/models'
 
 export type Tone = 'success' | 'warning' | 'error' | 'muted'
 
@@ -35,6 +35,7 @@ export function stateOf(i: IdcInstanceView): { label: string; tone: Tone } {
         case 'deleting':
             return { label: t('server.state.deleting'), tone: 'warning' }
     }
+    if (i.rescue) return { label: t('server.state.rescue'), tone: 'warning' }
     if (i.suspended) {
         const expired = i.expires_at !== null && i.expires_at * 1000 <= Date.now()
         return { label: t(expired ? 'server.state.expired' : 'server.state.held'), tone: 'error' }
@@ -48,3 +49,27 @@ export function stateOf(i: IdcInstanceView): { label: string; tone: Tone } {
 export const canAct = (i: IdcInstanceView) => i.status === 'active' && !i.suspended && i.job?.state !== 'open'
 
 export const jobText = (kind: string) => t(`server.job.${kind}`)
+
+export const optionsOf = (i: IdcInstanceView): IdcOptions => ({ auto_renew: i.auto_renew, backup_days: i.backup_days })
+
+/** 本月能用多少流量，算上另买的；null 为不限 */
+export const trafficLimit = (i: IdcInstanceView) => (i.traffic_gb === null ? null : i.traffic_gb + i.bonus_gb)
+
+/** 从外面怎么连：有自己的 IP 时是 IP，共享公网 IP 时带端口 */
+export function accessText(i: IdcInstanceView): string[] {
+    return i.addresses.map((a) => (a.nat ? `${a.nat.ip}:${a.nat.first + (i.windows ? 1 : 0)}` : a.address))
+}
+
+/** 只取配置的部分 */
+export const sizeOf = (s: IdcSize): IdcSize => ({
+    cores: s.cores,
+    memory_mb: s.memory_mb,
+    disk_gb: s.disk_gb,
+    rate_mbps: s.rate_mbps,
+    traffic_gb: s.traffic_gb,
+    snapshot_limit: s.snapshot_limit,
+    cpu_percent: s.cpu_percent,
+    disk_iops: s.disk_iops,
+    disk_mbps: s.disk_mbps,
+    backup_limit: s.backup_limit,
+})

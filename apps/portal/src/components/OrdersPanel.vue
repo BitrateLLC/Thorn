@@ -14,8 +14,7 @@ export interface PortalOrder
         | 'discount_cents'
     > {
     title: string
-    /** 云主机的订单 */
-    server: boolean
+    kind: 'plan' | 'server' | 'topup'
 }
 </script>
 
@@ -23,6 +22,7 @@ export interface PortalOrder
 import { useConfirm } from '@thorn/ui/useConfirm'
 import { useToast } from '@thorn/ui/useToast'
 import type { SubOrderView } from '@thorn/api/models'
+import { myBalanceApi } from '@thorn/api/balance'
 import { myIdcApi } from '@thorn/api/idc'
 import { subscriptionApi } from '@thorn/api/subscriptions'
 import { useI18n } from '@thorn/i18n'
@@ -51,6 +51,12 @@ const statusOf = (s: string) => ({
     tone: STATUS_TONE[s] ?? 'bg-base-200 text-base-content/60',
 })
 
+const CANCEL: Record<PortalOrder['kind'], (no: string) => Promise<unknown>> = {
+    plan: subscriptionApi.cancelMyOrder,
+    server: myIdcApi.cancelOrder,
+    topup: myBalanceApi.cancelOrder,
+}
+
 async function cancel(order: PortalOrder) {
     const ok = await confirm({
         title: t('portal.order.cancelConfirm'),
@@ -65,7 +71,7 @@ async function cancel(order: PortalOrder) {
     })
     if (!ok) return
     try {
-        await (order.server ? myIdcApi : { cancelOrder: subscriptionApi.cancelMyOrder }).cancelOrder(order.order_no)
+        await CANCEL[order.kind](order.order_no)
         pushToast('info', t('portal.order.cancelDone', { no: order.order_no }))
         emit('changed')
     } catch (err) {

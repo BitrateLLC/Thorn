@@ -2,19 +2,23 @@
 //! outcome written back.
 
 use super::catalog::load_settings;
-use super::db::{Tx, json};
 use super::entities::*;
-use super::{Idc, now, provision};
+use super::{Idc, addresses, now, provision};
 use crate::AppState;
 use crate::modules::mail::templates::SystemMail;
+use crate::modules::notify::notifier::format_time;
 use crate::modules::subscriptions::terms;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::generate_uuid_v4;
+use crate::shared::tx::{Tx, json};
 use thorn_idc_protocol::{
-    Action, ErrorCode, Job, JobError, JobResult, JobState, PanelMessage, ResizeSpec,
+    self as protocol, Action, ErrorCode, Job, JobError, JobResult, JobState, PanelMessage,
+    ResizeSpec,
 };
 
 const DAY: i64 = 86_400;
+/// An owner is told so long before a machine is deleted.
+pub(super) const WARN_DAYS: i64 = 3;
 /// After work the panel started by itself failed, it waits this long before the next try.
 const RETRY_AFTER_SECS: i64 = 600;
 
@@ -22,6 +26,7 @@ const RETRY_AFTER_SECS: i64 = 600;
 enum Note {
     Problem(String),
     Ready,
+    Owner(SystemMail, Vec<(&'static str, String)>),
 }
 
 fn kind_of(action: &Action) -> String {
@@ -155,10 +160,7 @@ fn set_note(tx: &Tx<'_>, instance_id: &str, note: &str) -> AppResult<()> {
 /// Forgets an instance and frees its addresses. Its orders stay.
 pub(super) fn remove(tx: &Tx<'_>, instance_id: &str) -> AppResult<()> {
     let id = [instance_id.into()];
-    tx.run(
-        "UPDATE idc.ips SET instance_id = NULL WHERE instance_id = ?1",
-        &id,
-    )?;
+    addresses::release_all(tx, instance_id)?;
     tx.run("DELETE FROM idc.jobs WHERE instance_id = ?1", &id)?;
     tx.run("DELETE FROM idc.instances WHERE id = ?1", &id)?;
     Ok(())
@@ -173,14 +175,18 @@ fn next_step(tx: &Tx<'_>, instance: &Instance) -> AppResult<Option<Action>> {
         Status::Active | Status::Failed => {}
     }
     let days = load_settings(tx)?.delete_after_days;
-    if days > 0 && instance.expires_at.is_some_and(|at| at + days * DAY <= now) {
+    let over = |at: i64| at + days * DAY <= now;
+    // Its owner has been told some days before, see the worker.
+    let told = |at: i64| at + days.min(WARN_DAYS) * DAY <= now;
+    if days > 0 && instance.expires_at.is_some_and(over) && instance.warned_at.is_some_and(told) {
         tx.run(
             "UPDATE idc.instances SET status = 'deleting', updated_at = ?2 WHERE id = ?1",
             &[instance.id.as_str().into(), now.into()],
         )?;
         return Ok(Some(Action::Destroy));
     }
-    if instance.status == Status::Failed {
+    // Nothing can be done with one that is not there.
+    if instance.status == Status::Failed || instance.missing(now) {
         return Ok(None);
     }
     let off = instance.held || instance.expired(now);
@@ -206,7 +212,41 @@ fn next_step(tx: &Tx<'_>, instance: &Instance) -> AppResult<Option<Action>> {
         return Ok(Some(Action::Resize(resize)));
     }
     let network = provision::network_of(tx, instance)?;
-    Ok((network != applied.network).then_some(Action::SetNetwork(network)))
+    if network != applied.network {
+        return Ok(Some(Action::SetNetwork(network)));
+    }
+    let cluster = require_cluster(tx, instance.cluster_id)?;
+    let limits = size.limits();
+    if cluster.can(protocol::LIMITS) && limits != applied.limits {
+        return Ok(Some(Action::SetLimits(limits)));
+    }
+    let firewall = provision::firewall_of(tx, instance)?;
+    if cluster.can(protocol::FIREWALL) && firewall != applied.firewall {
+        return Ok(Some(Action::SetFirewall(firewall)));
+    }
+    let due = instance.backup_days > 0 && instance.backup_at.is_none_or(|at| at <= now);
+    if due && instance.size.backup_limit > 0 && !off && !instance.rescue {
+        tx.run(
+            "UPDATE idc.instances SET backup_at = ?2 WHERE id = ?1",
+            &[
+                instance.id.as_str().into(),
+                (now + instance.backup_days * DAY).into(),
+            ],
+        )?;
+        return Ok(backup(&cluster, instance));
+    }
+    Ok(None)
+}
+
+/// A new backup; the oldest goes if there are more than were paid for.
+pub(super) fn backup(cluster: &Cluster, instance: &Instance) -> Option<Action> {
+    let storage = cluster.backup_storage.clone()?;
+    cluster
+        .can(protocol::BACKUPS)
+        .then_some(Action::CreateBackup {
+            storage,
+            keep: Some(instance.size.backup_limit as u32),
+        })
 }
 
 /// Writes down what an agent says about a job. True if it need not say it again.
@@ -252,6 +292,7 @@ pub fn job_update(
                     .idc_problem(&instance.name, &instance.username, &text);
             }
             Note::Ready => mail_ready(state, &instance.id),
+            Note::Owner(mail, vars) => mail_owner(state, instance.user_id, mail, vars),
         }
     }
     if over && let Err(e) = reconcile(state, &instance.id) {
@@ -283,7 +324,11 @@ fn succeeded(
     finish(tx, job, "succeeded", warning)?;
     if action == Action::Destroy {
         remove(tx, id)?;
-        return Ok(Vec::new());
+        let vars = vec![("instance", instance.name.clone())];
+        // Otherwise an administrator did it on purpose.
+        let ended = instance.expired(now);
+        let note = ended.then_some(Note::Owner(SystemMail::InstanceDeleted, vars));
+        return Ok(note.into_iter().collect());
     }
 
     let mut notes = Vec::new();
@@ -292,14 +337,15 @@ fn succeeded(
     }
     if let Some(machine) = &result.machine {
         tx.run(
-            "UPDATE idc.instances SET node = ?2, running = ?3, suspended = ?4, mac = ?5
-             WHERE id = ?1",
+            "UPDATE idc.instances SET node = ?2, running = ?3, suspended = ?4, mac = ?5,
+                 rescue = ?6, missing_since = NULL WHERE id = ?1",
             &[
                 id.into(),
                 machine.node.as_str().into(),
                 machine.running.into(),
                 machine.suspended.into(),
                 machine.mac.clone().into(),
+                machine.rescue.into(),
             ],
         )?;
     }
@@ -312,6 +358,8 @@ fn succeeded(
                 memory_mb: spec.memory_mb.into(),
                 disk_gb: spec.disk_gb.into(),
                 network: spec.network,
+                limits: spec.limits,
+                firewall: spec.firewall,
             });
             snapshots = Some(Vec::new());
             // One that is to be deleted stays so.
@@ -337,6 +385,30 @@ fn succeeded(
                 a.network = network;
             }
         }
+        Action::SetLimits(limits) => {
+            if let Some(a) = &mut applied {
+                a.limits = limits;
+            }
+        }
+        Action::SetFirewall(firewall) => {
+            if let Some(a) = &mut applied {
+                a.firewall = firewall;
+            }
+        }
+        Action::Suspend if instance.expired(now) && !instance.held => {
+            let days = load_settings(tx)?.delete_after_days;
+            let end = instance.expires_at.unwrap_or(now);
+            let keep = match days {
+                0 => "数据暂时保留".to_string(),
+                days => format!("数据保留到 {}", format_time(end + days * DAY)),
+            };
+            let vars = vec![
+                ("instance", instance.name.clone()),
+                ("expires_at", format_time(end)),
+                ("keep", keep),
+            ];
+            notes.push(Note::Owner(SystemMail::InstanceStopped, vars));
+        }
         // The owner knows this one; it is not for the panel to keep.
         Action::SetPassword { .. } => {
             tx.run(
@@ -344,15 +416,23 @@ fn succeeded(
                 &[id.into()],
             )?;
         }
-        Action::ListSnapshots | Action::CreateSnapshot { .. } | Action::DeleteSnapshot { .. } => {
-            snapshots = Some(result.snapshots.clone())
-        }
+        // A restored machine has lost the snapshots it had.
+        Action::ListSnapshots
+        | Action::CreateSnapshot { .. }
+        | Action::DeleteSnapshot { .. }
+        | Action::RestoreBackup { .. } => snapshots = Some(result.snapshots.clone()),
         _ => {}
     }
     if let Some(snapshots) = snapshots {
         tx.run(
             "UPDATE idc.instances SET snapshots_json = ?2 WHERE id = ?1",
             &[id.into(), json(&snapshots)],
+        )?;
+    }
+    if let Some(backups) = &result.backups {
+        tx.run(
+            "UPDATE idc.instances SET backups_json = ?2 WHERE id = ?1",
+            &[id.into(), json(backups)],
         )?;
     }
     if job.actor.is_empty() {
@@ -434,6 +514,7 @@ fn failed(
         "destroy" => "删除失败",
         "suspend" => "停用失败",
         "unsuspend" => "恢复失败",
+        "create_backup" => "自动备份失败",
         _ => "调整配置失败",
     };
     Ok(vec![Note::Problem(format!("{what}：{}", error.message))])
@@ -442,25 +523,42 @@ fn failed(
 fn mail_ready(state: &AppState, instance_id: &str) {
     let loaded = state.idc.tx(|tx| {
         let instance = require_instance(tx, instance_id)?;
-        let ips: Vec<Ip> = tx.list("WHERE instance_id = ?1 ORDER BY id", &[instance_id.into()])?;
-        Ok((instance, ips))
+        let mut addresses = Vec::new();
+        for ip in addresses_of(tx, instance_id)? {
+            let nat = require_pool(tx, ip.pool_id)?.nat;
+            addresses.push(match (nat, ip.nat_port) {
+                (Some(nat), Some(port)) => {
+                    let port = if instance.windows { port + 1 } else { port };
+                    format!("{}（端口 {port}）", nat.ip)
+                }
+                _ => ip.address,
+            });
+        }
+        Ok((instance, addresses))
     });
-    let Ok((instance, ips)) = loaded else { return };
-    let Ok(Some(user)) = state.iam.get_user(instance.user_id) else {
+    let Ok((instance, addresses)) = loaded else {
         return;
     };
-    let addresses: Vec<String> = ips.into_iter().map(|ip| ip.address).collect();
     let vars = vec![
         ("instance", instance.name),
         ("image", instance.image_name),
         ("ip", addresses.join("、")),
         ("login", instance.login),
     ];
+    mail_owner(state, instance.user_id, SystemMail::InstanceReady, vars);
+}
+
+pub(super) fn mail_owner(
+    state: &AppState,
+    user_id: i64,
+    mail: SystemMail,
+    vars: Vec<(&'static str, String)>,
+) {
+    let Ok(Some(user)) = state.iam.get_user(user_id) else {
+        return;
+    };
     let state = state.clone();
     tokio::spawn(async move {
-        state
-            .notify
-            .mail_owner(&user, SystemMail::InstanceReady, vars)
-            .await;
+        state.notify.mail_owner(&user, mail, vars).await;
     });
 }

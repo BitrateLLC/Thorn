@@ -8,6 +8,7 @@ import DragHandle from '@thorn/ui/DragHandle.vue'
 import FormField from '@thorn/ui/FormField.vue'
 import NumberInput from '@thorn/ui/NumberInput.vue'
 import RowActions from '@thorn/ui/RowActions.vue'
+import Segmented from '@thorn/ui/Segmented.vue'
 import Select from '@thorn/ui/Select.vue'
 import Switch from '@thorn/ui/Switch.vue'
 import { useAuth } from '@thorn/shared/useAuth'
@@ -38,26 +39,41 @@ const draggingId = sort.draggingId
 
 /** 各集群上的模板；同名模板算一个 */
 const templates = computed(() => {
-    const found = new Map<string, { disk: number; clusters: Set<string> }>()
+    const found = new Map<string, { disk: number; clusters: Set<string>; container: boolean }>()
     for (const c of clusters.value) {
         for (const tpl of c.inventory.templates) {
-            const entry = found.get(tpl.name) ?? { disk: 0, clusters: new Set<string>() }
+            const entry = found.get(tpl.name) ?? { disk: 0, clusters: new Set<string>(), container: false }
             entry.disk = Math.max(entry.disk, tpl.disk_gb)
             entry.clusters.add(c.name)
             found.set(tpl.name, entry)
+        }
+        for (const file of c.inventory.container_templates) {
+            const entry = found.get(file.id) ?? { disk: 0, clusters: new Set<string>(), container: true }
+            entry.clusters.add(c.name)
+            found.set(file.id, entry)
         }
     }
     return found
 })
 const where = (template: string) => [...(templates.value.get(template)?.clusters ?? [])].join('、')
+/** local:vztmpl/debian-12.tar.zst 只显示文件名 */
+const shortName = (template: string) => template.split('/').pop() ?? template
 const templateOptions = computed(() => {
-    const names = [...templates.value.keys()].sort()
+    const names = [...templates.value].filter(([, x]) => x.container === form.container).map(([name]) => name).sort()
     // 模板可能刚好不在线，编辑时仍要能看到原来的
     if (form.template && !names.includes(form.template)) names.unshift(form.template)
-    return names.map((name) => ({ value: name, label: name }))
+    return names.map((name) => ({ value: name, label: shortName(name) }))
 })
 
-const blank = (): SaveIdcImageReq => ({ name: '', template: '', login: 'root', min_disk_gb: 1, enabled: true })
+const blank = (): SaveIdcImageReq => ({
+    name: '',
+    template: '',
+    login: 'root',
+    min_disk_gb: 1,
+    enabled: true,
+    container: false,
+    windows: false,
+})
 const form = reactive(blank())
 /** undefined：没打开；null：新增 */
 const editing = ref<IdcImageView | null>()
@@ -70,6 +86,17 @@ function open(image: IdcImageView | null) {
     }
     editing.value = image
 }
+
+/** 三种系统；换类型后原来的模板就不能用了 */
+const kind = computed({
+    get: () => (form.container ? 'ct' : form.windows ? 'windows' : 'linux'),
+    set: (value) => {
+        const container = value === 'ct'
+        if (container !== form.container) form.template = ''
+        Object.assign(form, { container, windows: value === 'windows' })
+        form.login = form.windows ? 'Administrator' : 'root'
+    },
+})
 
 function pickTemplate(name: string | number | undefined) {
     form.template = String(name ?? '')
@@ -118,9 +145,12 @@ async function remove(image: IdcImageView) {
                     <td class="w-8 pr-0">
                         <DragHandle v-if="can('idc:update')" :id="i.id" :name="i.name" :sort="sort" />
                     </td>
-                    <td class="font-medium">{{ i.name }}</td>
+                    <td class="font-medium">
+                        {{ i.name }}
+                        <span v-if="i.container" class="ml-1.5 text-[12px] font-normal text-base-content/50">容器</span>
+                    </td>
                     <td>
-                        <span class="num">{{ i.template }}</span>
+                        <span class="num" :title="i.template">{{ shortName(i.template) }}</span>
                         <span v-if="where(i.template)" class="ml-2 text-base-content/50">{{ where(i.template) }}</span>
                         <span v-else class="ml-2 text-warning">集群上没有这个模板</span>
                     </td>
@@ -157,6 +187,16 @@ async function remove(image: IdcImageView) {
                     启用
                 </label>
             </template>
+            <Segmented
+                v-model="kind"
+                block
+                size="md"
+                label="类型"
+                :options="[
+                    { value: 'linux', label: 'Linux' },
+                    { value: 'windows', label: 'Windows' },
+                    { value: 'ct', label: 'LXC 容器' },
+                ]" />
             <FormField label="PVE 模板" required>
                 <Select
                     :model-value="form.template || undefined"

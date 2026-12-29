@@ -17,9 +17,17 @@ const specs = (p: IdcStoreProduct) => [
     { label: t('portal.server.disk'), value: diskText(p.disk_gb) },
     { label: t('portal.server.rate'), value: p.rate_mbps ? `${p.rate_mbps} Mbps` : t('common.unlimited') },
     { label: t('portal.server.traffic'), value: p.traffic_gb ? diskText(p.traffic_gb) : t('common.unlimited') },
-    { label: 'IP', value: [p.ipv4 && 'IPv4', p.ipv6 && 'IPv6'].filter(Boolean).join(' + ') },
+    {
+        label: 'IP',
+        value: [p.nat_ports ? t('portal.server.natPorts', { n: p.nat_ports }) : p.ipv4 && 'IPv4', p.ipv6 && 'IPv6']
+            .filter(Boolean)
+            .join(' + '),
+    },
     ...(p.snapshot_limit
         ? [{ label: t('portal.server.snapshots'), value: t('portal.server.snapshotCount', { n: p.snapshot_limit }) }]
+        : []),
+    ...(p.backup_limit
+        ? [{ label: t('server.backup'), value: t('portal.server.snapshotCount', { n: p.backup_limit }) }]
         : []),
 ]
 const offers = (p: IdcStoreProduct) =>
@@ -32,7 +40,12 @@ const offers = (p: IdcStoreProduct) =>
     <ul class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
         <li v-for="p in products" :key="p.id" class="flex flex-col rounded-2xl border border-base-300 bg-base-100 p-5">
             <div class="flex items-center justify-between gap-3">
-                <h2 class="truncate text-[16.5px] font-semibold">{{ p.name }}</h2>
+                <h2 class="min-w-0 flex-1 truncate text-[16.5px] font-semibold">{{ p.name }}</h2>
+                <span
+                    v-if="p.container"
+                    class="shrink-0 rounded-full bg-primary/10 px-2.5 py-0.5 text-[12.5px] text-primary">
+                    {{ t('server.container') }}
+                </span>
                 <span class="shrink-0 rounded-full bg-base-content/[0.06] px-2.5 py-0.5 text-[12.5px] text-base-content/70">
                     {{ p.region }}
                 </span>

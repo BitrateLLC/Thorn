@@ -62,7 +62,8 @@ function run(a: RowAction) {
             <DropdownMenuContent
                 align="end"
                 :side-offset="4"
-                class="z-50 min-w-32 rounded-lg border border-base-300 bg-base-100 p-1 text-[13px] shadow-lg">
+                :collision-padding="8"
+                class="z-50 max-h-(--reka-dropdown-menu-content-available-height) min-w-32 overflow-y-auto rounded-lg border border-base-300 bg-base-100 p-1 text-[13px] shadow-lg">
                 <DropdownMenuItem
                     v-for="a in normal"
                     :key="a.label"

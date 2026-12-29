@@ -17,6 +17,7 @@ import PriceLines from './PriceLines.vue'
 import ProviderPicker from './ProviderPicker.vue'
 import TermPicker from './TermPicker.vue'
 import { useCoupon } from './useCoupon'
+import { usePayment } from '../usePayment'
 
 /** 确认订单：左边是买到什么，右边选时长、支付方式，用优惠码，底部是应付金额。真正下单由外层处理（confirm）。 */
 const props = defineProps<{
@@ -130,7 +131,6 @@ const notice = computed(() => {
     }
 })
 
-const provider = ref('')
 watch(
     () => props.plan?.id,
     () => (months.value = props.plan?.billing.month_options[0] ?? 1),
@@ -144,15 +144,13 @@ const coupon = useCoupon({
 const { applied, applying } = coupon
 
 const total = computed(() => applied.value?.amount_cents ?? price.value.amount)
-const selected = computed(() => props.providers.find((p) => p.code === provider.value))
+const { provider, choices, selected, submitLabel } = usePayment({
+    providers: () => props.providers,
+    currency: () => props.plan?.currency,
+    total: () => total.value,
+})
 /** 全额优惠后不用付款，也就不用选支付方式 */
 const canSubmit = computed(() => !applying.value && !props.submitting && (total.value <= 0 || Boolean(selected.value)))
-
-const submitLabel = computed(() => {
-    if (total.value <= 0) return t('portal.plan.getFree')
-    if (!selected.value?.requires_redirect) return t('portal.checkout.submit')
-    return t('portal.checkout.pay')
-})
 
 function submit() {
     if (!canSubmit.value) return
@@ -186,7 +184,7 @@ function submit() {
                 :price-cents="plan.price_cents"
                 :currency="plan.currency" />
 
-            <ProviderPicker v-if="total > 0" v-model="provider" :providers="providers" />
+            <ProviderPicker v-if="total > 0" v-model="provider" :providers="choices" />
 
             <CouponField :coupon="coupon" :submitting="submitting" />
 

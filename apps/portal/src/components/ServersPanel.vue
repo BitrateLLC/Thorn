@@ -3,8 +3,14 @@ import { computed, ref } from 'vue'
 import { useLiveEvents } from '@thorn/shared/useLiveEvents'
 import { useServerActions } from '@thorn/shared/useServerActions'
 import { useI18n } from '@thorn/i18n'
-import type { IdcAction, IdcInstanceView, IdcStoreProduct, IdcStoreView, PaymentProviderInfo } from '@thorn/api/models'
+import { errorText } from '@thorn/i18n/server'
+import type { IdcAction, IdcFirewall, IdcInstanceView, IdcStoreProduct, IdcStoreView, PaymentProviderInfo } from '@thorn/api/models'
 import { myIdcApi } from '@thorn/api/idc'
+import { optionsOf } from '@thorn/shared/utils/server'
+import { useToast } from '@thorn/ui/useToast'
+import BackupsDialog from '@thorn/shared/servers/BackupsDialog.vue'
+import FirewallDialog from '@thorn/shared/servers/FirewallDialog.vue'
+import RdnsDialog from '@thorn/shared/servers/RdnsDialog.vue'
 import PasswordDialog from '@thorn/shared/servers/PasswordDialog.vue'
 import MetricsDialog from '@thorn/shared/servers/MetricsDialog.vue'
 import ReinstallDialog from '@thorn/shared/servers/ReinstallDialog.vue'
@@ -14,6 +20,7 @@ import ServerCheckout from './ServerCheckout.vue'
 import ServerStore from './ServerStore.vue'
 import ServerUpgrade from './ServerUpgrade.vue'
 import SnapshotsDialog from './SnapshotsDialog.vue'
+import TrafficDialog from './TrafficDialog.vue'
 
 /** 我的云主机；还没有时直接显示在售的 */
 const props = defineProps<{
@@ -22,15 +29,16 @@ const props = defineProps<{
     providers: PaymentProviderInfo[]
     refresh: () => Promise<void>
 }>()
-const emit = defineEmits<{ (e: 'ordered'): void; (e: 'support'): void }>()
+const emit = defineEmits<{ (e: 'ordered', paid: boolean): void; (e: 'support'): void }>()
 
 const { t } = useI18n()
+const { pushToast } = useToast()
 
 /** 推送触发的刷新失败了不打扰，下次变化时再读 */
 const quietly = () => void props.refresh().catch(() => undefined)
 useLiveEvents(quietly, quietly, myIdcApi.eventsUrl)
 
-const { sending, act, force } = useServerActions({
+const { sending, act, force, rescue } = useServerActions({
     servers: () => props.servers,
     act: myIdcApi.act,
     reload: () => props.refresh(),
@@ -40,7 +48,7 @@ const browsing = ref(false)
 const showStore = computed(() => browsing.value || props.servers.length === 0)
 
 /** 打开的弹窗；只记编号，内容随列表刷新 */
-type Dialog = 'renew' | 'upgrade' | 'metrics' | 'password' | 'reinstall' | 'snapshots' | 'rename'
+type Dialog = 'renew' | 'upgrade' | 'metrics' | 'password' | 'reinstall' | 'snapshots' | 'rename' | 'backups' | 'firewall' | 'rdns' | 'traffic'
 const dialog = ref<{ kind: Dialog; id: string } | null>(null)
 const buying = ref<IdcStoreProduct | null>(null)
 const target = (kind: Dialog) =>
@@ -57,6 +65,12 @@ function command(server: IdcInstanceView, what: ServerCommand) {
             return void force(server, what)
         case 'console':
             return void window.open(`/portal/servers/${server.id}/console`, '_blank', 'noopener')
+        case 'rescue':
+            return void rescue(server)
+        case 'autoRenew':
+            return void change(() =>
+                myIdcApi.setOptions(server.id, { ...optionsOf(server), auto_renew: !server.auto_renew }),
+            )
         case 'support':
             return emit('support')
         default:
@@ -64,17 +78,42 @@ function command(server: IdcInstanceView, what: ServerCommand) {
     }
 }
 
+const saving = ref(false)
+/** 改一项设置，成功后刷新 */
+async function change(save: () => Promise<unknown>): Promise<boolean> {
+    if (saving.value) return false
+    saving.value = true
+    try {
+        await save()
+        await props.refresh()
+        return true
+    } catch (err) {
+        pushToast('error', errorText(err))
+        return false
+    } finally {
+        saving.value = false
+    }
+}
+
+async function saveFirewall(firewall: IdcFirewall) {
+    const id = dialog.value?.id
+    if (id && (await change(() => myIdcApi.setFirewall(id, firewall)))) dialog.value = null
+}
+
+const imagesFor = (server: IdcInstanceView | null) =>
+    props.store.images.filter((i) => server && i.min_disk_gb <= server.disk_gb && i.container === server.container)
+
 async function submit(action: IdcAction) {
     const server = props.servers.find((s) => s.id === dialog.value?.id)
     if (server && (await act(server, action))) dialog.value = null
 }
 
-async function ordered() {
+async function ordered(paid: boolean) {
     buying.value = null
     dialog.value = null
     browsing.value = false
     await props.refresh().catch(() => undefined)
-    emit('ordered')
+    emit('ordered', paid)
 }
 </script>
 
@@ -98,7 +137,7 @@ async function ordered() {
                 v-for="s in servers"
                 :key="s.id"
                 :server="s"
-                :sending="sending"
+                :sending="sending || saving"
                 @command="command(s, $event)" />
         </ul>
 
@@ -117,12 +156,32 @@ async function ordered() {
         <MetricsDialog :server="target('metrics')" :load="myIdcApi.metrics" @close="dialog = null" />
         <ReinstallDialog
             :server="target('reinstall')"
-            :images="store.images.filter((i) => i.min_disk_gb <= (target('reinstall')?.disk_gb ?? 0))"
+            :images="imagesFor(target('reinstall'))"
             :sending="sending"
             @close="dialog = null"
             @submit="submit" />
         <PasswordDialog :server="target('password')" :sending="sending" @close="dialog = null" @submit="submit" />
         <RenameDialog :server="target('rename')" :sending="sending" @close="dialog = null" @submit="submit" />
+        <TrafficDialog
+            :server="target('traffic')"
+            :providers="providers"
+            @close="dialog = null"
+            @ordered="ordered" />
+        <BackupsDialog
+            :server="target('backups')"
+            :sending="sending || saving"
+            :act="act"
+            @close="dialog = null"
+            @options="(options) => void change(() => myIdcApi.setOptions(dialog!.id, options))" />
+        <FirewallDialog
+            :server="target('firewall')"
+            :sending="saving"
+            @close="dialog = null"
+            @submit="saveFirewall" />
+        <RdnsDialog
+            :server="target('rdns')"
+            :save="(s, id, name) => change(() => myIdcApi.setRdns(s.id, id, name))"
+            @close="dialog = null" />
         <SnapshotsDialog :server="target('snapshots')" :sending="sending" :act="act" @close="dialog = null" />
     </div>
 </template>

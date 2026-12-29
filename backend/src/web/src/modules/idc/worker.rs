@@ -1,13 +1,15 @@
 //! What happens by itself as time goes on: ends, new months, reminders, second tries.
 
-use super::db::Tx;
-use super::entities::Instance;
-use super::{jobs, now};
+use super::catalog::load_settings;
+use super::entities::{Instance, MISSING_AFTER_SECS};
+use super::{jobs, now, orders, rdns};
 use crate::AppState;
+use crate::modules::balance::topups;
 use crate::modules::mail::templates::SystemMail;
 use crate::modules::notify::notifier::format_time;
 use crate::modules::subscriptions::terms;
 use crate::shared::errors::AppResult;
+use crate::shared::tx::Tx;
 use std::time::Duration;
 
 const DAY: i64 = 86_400;
@@ -33,30 +35,64 @@ pub fn spawn(state: &AppState) {
             if round.is_multiple_of(SLOW_EVERY)
                 && let Err(e) = slow_pass(&state).await
             {
-                tracing::warn!(event = "idc.pass_failed", error = %e, "could not remind of ending instances");
+                tracing::warn!(event = "idc.pass_failed", error = %e, "could not look after what ends");
             }
             round += 1;
         }
     });
 }
 
+/// What an administrator reads about a machine that is not there.
+const GONE: &str = "PVE 里找不到这台机器，可能被手动删除了";
+
+/// Tells of machines that were deleted by hand, once each.
+fn missing(tx: &Tx<'_>, now: i64) -> AppResult<Vec<Instance>> {
+    tx.run(
+        "UPDATE idc.instances SET note = '' WHERE note = ?1 AND missing_since IS NULL",
+        &[GONE.into()],
+    )?;
+    let gone: Vec<Instance> = tx.list(
+        "WHERE i.status = 'active' AND i.missing_since <= ?1 AND i.note <> ?2",
+        &[(now - MISSING_AFTER_SECS).into(), GONE.into()],
+    )?;
+    for instance in &gone {
+        tx.run(
+            "UPDATE idc.instances SET note = ?2 WHERE id = ?1",
+            &[instance.id.as_str().into(), GONE.into()],
+        )?;
+    }
+    Ok(gone)
+}
+
 /// Starts traffic over where a month is full, then compares every instance with what it
 /// should be.
 pub fn pass(state: &AppState) -> AppResult<()> {
-    let ids = state.idc.tx(|tx| {
+    let (ids, gone) = state.idc.tx(|tx| {
         let now = now();
+        let hours = load_settings(tx)?.cancel_after_hours;
+        if hours > 0 {
+            orders::cancel_old(tx, now - hours * 3600)?;
+            topups::cancel_old(tx, now - hours * 3600)?;
+        }
         let due: Vec<Instance> = tx.list("WHERE i.traffic_reset_at <= ?1", &[now.into()])?;
         for instance in due {
             tx.run(
-                "UPDATE idc.instances SET traffic_used = 0, traffic_reset_at = ?2 WHERE id = ?1",
+                "UPDATE idc.instances SET traffic_used = 0, bonus_gb = 0, traffic_reset_at = ?2
+                 WHERE id = ?1",
                 &[
                     instance.id.as_str().into(),
                     terms::next_month(instance.created_at, now).into(),
                 ],
             )?;
         }
-        ids(tx, "", &[])
+        Ok((ids(tx, "", &[])?, missing(tx, now)?))
     })?;
+    for instance in gone {
+        state
+            .notify
+            .idc_problem(&instance.name, &instance.username, GONE);
+        state.idc.changed(Some(instance.user_id));
+    }
     reconcile_all(state, ids);
     Ok(())
 }
@@ -88,7 +124,8 @@ fn reconcile_all(state: &AppState, ids: Vec<String>) {
     }
 }
 
-async fn slow_pass(state: &AppState) -> AppResult<()> {
+/// What need not be on the minute.
+pub async fn slow_pass(state: &AppState) -> AppResult<()> {
     let now = now();
     state.idc.tx(|tx| {
         tx.run(
@@ -96,6 +133,116 @@ async fn slow_pass(state: &AppState) -> AppResult<()> {
             &[(now - KEEP_JOBS_DAYS * DAY).into()],
         )
     })?;
+    renew_by_itself(state, now).await?;
+    warn_of_deletion(state, now).await?;
+    remind(state, now).await?;
+    rdns::clean_up(state).await
+}
+
+/// Pays the next term of those whose owners wanted that. When the balance was too low it is
+/// tried again until some days after the end, so that topping up is all it takes.
+async fn renew_by_itself(state: &AppState, now: i64) -> AppResult<()> {
+    let ending: Vec<Instance> = state.idc.tx(|tx| {
+        tx.list(
+            "WHERE i.auto_renew = 1 AND i.held = 0 AND i.status = 'active'
+               AND i.expires_at > ?1 AND i.expires_at <= ?2",
+            &[(now - 3 * DAY).into(), (now + DAY).into()],
+        )
+    })?;
+    for instance in ending {
+        let (Some(at), Some(user)) = (instance.expires_at, state.iam.get_user(instance.user_id)?)
+        else {
+            continue;
+        };
+        let cost = match orders::renew_from_balance(state, &user, &instance).await {
+            Ok(Ok(())) => continue,
+            Ok(Err(cost)) => cost,
+            Err(e) => {
+                tracing::warn!(instance = %instance.id, error = %e, "could not renew an instance by itself");
+                continue;
+            }
+        };
+        if instance.renew_failed_for == Some(at) {
+            continue;
+        }
+        let vars = vec![
+            ("instance", instance.name),
+            (
+                "amount",
+                format!("{:.2} {}", cost as f64 / 100.0, instance.currency),
+            ),
+            ("expires_at", format_time(at)),
+        ];
+        let unreachable = !state.notify.can_mail(&user);
+        if unreachable
+            || state
+                .notify
+                .mail_owner(&user, SystemMail::RenewFailed, vars)
+                .await
+        {
+            state.idc.tx(|tx| {
+                tx.run(
+                    "UPDATE idc.instances SET renew_failed_for = ?2 WHERE id = ?1",
+                    &[instance.id.as_str().into(), at.into()],
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Nothing is deleted without telling its owner some days before; see [`jobs`]. That also
+/// holds for everything that ended long before deleting was switched on.
+async fn warn_of_deletion(state: &AppState, now: i64) -> AppResult<()> {
+    /// A mail that cannot be sent does not keep a machine for ever.
+    const GIVE_UP_DAYS: i64 = 7;
+    let (days, ending) = state.idc.tx(|tx| {
+        let days = load_settings(tx)?.delete_after_days;
+        if days == 0 {
+            // Should it be switched on again, everyone is told anew.
+            tx.run(
+                "UPDATE idc.instances SET warned_at = NULL WHERE warned_at IS NOT NULL",
+                &[],
+            )?;
+            return Ok((days, Vec::new()));
+        }
+        let ended = now - (days - days.min(jobs::WARN_DAYS)) * DAY;
+        let ending: Vec<Instance> = tx.list(
+            "WHERE i.status IN ('active', 'failed') AND i.expires_at <= ?1
+               AND i.warned_at IS NULL",
+            &[ended.into()],
+        )?;
+        Ok((days, ending))
+    })?;
+    for instance in ending {
+        let at = instance.expires_at.unwrap_or(now);
+        let delete_at = (at + days * DAY).max(now + days.min(jobs::WARN_DAYS) * DAY);
+        if let Some(user) = state.iam.get_user(instance.user_id)?
+            && state.notify.can_mail(&user)
+        {
+            let vars = vec![
+                ("instance", instance.name),
+                ("delete_at", format_time(delete_at)),
+            ];
+            let sent = state
+                .notify
+                .mail_owner(&user, SystemMail::InstanceDeleteSoon, vars)
+                .await;
+            if !sent && now < at + (days + GIVE_UP_DAYS) * DAY {
+                continue;
+            }
+        }
+        state.idc.tx(|tx| {
+            tx.run(
+                "UPDATE idc.instances SET warned_at = ?2 WHERE id = ?1",
+                &[instance.id.as_str().into(), now.into()],
+            )
+        })?;
+    }
+    Ok(())
+}
+
+async fn remind(state: &AppState, now: i64) -> AppResult<()> {
     let Some(days) = state.notify.reminder_days() else {
         return Ok(());
     };

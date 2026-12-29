@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod announcements;
+pub mod balance;
 pub mod delivery;
 pub mod faqs;
 pub mod iam;

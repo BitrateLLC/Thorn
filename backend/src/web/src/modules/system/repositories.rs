@@ -167,15 +167,20 @@ impl DashboardRepository {
         Ok(row.and_then(|r| r.get_i64(0).ok()).unwrap_or(0))
     }
 
-    /// `(paid_at, amount_cents)` of every paid order paid at or after `since`.
+    /// `(paid_at, amount_cents)` of all money that came in at or after `since`.
     pub fn paid_orders_since(&self, since: i64) -> AppResult<Vec<(i64, i64)>> {
         self.conn
             .query(
+                // What is paid from a balance came in with the top-up, and what is refunded to
+                // one has not left.
                 "SELECT paid_at, amount_cents FROM sub_orders
-                 WHERE status = 'paid' AND paid_at IS NOT NULL AND paid_at >= ?1
+                 WHERE status = 'paid' AND payment_provider <> 'balance' AND paid_at >= ?1
                  UNION ALL
                  SELECT paid_at, amount_cents FROM idc.orders
-                 WHERE status = 'paid' AND paid_at IS NOT NULL AND paid_at >= ?1",
+                 WHERE (status = 'paid' OR (status = 'refunded' AND refunded_to_balance = 1))
+                   AND provider <> 'balance' AND paid_at >= ?1
+                 UNION ALL
+                 SELECT paid_at, amount_cents FROM topups WHERE status = 'paid' AND paid_at >= ?1",
                 &[SqlValue::from(since)],
             )
             .map_err(AppError::internal)?

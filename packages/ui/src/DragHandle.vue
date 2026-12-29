@@ -2,11 +2,15 @@
 import { nextTick } from 'vue'
 
 /** 表格行最前面的拖动手柄，配合 useDragSort 使用 */
-const props = defineProps<{
-    id: number
-    name: string
-    sort: { start: (e: PointerEvent, id: number) => void; nudge: (id: number, delta: number) => void }
-}>()
+const props = withDefaults(
+    defineProps<{
+        id: number
+        name: string
+        title?: string
+        sort: { start: (e: PointerEvent, id: number) => void; nudge: (id: number, delta: number) => void }
+    }>(),
+    { title: '拖动排序' },
+)
 
 function nudge(e: KeyboardEvent, delta: number) {
     const handle = e.currentTarget as HTMLElement
@@ -20,8 +24,8 @@ function nudge(e: KeyboardEvent, delta: number) {
     <button
         type="button"
         class="flex h-7 w-6 cursor-grab touch-none items-center justify-center rounded text-base-content/35 transition-colors hover:bg-base-content/[0.07] hover:text-base-content/70"
-        title="拖动排序"
-        :aria-label="`拖动排序：${name}，也可以按上下方向键`"
+        :title="title"
+        :aria-label="`${title}: ${name} ↑↓`"
         @pointerdown="sort.start($event, id)"
         @keydown.up.prevent="nudge($event, -1)"
         @keydown.down.prevent="nudge($event, 1)">
