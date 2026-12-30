@@ -10,7 +10,7 @@ default-members = ["src/web"]
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "GPL-3.0-or-later"
+license = "GPL-3.0-only"
 
 [workspace.dependencies]
 # ---- 内部 Workspace Crate ----
@@ -48,6 +48,7 @@ rustls-pki-types = "1"                                                          
 webpki-roots = "1"                                                                   # Mozilla 根证书（Docker 镜像里也能用）
 
 # ---- 登录（Passkey、两步验证、第三方登录）----
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "password-hash"] } # 密码哈希（Argon2id）
 ring = "0.17"                                                                        # Passkey 签名校验、TOTP 和 Telegram 登录的 HMAC
 base64 = "0.22"                                                                      # WebAuthn 与 JWT 用的 base64url
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }          # 两步验证二维码（SVG）
@@ -62,6 +63,10 @@ http = "1"                                                                      
 tower = { version = "0.5", features = ["util"] }                                     # 集成测试 Router oneshot 调用
 tokio-tungstenite = "0.26"                                                           # 集成测试模拟 Rose Agent WebSocket 客户端
 
-# 密码哈希要算几十万轮，不优化时一次要好几秒，调试运行和测试都会很慢
+# 密码哈希不优化时一次要好几秒，调试运行和测试都会很慢
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 [profile.dev.package.ring]
 opt-level = 3

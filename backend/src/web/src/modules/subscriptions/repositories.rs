@@ -1,5 +1,7 @@
 use crate::modules::balance::{self, ledger};
+use crate::modules::gifts::discount::Applied;
 use crate::modules::subscriptions::terms::{self, Activation, Term, TrafficReset};
+use crate::modules::subscriptions::traffic;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::tx::Tx;
 use chrono::Utc;
@@ -83,7 +85,7 @@ pub struct NewOrder<'a> {
     pub plan_id: i64,
     /// The plan's own price; 0 marks a free plan and its single-claim rules.
     pub list_price_cents: i64,
-    /// What the user pays after the coupon.
+    /// What the user pays after the discount of a gift card.
     pub amount_cents: i64,
     pub currency: &'a str,
     /// Months bought; 0 for a plan sold for a fixed term.
@@ -91,16 +93,7 @@ pub struct NewOrder<'a> {
     pub payment_provider: &'a str,
     pub metadata_json: &'a str,
     pub max_pending_per_user: usize,
-    pub coupon: Option<OrderCoupon<'a>>,
-}
-
-/// The coupon applied to a new order, with the limits checked when it is inserted.
-pub struct OrderCoupon<'a> {
-    pub id: i64,
-    pub code: &'a str,
-    pub discount_cents: i64,
-    pub max_uses: Option<i64>,
-    pub per_user_limit: Option<i64>,
+    pub discount: Option<&'a Applied>,
 }
 
 #[derive(Clone)]
@@ -932,19 +925,8 @@ impl SubscriptionRepository {
     /// Starts the traffic of these users over and turns those that had run out back on. The
     /// regular resets stay on schedule. Returns how many have a subscription.
     pub fn reset_traffic(&self, user_ids: &[i64]) -> AppResult<usize> {
-        let now = Utc::now().timestamp();
         self.conn
-            .transaction(|tx| {
-                tx.execute_for_ids(
-                    "UPDATE user_subscriptions
-                     SET used_up = 0, used_down = 0,
-                         status = CASE WHEN status = 'quota_exceeded' THEN 'active' ELSE status END,
-                         updated_at = ?1
-                     WHERE user_id IN ({ids})",
-                    &[now.into()],
-                    user_ids,
-                )
-            })
+            .transaction(|tx| traffic::start_over(tx, user_ids))
             .map_err(AppError::from_db)
     }
 
@@ -1072,7 +1054,7 @@ impl SubscriptionRepository {
 
     /// Inserts a pending order inside one SQLite `IMMEDIATE` transaction, after checking
     /// the per-user pending limit, the free-plan guards (one claim per account, never over
-    /// an active subscription) and the coupon's usage limits, so concurrent requests
+    /// an active subscription) and the gift card's usage limits, so concurrent requests
     /// cannot slip past them.
     pub fn insert_order_checked(&self, order: &NewOrder<'_>) -> AppResult<SubOrderEntity> {
         let now = Utc::now().timestamp();
@@ -1094,7 +1076,7 @@ impl SubscriptionRepository {
                     ));
                 }
 
-                // A free plan, not an order a coupon brought down to zero.
+                // A free plan, not an order a gift card brought down to zero.
                 if order.list_price_cents <= 0 {
                     // Reject if user currently has any effectively active subscription.
                     let active_sub = tx.query_one(
@@ -1124,22 +1106,20 @@ impl SubscriptionRepository {
                     }
                 }
 
-                if let Some(coupon) = &order.coupon
-                    && let Some(why) = coupon_used_up(tx, coupon, user_id)?
+                if let Some(d) = order.discount
+                    && let Some(why) =
+                        d.limits.refusal(&Tx(tx), user_id).map_err(|e| e.to_string())?
                 {
                     return Err(format!("CONFLICT:{why}"));
                 }
 
-                let (coupon_id, coupon_code, discount) = match &order.coupon {
-                    Some(c) => (Some(c.id), Some(c.code), c.discount_cents),
-                    None => (None, None, 0),
-                };
                 tx.execute(
                     "INSERT INTO sub_orders (
                         order_no, user_id, plan_id, amount_cents, currency,
                         payment_provider, status, metadata_json, created_at, updated_at,
-                        coupon_id, coupon_code, discount_cents, months
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?8, ?9, ?10, ?11, ?12)",
+                        coupon_id, gift_card_id, coupon_code, discount_cents, months
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', ?7, ?8, ?8, ?9, ?10, ?11, ?12,
+                        ?13)",
                     &[
                         SqlValue::from(order.order_no),
                         SqlValue::from(user_id),
@@ -1149,9 +1129,10 @@ impl SubscriptionRepository {
                         SqlValue::from(order.payment_provider),
                         SqlValue::from(order.metadata_json),
                         SqlValue::from(now),
-                        SqlValue::from(coupon_id),
-                        SqlValue::from(coupon_code),
-                        SqlValue::from(discount),
+                        order.discount.map(|d| d.limits.batch_id).into(),
+                        order.discount.and_then(|d| d.limits.card_id).into(),
+                        order.discount.map(|d| d.label.clone()).into(),
+                        order.discount.map_or(0, |d| d.off_cents).into(),
                         SqlValue::from(order.months),
                     ],
                 )?;
@@ -1167,131 +1148,6 @@ impl SubscriptionRepository {
                 }
             })?;
         self.require_order_by_no(order.order_no)
-    }
-
-    // ---- Coupons ----
-
-    pub fn list_coupons(&self) -> AppResult<Vec<CouponEntity>> {
-        let rows = self
-            .conn
-            .query(
-                &format!("SELECT {COUPON_COLUMNS} FROM coupons c ORDER BY c.id DESC"),
-                &[],
-            )
-            .map_err(AppError::internal)?;
-        rows.into_iter().map(row_to_coupon).collect()
-    }
-
-    pub fn get_coupon(&self, id: i64) -> AppResult<Option<CouponEntity>> {
-        let row = self
-            .conn
-            .query_one(
-                &format!("SELECT {COUPON_COLUMNS} FROM coupons c WHERE c.id = ?1"),
-                &[SqlValue::from(id)],
-            )
-            .map_err(AppError::internal)?;
-        row.map(row_to_coupon).transpose()
-    }
-
-    pub fn get_coupon_by_code(&self, code: &str) -> AppResult<Option<CouponEntity>> {
-        let row = self
-            .conn
-            .query_one(
-                &format!("SELECT {COUPON_COLUMNS} FROM coupons c WHERE c.code = ?1"),
-                &[SqlValue::from(code)],
-            )
-            .map_err(AppError::internal)?;
-        row.map(row_to_coupon).transpose()
-    }
-
-    /// Pending and paid orders by this user that used the coupon.
-    pub fn coupon_uses_by(&self, coupon_id: i64, user_id: i64) -> AppResult<i64> {
-        let row = self
-            .conn
-            .query_one(
-                COUPON_USES_BY_USER,
-                &[SqlValue::from(coupon_id), SqlValue::from(user_id)],
-            )
-            .map_err(AppError::internal)?;
-        Ok(row.map(|r| r.get_i64(0).unwrap_or(0)).unwrap_or(0))
-    }
-
-    pub fn insert_coupon(&self, c: &CouponFields) -> AppResult<CouponEntity> {
-        let now = Utc::now().timestamp();
-        self.conn
-            .execute(
-                "INSERT INTO coupons (code, name, kind, value, plan_ids_json, max_uses,
-                     per_user_limit, starts_at, expires_at, enabled, created_at, updated_at, stackable,
-                     per_month, max_months, scope, product_ids_json)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12, ?13, ?14, ?15,
-                         ?16)",
-                &[
-                    SqlValue::from(c.code.as_str()),
-                    SqlValue::from(c.name.as_str()),
-                    SqlValue::from(c.kind.as_str()),
-                    SqlValue::from(c.value),
-                    SqlValue::from(ids_json(&c.plan_ids)),
-                    SqlValue::from(c.max_uses),
-                    SqlValue::from(c.per_user_limit),
-                    SqlValue::from(c.starts_at),
-                    SqlValue::from(c.expires_at),
-                    SqlValue::from(c.enabled),
-                    SqlValue::from(now),
-                    SqlValue::from(c.stackable),
-                    SqlValue::from(c.per_month),
-                    SqlValue::from(c.max_months),
-                    SqlValue::from(c.scope.as_str()),
-                    SqlValue::from(ids_json(&c.product_ids)),
-                ],
-            )
-            .map_err(AppError::from_db)?;
-        self.get_coupon_by_code(&c.code)?
-            .ok_or_else(|| AppError::internal("coupon vanished after insert"))
-    }
-
-    pub fn update_coupon(&self, id: i64, c: &CouponFields) -> AppResult<CouponEntity> {
-        let changed = self
-            .conn
-            .execute(
-                "UPDATE coupons SET code = ?1, name = ?2, kind = ?3, value = ?4, plan_ids_json = ?5,
-                     max_uses = ?6, per_user_limit = ?7, starts_at = ?8, expires_at = ?9,
-                     enabled = ?10, updated_at = ?11, stackable = ?12, per_month = ?13,
-                     max_months = ?14, scope = ?15, product_ids_json = ?16
-                 WHERE id = ?17",
-                &[
-                    SqlValue::from(c.code.as_str()),
-                    SqlValue::from(c.name.as_str()),
-                    SqlValue::from(c.kind.as_str()),
-                    SqlValue::from(c.value),
-                    SqlValue::from(ids_json(&c.plan_ids)),
-                    SqlValue::from(c.max_uses),
-                    SqlValue::from(c.per_user_limit),
-                    SqlValue::from(c.starts_at),
-                    SqlValue::from(c.expires_at),
-                    SqlValue::from(c.enabled),
-                    SqlValue::from(Utc::now().timestamp()),
-                    SqlValue::from(c.stackable),
-                    SqlValue::from(c.per_month),
-                    SqlValue::from(c.max_months),
-                    SqlValue::from(c.scope.as_str()),
-                    SqlValue::from(ids_json(&c.product_ids)),
-                    SqlValue::from(id),
-                ],
-            )
-            .map_err(AppError::from_db)?;
-        if changed.0 == 0 {
-            return Err(AppError::not_found(format!("coupon {id} not found")));
-        }
-        self.get_coupon(id)?
-            .ok_or_else(|| AppError::not_found(format!("coupon {id} not found")))
-    }
-
-    pub fn delete_coupon(&self, id: i64) -> AppResult<bool> {
-        let changed = self
-            .conn
-            .execute("DELETE FROM coupons WHERE id = ?1", &[SqlValue::from(id)])
-            .map_err(AppError::internal)?;
-        Ok(changed.0 > 0)
     }
 
     pub fn update_order_checkout(
@@ -1541,129 +1397,6 @@ fn row_to_subscription(r: SqlRow) -> AppResult<UserSubscriptionEntity> {
         reset_kind: r.get_string(18).map_err(AppError::internal)?,
         reset_value: r.get_i64(19).map_err(AppError::internal)?,
         next_reset_at: r.get_opt_i64(20).map_err(AppError::internal)?,
-    })
-}
-
-/// A coupon row plus how many pending or paid orders used it (`used`).
-#[derive(Debug, Clone)]
-pub struct CouponEntity {
-    pub id: i64,
-    pub code: String,
-    pub name: String,
-    pub kind: String,
-    pub value: i64,
-    /// An `amount` coupon takes `value` off every month instead of once per order.
-    pub per_month: bool,
-    /// Only the first this many months of an order are discounted.
-    pub max_months: Option<i64>,
-    /// `plans` or `servers`: which of the two shops takes it.
-    pub scope: String,
-    pub plan_ids: Vec<i64>,
-    /// Products of virtual machines.
-    pub product_ids: Vec<i64>,
-    pub max_uses: Option<i64>,
-    pub per_user_limit: Option<i64>,
-    pub starts_at: Option<i64>,
-    pub expires_at: Option<i64>,
-    /// May be combined with a plan's discount for longer terms.
-    pub stackable: bool,
-    pub enabled: bool,
-    pub used: i64,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-/// The editable part of a coupon, already validated.
-#[derive(Debug, Clone)]
-pub struct CouponFields {
-    pub code: String,
-    pub name: String,
-    pub kind: String,
-    pub value: i64,
-    /// An `amount` coupon takes `value` off every month instead of once per order.
-    pub per_month: bool,
-    /// Only the first this many months of an order are discounted.
-    pub max_months: Option<i64>,
-    /// `plans` or `servers`: which of the two shops takes it.
-    pub scope: String,
-    pub plan_ids: Vec<i64>,
-    /// Products of virtual machines.
-    pub product_ids: Vec<i64>,
-    pub max_uses: Option<i64>,
-    pub per_user_limit: Option<i64>,
-    pub starts_at: Option<i64>,
-    pub expires_at: Option<i64>,
-    pub stackable: bool,
-    pub enabled: bool,
-}
-
-const COUPON_COLUMNS: &str = "c.id, c.code, c.name, c.kind, c.value, c.plan_ids_json, c.max_uses,
-    c.per_user_limit, c.starts_at, c.expires_at, c.enabled, c.created_at, c.updated_at,
-    (SELECT COUNT(*) FROM sub_orders o WHERE o.coupon_id = c.id AND o.status IN ('pending', 'paid'))
-    + (SELECT COUNT(*) FROM idc.orders o WHERE o.coupon_id = c.id AND o.status IN ('pending', 'paid')),
-    c.stackable, c.per_month, c.max_months, c.scope, c.product_ids_json";
-
-// Both shops count, so that a limit holds even for a coupon that moved from one to the other.
-const COUPON_USES: &str = "SELECT
-    (SELECT COUNT(*) FROM sub_orders WHERE coupon_id = ?1 AND status IN ('pending', 'paid'))
-    + (SELECT COUNT(*) FROM idc.orders WHERE coupon_id = ?1 AND status IN ('pending', 'paid'))";
-const COUPON_USES_BY_USER: &str = "SELECT
-    (SELECT COUNT(*) FROM sub_orders
-     WHERE coupon_id = ?1 AND user_id = ?2 AND status IN ('pending', 'paid'))
-    + (SELECT COUNT(*) FROM idc.orders
-       WHERE coupon_id = ?1 AND user_id = ?2 AND status IN ('pending', 'paid'))";
-
-/// Why an order may not use this coupon any more. Ask inside the transaction that writes the
-/// order, or two at once both get the last use.
-pub fn coupon_used_up(
-    tx: &SqlTx<'_>,
-    coupon: &OrderCoupon<'_>,
-    user_id: i64,
-) -> Result<Option<&'static str>, String> {
-    let count = |sql: &str, params: &[SqlValue]| -> Result<i64, String> {
-        tx.query_one(sql, params)?.map_or(Ok(0), |r| r.get_i64(0))
-    };
-    let id = SqlValue::from(coupon.id);
-    if let Some(max) = coupon.max_uses
-        && count(COUPON_USES, std::slice::from_ref(&id))? >= max
-    {
-        return Ok(Some("优惠码已被用完"));
-    }
-    if let Some(max) = coupon.per_user_limit
-        && count(COUPON_USES_BY_USER, &[id, user_id.into()])? >= max
-    {
-        return Ok(Some("你已用过这个优惠码"));
-    }
-    Ok(None)
-}
-
-fn ids_json(ids: &[i64]) -> String {
-    serde_json::to_string(ids).unwrap_or_else(|_| "[]".to_string())
-}
-
-fn row_to_coupon(r: SqlRow) -> AppResult<CouponEntity> {
-    let plan_ids_raw = r.get_string(5).map_err(AppError::internal)?;
-    let product_ids_raw = r.get_string(18).map_err(AppError::internal)?;
-    Ok(CouponEntity {
-        id: r.get_i64(0).map_err(AppError::internal)?,
-        code: r.get_string(1).map_err(AppError::internal)?,
-        name: r.get_string(2).map_err(AppError::internal)?,
-        kind: r.get_string(3).map_err(AppError::internal)?,
-        value: r.get_i64(4).map_err(AppError::internal)?,
-        plan_ids: serde_json::from_str(&plan_ids_raw).unwrap_or_default(),
-        product_ids: serde_json::from_str(&product_ids_raw).unwrap_or_default(),
-        scope: r.get_string(17).map_err(AppError::internal)?,
-        max_uses: r.get_opt_i64(6).map_err(AppError::internal)?,
-        per_user_limit: r.get_opt_i64(7).map_err(AppError::internal)?,
-        starts_at: r.get_opt_i64(8).map_err(AppError::internal)?,
-        expires_at: r.get_opt_i64(9).map_err(AppError::internal)?,
-        enabled: r.get_i64(10).map_err(AppError::internal)? != 0,
-        created_at: r.get_i64(11).map_err(AppError::internal)?,
-        updated_at: r.get_i64(12).map_err(AppError::internal)?,
-        used: r.get_i64(13).map_err(AppError::internal)?,
-        stackable: r.get_i64(14).map_err(AppError::internal)? != 0,
-        per_month: r.get_i64(15).map_err(AppError::internal)? != 0,
-        max_months: r.get_opt_i64(16).map_err(AppError::internal)?,
     })
 }
 

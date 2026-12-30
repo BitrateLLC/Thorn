@@ -10,15 +10,16 @@ import ModalShell from '@thorn/ui/ModalShell.vue'
 import Segmented from '@thorn/ui/Segmented.vue'
 import { useToast } from '@thorn/ui/useToast'
 import ProviderPicker from './ProviderPicker.vue'
+import RedeemDialog from './RedeemDialog.vue'
 import { balance, usePayment } from '../usePayment'
 
-/** 余额：充值和明细 */
+/** 余额：充值、明细和礼品卡 */
 const props = defineProps<{ providers: PaymentProviderInfo[] }>()
 const emit = defineEmits<{ (e: 'changed'): void }>()
 
 const { t } = useI18n()
 const { pushToast } = useToast()
-const dialog = ref<'topup' | 'entries' | null>(null)
+const dialog = ref<'topup' | 'entries' | 'redeem' | null>(null)
 const submitting = ref(false)
 
 const PRESETS = [50, 100, 200, 500]
@@ -61,8 +62,9 @@ async function topup() {
 </script>
 
 <template>
-    <section v-if="shown.length" class="portal-card mb-5 flex flex-wrap items-center gap-x-6 gap-y-4 px-6 py-5">
-        <div>
+    <section class="portal-card mb-5 flex flex-wrap items-center gap-x-6 gap-y-4 px-6 py-5">
+        <div v-if="!shown.length" class="text-[16px] font-semibold">{{ t('portal.gift.title') }}</div>
+        <div v-else>
             <div class="text-[13.5px] text-base-content/60">{{ t('portal.balance') }}</div>
             <div class="mt-1 flex flex-wrap gap-x-5">
                 <span
@@ -73,7 +75,10 @@ async function topup() {
                 </span>
             </div>
         </div>
-        <div class="ml-auto flex gap-2">
+        <div class="ml-auto flex flex-wrap justify-end gap-2">
+            <button type="button" class="portal-btn-outline h-11" @click="dialog = 'redeem'">
+                {{ t('portal.gift.open') }}
+            </button>
             <button
                 v-if="balance.entries.length"
                 type="button"
@@ -90,6 +95,8 @@ async function topup() {
             </button>
         </div>
     </section>
+
+    <RedeemDialog :open="dialog === 'redeem'" @close="dialog = null" @changed="emit('changed')" />
 
     <ModalShell
         :open="dialog === 'topup'"

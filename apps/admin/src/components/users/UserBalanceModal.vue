@@ -23,7 +23,7 @@ const amount = ref<number | ''>('')
 const currency = ref('CNY')
 const note = ref('')
 
-const KIND = { topup: '充值', payment: '支付', refund: '退款', adjust: '调整' }
+const KIND = { topup: '充值', payment: '支付', refund: '退款', adjust: '调整', gift: '礼品卡' }
 const currencies = computed(() => [
     ...new Set(['CNY', ...(view.value?.currencies ?? []), ...(view.value?.balances.map((b) => b.currency) ?? [])]),
 ])

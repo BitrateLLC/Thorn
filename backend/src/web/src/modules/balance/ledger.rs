@@ -12,6 +12,7 @@ pub enum Kind {
     Payment,
     Refund,
     Adjust,
+    Gift,
 }
 
 impl Kind {
@@ -21,6 +22,7 @@ impl Kind {
             Self::Payment => "payment",
             Self::Refund => "refund",
             Self::Adjust => "adjust",
+            Self::Gift => "gift",
         }
     }
 }

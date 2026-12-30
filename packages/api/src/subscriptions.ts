@@ -1,9 +1,8 @@
 import { httpRequest } from './client'
 import type {
-    CouponQuoteView,
-    CouponView,
+    GiftChoice,
+    GiftQuoteView,
     GrantSubscriptionReq,
-    SaveCouponReq,
     PaymentProviderInfo,
     PortalSubscriptionView,
     PublicPlanView,
@@ -53,15 +52,20 @@ export const subscriptionApi = {
     listPaymentProviders: () => httpRequest<PaymentProviderInfo[]>('/api/v1/portal/payment-providers'),
     listMyOrders: () => httpRequest<SubOrderView[]>('/api/v1/portal/orders'),
     /** months：按月付费的套餐买几个月，一次性套餐不传 */
-    createMyOrder: (planId: number, paymentProvider = 'manual', couponCode?: string, months?: number) =>
+    createMyOrder: (planId: number, paymentProvider = 'manual', card?: GiftChoice, months?: number) =>
         postJson<SubOrderView>('/api/v1/portal/orders', {
             plan_id: planId,
             months,
             payment_provider: paymentProvider,
-            coupon_code: couponCode || undefined,
+            ...card,
         }),
-    quoteCoupon: (code: string, planId: number, months?: number) =>
-        postJson<CouponQuoteView>('/api/v1/portal/coupons/quote', { code, plan_id: planId, months }),
+    quoteGift: (card: GiftChoice, planId: number, months?: number) =>
+        postJson<GiftQuoteView>('/api/v1/portal/gifts/quote', {
+            code: card.coupon_code,
+            card_id: card.card_id,
+            plan_id: planId,
+            months,
+        }),
     cancelMyOrder: (orderNo: string) =>
         postJson<SubOrderView>(`/api/v1/portal/orders/${encodeURIComponent(orderNo)}/cancel`),
 
@@ -75,13 +79,6 @@ export const subscriptionApi = {
     reorderEndpoints: (ids: number[]) =>
         putJson<SubEndpointView[]>('/api/v1/subscriptions/endpoints/order', { ids }),
     deleteEndpoint: (id: number) => delJson<{ deleted: boolean }>(`/api/v1/subscriptions/endpoints/${id}`),
-
-    // ---- Admin: Coupons ----
-    listCoupons: () => httpRequest<CouponView[]>('/api/v1/subscriptions/coupons'),
-    createCoupon: (payload: SaveCouponReq) => postJson<CouponView>('/api/v1/subscriptions/coupons', payload),
-    updateCoupon: (id: number, payload: SaveCouponReq) =>
-        putJson<CouponView>(`/api/v1/subscriptions/coupons/${id}`, payload),
-    deleteCoupon: (id: number) => delJson<{ deleted: boolean }>(`/api/v1/subscriptions/coupons/${id}`),
 
     // ---- Admin: Plans ----
     listPlans: () => httpRequest<SubPlanView[]>('/api/v1/subscriptions/plans'),

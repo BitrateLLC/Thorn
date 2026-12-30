@@ -79,7 +79,7 @@ Thorn/
 ├── .github/workflows/
 │   ├── ci.yml                        # Manual workflow_dispatch full verification
 │   └── release.yml                   # Tag v* release: multi-arch Docker + Release assets
-├── LICENSE                           # GNU GPL-3.0-or-later
+├── LICENSE                           # GNU GPL-3.0-only
 ├── README.md
 └── README.zh-CN.md
 ```
@@ -237,4 +237,4 @@ Consistent with Rose, pushing directly to `main` without a tag does **not** trig
 
 ## License
 
-This project is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](./LICENSE) for details.
+This project is licensed under the **GNU General Public License v3.0 (`GPL-3.0-only`)**. See [LICENSE](./LICENSE) for details.

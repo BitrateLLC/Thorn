@@ -1,5 +1,5 @@
 import { t, tn } from '@thorn/i18n'
-import type { CouponView, PlanBilling, SubPlanView, TrafficReset, UserSubscriptionView } from '@thorn/api/models'
+import type { GiftDiscount, PlanBilling, SubPlanView, TrafficReset, UserSubscriptionView } from '@thorn/api/models'
 import { formatBytes } from './format'
 
 /** 一次最多买几个月，与后端一致 */
@@ -51,20 +51,20 @@ export function termPrice(priceCents: number, billing: PlanBilling, months: numb
     return { full, off: tier.percent_off, saved, amount: full - saved }
 }
 
-/** 优惠码能减多少，算法与后端一致；和长期折扣冲突、用不了时返回 null */
-export function couponOff(
-    coupon: Pick<CouponView, 'kind' | 'value' | 'per_month' | 'max_months' | 'stackable'>,
+/** 打折卡能减多少，算法与后端一致；和长期折扣冲突、用不了时返回 null */
+export function giftOff(
+    card: Pick<GiftDiscount, 'unit' | 'value' | 'per_month' | 'max_months' | 'stackable'>,
     price: { off: number; amount: number },
     months: number,
 ): number | null {
-    const covered = Math.min(coupon.max_months ?? months, months)
-    const free = coupon.kind === 'percent' && coupon.value >= 100 && covered === months
-    if (price.off > 0 && !coupon.stackable && !free) return null
+    const covered = Math.min(card.max_months ?? months, months)
+    const free = card.unit === 'percent' && card.value >= 100 && covered === months
+    if (price.off > 0 && !card.stackable && !free) return null
     const base = Math.floor((price.amount * covered) / months)
     const off =
-        coupon.kind === 'percent'
-            ? Math.floor((base * coupon.value) / 100)
-            : coupon.value * (coupon.per_month ? covered : 1)
+        card.unit === 'percent'
+            ? Math.floor((base * card.value) / 100)
+            : card.value * (card.per_month ? covered : 1)
     return Math.min(off, base)
 }
 

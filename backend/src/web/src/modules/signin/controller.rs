@@ -206,6 +206,7 @@ fn started(s: Started) -> AppResult<Response> {
 async fn external_start(
     State(state): State<AppState>,
     Path(code): Path<String>,
+    _: HumanCheck,
     Json(req): Json<TargetReq>,
 ) -> AppResult<Response> {
     let target = parse_target(&req.target)?;

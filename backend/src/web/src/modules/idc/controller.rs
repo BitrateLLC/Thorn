@@ -139,7 +139,7 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/portal/idc/instances/{id}/addresses/{ip_id}/rdns",
             put(set_my_rdns),
         )
-        .route("/api/v1/portal/idc/coupons/quote", post(quote))
+        .route("/api/v1/portal/idc/gifts/quote", post(quote))
         .route("/api/v1/portal/idc/orders", get(my_orders).post(buy))
         .route(
             "/api/v1/portal/idc/orders/{order_no}/cancel",

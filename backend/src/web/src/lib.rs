@@ -67,8 +67,8 @@ pub struct AppState {
     pub login_limiter: AttemptLimiter,
     /// Failed logins per address, whatever the username.
     pub login_ip_limiter: AttemptLimiter,
-    /// Wrong coupon codes per user, so codes cannot be found by trying them out.
-    pub coupon_limiter: AttemptLimiter,
+    /// Wrong gift card codes per user, so codes cannot be found by trying them out.
+    pub gift_limiter: AttemptLimiter,
     /// Refused agent connections written to the log, per machine.
     pub agent_log_limiter: AttemptLimiter,
     pub notify: Notifier,
@@ -130,7 +130,7 @@ impl AppState {
             login_limiter: AttemptLimiter::new(Duration::from_secs(15 * 60), 10),
             login_ip_limiter: AttemptLimiter::new(Duration::from_secs(15 * 60), 100),
             agent_log_limiter: AttemptLimiter::new(Duration::from_secs(60), 3),
-            coupon_limiter: AttemptLimiter::new(Duration::from_secs(3600), 10),
+            gift_limiter: AttemptLimiter::new(Duration::from_secs(3600), 10),
             agent_idle_timeout: AGENT_IDLE_TIMEOUT,
         }
     }
@@ -158,6 +158,7 @@ pub fn build_router(state: AppState, static_dir: Option<PathBuf>) -> Router {
         .merge(modules::iam::controller::routes())
         .merge(modules::idc::controller::routes())
         .merge(modules::balance::controller::routes())
+        .merge(modules::gifts::controller::routes())
         .merge(modules::signin::controller::routes())
         .merge(modules::turnstile::controller::routes())
         .merge(modules::system::controller::routes())

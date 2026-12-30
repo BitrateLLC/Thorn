@@ -202,6 +202,16 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0035_balances",
         sql: include_str!("../../../migrations/0035_balances.sql"),
     },
+    Migration {
+        version: 36,
+        name: "0036_unlink_removed_providers",
+        sql: include_str!("../../../migrations/0036_unlink_removed_providers.sql"),
+    },
+    Migration {
+        version: 37,
+        name: "0037_gift_cards",
+        sql: include_str!("../../../migrations/0037_gift_cards.sql"),
+    },
 ];
 
 const IDC_MIGRATIONS: &[Migration] = &[
@@ -219,6 +229,11 @@ const IDC_MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "0003_everyday_business",
         sql: include_str!("../../../migrations/idc/0003_everyday_business.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "0004_gift_cards",
+        sql: include_str!("../../../migrations/idc/0004_gift_cards.sql"),
     },
 ];
 
@@ -298,6 +313,16 @@ pub const POSTGRES_MIGRATIONS: &[Migration] = &[
         name: "0035_balances",
         sql: include_str!("../../../migrations/postgres/0035_balances.sql"),
     },
+    Migration {
+        version: 36,
+        name: "0036_unlink_removed_providers",
+        sql: include_str!("../../../migrations/postgres/0036_unlink_removed_providers.sql"),
+    },
+    Migration {
+        version: 37,
+        name: "0037_gift_cards",
+        sql: include_str!("../../../migrations/postgres/0037_gift_cards.sql"),
+    },
 ];
 
 const IDC_POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -315,6 +340,11 @@ const IDC_POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 3,
         name: "0003_everyday_business",
         sql: include_str!("../../../migrations/idc/postgres/0003_everyday_business.sql"),
+    },
+    Migration {
+        version: 4,
+        name: "0004_gift_cards",
+        sql: include_str!("../../../migrations/idc/postgres/0004_gift_cards.sql"),
     },
 ];
 
@@ -999,6 +1029,49 @@ mod tests {
             .map(|r| r.get_i64(0).unwrap())
             .collect();
         assert_eq!(confirmed, [1, 3]);
+    }
+
+    #[test]
+    fn links_to_removed_providers_go() {
+        let at = MIGRATIONS.iter().position(|m| m.version == 36).unwrap();
+        for (settings, expected) in [
+            (None, vec![]),
+            (Some(r#"{"providers":[]}"#), vec![]),
+            (
+                Some(r#"{"providers":[{"code":"sso","enabled":false},{"code":"github"}]}"#),
+                vec!["github", "sso"],
+            ),
+        ] {
+            let conn = Database::open_sqlite(":memory:").unwrap();
+            for m in &MIGRATIONS[..at] {
+                conn.exec_batch(m.sql).unwrap();
+            }
+            conn.exec_batch(
+                "INSERT INTO users (id, username, display_name, password_hash, group_id, created_at, updated_at)
+                 SELECT 1, 'alice', '', '', MIN(id), 0, 0 FROM permission_groups;
+                 INSERT INTO user_identities (user_id, provider, subject, created_at)
+                 VALUES (1, 'github', 'a', 0), (1, 'sso', 'b', 0), (1, 'gone', 'c', 0);",
+            )
+            .unwrap();
+            if let Some(value) = settings {
+                conn.execute(
+                    "INSERT INTO system_settings (key, value, updated_at) VALUES ('signin', ?1, 0)",
+                    &[value.into()],
+                )
+                .unwrap();
+            }
+            conn.exec_batch(MIGRATIONS[at].sql).unwrap();
+            let left: Vec<String> = conn
+                .query(
+                    "SELECT provider FROM user_identities ORDER BY provider",
+                    &[],
+                )
+                .unwrap()
+                .iter()
+                .map(|r| r.get_string(0).unwrap())
+                .collect();
+            assert_eq!(left, expected, "{settings:?}");
+        }
     }
 
     #[test]

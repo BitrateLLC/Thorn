@@ -485,6 +485,9 @@ pub struct BuyReq {
     pub payment_provider: String,
     #[serde(default)]
     pub coupon_code: Option<String>,
+    /// A gift card in the buyer's account, instead of a code.
+    #[serde(default)]
+    pub card_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -493,6 +496,9 @@ pub struct RenewReq {
     pub payment_provider: String,
     #[serde(default)]
     pub coupon_code: Option<String>,
+    /// A gift card in the buyer's account, instead of a code.
+    #[serde(default)]
+    pub card_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -526,10 +532,14 @@ pub struct UpgradeView {
     pub amount_cents: i64,
 }
 
-/// Asks what buying a product or renewing an instance costs with a coupon.
+/// Asks what buying a product or renewing an instance costs with a gift card: by
+/// its code, or one in the account.
 #[derive(Debug, Deserialize)]
 pub struct QuoteReq {
-    pub code: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub card_id: Option<i64>,
     pub months: i64,
     pub product_id: Option<i64>,
     pub instance_id: Option<String>,
@@ -561,7 +571,7 @@ pub struct OrderView {
     pub created_at: i64,
     pub paid_at: Option<i64>,
     pub coupon_code: Option<String>,
-    /// What the coupon took off.
+    /// What the gift card took off.
     pub discount_cents: i64,
     /// Why it was paid but not carried out.
     pub problem: String,

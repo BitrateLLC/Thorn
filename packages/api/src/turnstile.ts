@@ -1,6 +1,6 @@
 /**
  * Cloudflare Turnstile 人机验证（https://developers.cloudflare.com/turnstile/）。
- * 页面上放一个 TurnstileWidget；登录、注册和发验证码的请求用 captchaHeaders 带上它的结果。
+ * 页面上放一个 TurnstileWidget；登录（含第三方登录）、注册和发验证码的请求用 captchaHeaders 带上它的结果。
  */
 const SCRIPT = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
 

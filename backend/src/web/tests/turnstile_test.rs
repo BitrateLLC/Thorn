@@ -172,6 +172,39 @@ async fn public_forms_need_a_fresh_token_once_it_is_on() {
 }
 
 #[tokio::test]
+async fn a_third_party_sign_in_starts_with_the_check() {
+    let app = build_router(state().await, None);
+    let admin = setup_admin(&app).await;
+    let telegram = json!({ "public_url": "https://panel.example.com", "providers": [{
+        "code": "tg", "kind": "telegram", "name": "Telegram", "enabled": true,
+        "config": { "bot_token": "123:abc" } }] });
+    let uri = "/api/v1/system/signin";
+    let (status, body) = call(&app, "PUT", uri, Some(&admin), None, telegram).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let start = |captcha: Option<&'static str>| {
+        let uri = "/api/v1/auth/external/tg/start";
+        call(&app, "POST", uri, None, captcha, json!({}))
+    };
+    assert_eq!(start(None).await.0, StatusCode::OK, "the check is off");
+
+    save(&app, &admin, keys(GOOD_SECRET, "ok-setup")).await;
+    let (status, reply) = start(None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply["message"], "请先完成人机验证");
+    assert_eq!(start(Some("forged")).await.0, StatusCode::BAD_REQUEST);
+    let (status, reply) = start(Some("ok-1")).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert!(reply["state"].is_string(), "{reply}");
+    assert_eq!(start(Some("ok-1")).await.0, StatusCode::BAD_REQUEST);
+
+    // Adding the account from inside the portal: whoever is signed in passed the check.
+    let uri = "/api/v1/auth/security/identities/tg/start";
+    let (status, body) = call(&app, "POST", uri, Some(&admin), None, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
 async fn keys_that_do_not_work_are_not_saved() {
     let app = build_router(state().await, None);
     let admin = setup_admin(&app).await;

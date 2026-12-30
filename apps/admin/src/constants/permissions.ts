@@ -59,7 +59,8 @@ export function permissionSection(p: { code: string; resource?: string; category
     if (p.category === ORPHAN_CATEGORY) return ORPHAN_SECTION
     const resource = p.resource || p.code.split(':')[0]
     if (ACCESS_RESOURCES.includes(resource)) return ACCESS_SECTION
-    const page = pageRows().get(resource)
+    // 余额卡、流量重置卡和打折卡在同一页
+    const page = pageRows().get(resource === 'gifts' ? 'coupons' : resource)
     return page ? { id: page.section, label: page.sectionLabel } : CUSTOM_SECTION
 }
 
@@ -94,7 +95,8 @@ export const RESOURCE_LABELS: Record<string, string> = {
     endpoints: '线路管理',
     plans: '订阅套餐',
     orders: '订单',
-    coupons: '优惠管理',
+    coupons: '礼品卡',
+    gifts: '余额卡、流量重置卡',
     tickets: '工单管理',
     dashboard: '仪表盘',
     gateway: 'AI管理',

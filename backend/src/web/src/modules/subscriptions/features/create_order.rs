@@ -1,11 +1,12 @@
 use super::common::{MAX_PENDING_ORDERS_PER_USER, order_title, to_order_view};
-use super::coupons::{apply_coupon, plan_item};
 use crate::AppState;
 use crate::modules::balance;
+use crate::modules::gifts::Choice;
+use crate::modules::gifts::discount::{self, Item};
 use crate::modules::payments::features::{FREE_CHANNEL, resolve_channel, start_checkout};
 use crate::modules::payments::gateway::{CheckoutResult, Invoice};
 use crate::modules::subscriptions::contracts::{CreateOrderReq, SubOrderView};
-use crate::modules::subscriptions::repositories::{NewOrder, OrderCoupon};
+use crate::modules::subscriptions::repositories::NewOrder;
 use crate::modules::subscriptions::terms::{self, PlanBilling, Term};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::{
@@ -37,15 +38,10 @@ pub async fn create_order(
     {
         return Err(AppError::conflict("你的这个套餐永久有效，不需要续费"));
     }
-    let coupon = apply_coupon(
-        state,
-        user.id,
-        &plan_item(&plan, &billing),
-        months,
-        req.coupon_code.as_deref(),
-    )?;
-    let discount = coupon.as_ref().map_or(0, |(_, d)| *d);
-    let amount = price - discount;
+    let item = Item::plan(&plan, &billing);
+    let choice = Choice::of(req.coupon_code.as_deref(), req.card_id);
+    let discount = discount::apply(state, user.id, &item, months, choice)?;
+    let amount = price - discount.as_ref().map_or(0, |d| d.off_cents);
 
     // 0 元订单（免费套餐或全额优惠）直接开通，不经过任何支付渠道
     let chosen = req.payment_provider.trim().to_ascii_lowercase();
@@ -73,13 +69,7 @@ pub async fn create_order(
         payment_provider: &provider_code,
         metadata_json: "{}",
         max_pending_per_user: MAX_PENDING_ORDERS_PER_USER,
-        coupon: coupon.as_ref().map(|(c, d)| OrderCoupon {
-            id: c.id,
-            code: &c.code,
-            discount_cents: *d,
-            max_uses: c.max_uses,
-            per_user_limit: c.per_user_limit,
-        }),
+        discount: discount.as_ref(),
     })?;
 
     let invoice = Invoice {
@@ -92,7 +82,7 @@ pub async fn create_order(
         Some(resolved) => match start_checkout(state, resolved, &invoice).await {
             Ok(c) => c,
             Err(e) => {
-                // 支付平台下单失败：取消这笔订单，不占用待支付名额和优惠码次数
+                // 支付平台下单失败：取消这笔订单，不占用待支付名额，礼品卡也还能用
                 let _ = state.subscriptions.mark_order_cancelled(&order.order_no);
                 return Err(e);
             }

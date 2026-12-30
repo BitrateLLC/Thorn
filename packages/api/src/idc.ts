@@ -1,7 +1,8 @@
 import { httpRequest } from './client'
 import type {
     BuyIdcReq,
-    CouponQuoteView,
+    GiftChoice,
+    GiftQuoteView,
     CreateIdcInstanceReq,
     IdcAction,
     IdcAddressView,
@@ -122,10 +123,15 @@ export const myIdcApi = {
     act: (id: string, action: IdcAction) => send('POST', `${PORTAL}/instances/${id}/actions`, action),
     orders: () => get<IdcOrderView[]>(`${PORTAL}/orders`),
     buy: (req: BuyIdcReq) => send<IdcOrderView>('POST', `${PORTAL}/orders`, req),
-    renew: (id: string, req: Pick<BuyIdcReq, 'months' | 'payment_provider' | 'coupon_code'>) =>
+    renew: (id: string, req: Pick<BuyIdcReq, 'months' | 'payment_provider' | 'coupon_code' | 'card_id'>) =>
         send<IdcOrderView>('POST', `${PORTAL}/instances/${id}/renew`, req),
-    quoteCoupon: (code: string, months: number, target: { product_id: number } | { instance_id: string }) =>
-        send<CouponQuoteView>('POST', `${PORTAL}/coupons/quote`, { code, months, ...target }),
+    quoteGift: (card: GiftChoice, months: number, target: { product_id: number } | { instance_id: string }) =>
+        send<GiftQuoteView>('POST', `${PORTAL}/gifts/quote`, {
+            code: card.coupon_code,
+            card_id: card.card_id,
+            months,
+            ...target,
+        }),
     upgrades: (id: string) => get<IdcUpgradeView[]>(`${PORTAL}/instances/${id}/upgrades`),
     upgrade: (id: string, productId: number, provider: string) =>
         send<IdcOrderView>('POST', `${PORTAL}/instances/${id}/upgrades`, {

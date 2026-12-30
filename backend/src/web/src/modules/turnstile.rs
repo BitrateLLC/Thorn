@@ -1,5 +1,6 @@
 //! Cloudflare Turnstile (系统设置 → 安全设置): proof that a person is asking, for the
-//! public requests worth automating: password logins, sign-ups and codes by email.
+//! public requests worth automating: password logins, sign-ups, codes by email and starting
+//! a third-party sign-in, which can open an account too.
 //!
 //! A handler asks for it by taking a [`HumanCheck`] argument. Browsers send the widget's
 //! token in the [`TOKEN_HEADER`] header. Each token works once.

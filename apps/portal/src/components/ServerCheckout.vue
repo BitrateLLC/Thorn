@@ -10,11 +10,11 @@ import { diskText, memoryText } from '@thorn/shared/utils/server'
 import FormField from '@thorn/ui/FormField.vue'
 import Select from '@thorn/ui/Select.vue'
 import CheckoutFrame from './CheckoutFrame.vue'
-import CouponField from './CouponField.vue'
+import DiscountField from './DiscountField.vue'
 import PriceLines from './PriceLines.vue'
 import ProviderPicker from './ProviderPicker.vue'
 import TermPicker from './TermPicker.vue'
-import { useCoupon } from './useCoupon'
+import { useDiscount } from './useDiscount'
 import { usePayment } from '../usePayment'
 
 /** 买一台云主机，或者给已有的续费 */
@@ -80,17 +80,19 @@ const facts = computed(() => {
     ]
 })
 
-const coupon = useCoupon({
+const card = useDiscount({
     item: () => target.value?.id,
+    shop: 'servers',
+    offer: () => props.product?.id,
     months: () => months.value,
-    quote: (code) =>
-        myIdcApi.quoteCoupon(
-            code,
+    quote: (chosen) =>
+        myIdcApi.quoteGift(
+            chosen,
             months.value,
             props.product ? { product_id: props.product.id } : { instance_id: props.server!.id },
         ),
 })
-const { applied, applying } = coupon
+const { applied, applying, choice } = card
 const total = computed(() => applied.value?.amount_cents ?? price.value.amount)
 
 const { provider, choices, selected, submitLabel, settle } = usePayment({
@@ -107,11 +109,11 @@ const canSubmit = computed(
         (!props.product || Boolean(imageId.value)),
 )
 async function submit() {
-    if (!canSubmit.value || coupon.pending()) return
+    if (!canSubmit.value || card.pending()) return
     const paying = {
         months: months.value,
         payment_provider: provider.value,
-        coupon_code: applied.value?.code,
+        ...choice.value,
     }
     submitting.value = true
     try {
@@ -187,14 +189,14 @@ async function submit() {
                 :price-cents="target.price_cents"
                 :currency="target.currency" />
             <ProviderPicker v-if="total > 0" v-model="provider" :providers="choices" />
-            <CouponField :coupon="coupon" :submitting="submitting" />
+            <DiscountField :card="card" :currency="target.currency" :submitting="submitting" />
             <PriceLines
                 :label="t('portal.server.price')"
                 :price="price"
                 :unit-cents="target.price_cents"
                 :months="months"
                 :currency="target.currency"
-                :coupon="applied" />
+                :card="applied" />
         </template>
     </CheckoutFrame>
 </template>

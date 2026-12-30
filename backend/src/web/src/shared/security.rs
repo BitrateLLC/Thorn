@@ -1,11 +1,17 @@
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::{ARGON2ID_IDENT, Algorithm, Argon2, Params, Version};
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// OWASP's minimum for PBKDF2 with SHA-256.
-const PBKDF2_ITERATIONS: u32 = 600_000;
+/// What OWASP recommends for Argon2id: 19 MiB, two passes, one lane.
+const ARGON2_MEMORY_KIB: u32 = 19 * 1024;
+const ARGON2_PASSES: u32 = 2;
+const ARGON2_LANES: u32 = 1;
+/// Hashes worked out at once, at most; each holds [`ARGON2_MEMORY_KIB`] while it runs.
+const MAX_HASHING: usize = 4;
 
 pub fn generate_machine_token() -> String {
     generate_prefixed_token("thorn_", 24)
@@ -131,22 +137,61 @@ pub fn sha256_hex(input: &str) -> String {
     out
 }
 
-/// Salted PBKDF2-HMAC-SHA256 password hash (`$pbkdf2-sha256$<iters>$<salt_hex>$<dk_hex>`).
+/// One of the [`MAX_HASHING`] places, until dropped.
+struct HashingSlot;
+
+static HASHING: Mutex<usize> = Mutex::new(0);
+static HASHING_DONE: Condvar = Condvar::new();
+
+impl HashingSlot {
+    /// Waits for a free place, so that a rush of logins takes longer rather than all the
+    /// memory. More at once than there are cores would not be any faster.
+    fn wait() -> Self {
+        static PLACES: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_HASHING))
+        });
+        let running = HASHING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut running = HASHING_DONE
+            .wait_while(running, |n| *n >= *PLACES)
+            .unwrap_or_else(|e| e.into_inner());
+        *running += 1;
+        Self
+    }
+}
+
+impl Drop for HashingSlot {
+    fn drop(&mut self) {
+        *HASHING.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        HASHING_DONE.notify_one();
+    }
+}
+
+fn argon2id() -> Argon2<'static> {
+    let params = Params::new(ARGON2_MEMORY_KIB, ARGON2_PASSES, ARGON2_LANES, None)
+        .expect("valid Argon2 parameters");
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+}
+
+/// Salted Argon2id password hash (`$argon2id$v=19$m=…,t=…,p=…$<salt>$<hash>`).
 pub fn hash_password(password: &str) -> String {
     let mut salt = [0u8; 16];
     rand::rng().fill_bytes(&mut salt);
-    let dk = pbkdf2_hmac_sha256(password.as_bytes(), &salt, PBKDF2_ITERATIONS);
-    let mut salt_hex = String::with_capacity(salt.len() * 2);
-    let mut dk_hex = String::with_capacity(dk.len() * 2);
-    encode_hex_into(&salt, &mut salt_hex);
-    encode_hex_into(&dk, &mut dk_hex);
-    format!("$pbkdf2-sha256${PBKDF2_ITERATIONS}${salt_hex}${dk_hex}")
+    let salt = SaltString::encode_b64(&salt).expect("16 bytes make a valid salt");
+    let _slot = HashingSlot::wait();
+    argon2id()
+        .hash_password(password.as_bytes(), &salt)
+        .expect("hashing with valid parameters")
+        .to_string()
 }
 
-/// Whether a hash was made with fewer rounds than new ones are.
+/// Whether a hash is weaker than new ones are: made with PBKDF2, or with less memory or
+/// fewer passes.
 pub fn needs_rehash(stored: &str) -> bool {
-    let rounds = stored.split('$').nth(2).and_then(|n| n.parse::<u32>().ok());
-    rounds.is_none_or(|n| n < PBKDF2_ITERATIONS)
+    PasswordHash::new(stored)
+        .ok()
+        .filter(|hash| hash.algorithm == ARGON2ID_IDENT)
+        .and_then(|hash| Params::try_from(&hash).ok())
+        .is_none_or(|p| p.m_cost() < ARGON2_MEMORY_KIB || p.t_cost() < ARGON2_PASSES)
 }
 
 /// Takes as long as checking a password, for when there is none to check: a quick answer
@@ -157,6 +202,21 @@ pub fn verify_nothing(password: &str) {
 }
 
 pub fn verify_password(password: &str, stored: &str) -> bool {
+    if stored.starts_with("$argon2id$") {
+        let Ok(hash) = PasswordHash::new(stored) else {
+            return false;
+        };
+        let _slot = HashingSlot::wait();
+        return argon2id()
+            .verify_password(password.as_bytes(), &hash)
+            .is_ok();
+    }
+    verify_pbkdf2(password, stored)
+}
+
+/// Checks a hash from before Argon2id (`$pbkdf2-sha256$<iters>$<salt_hex>$<dk_hex>`). The
+/// next sign-in with the password replaces it, see [`needs_rehash`].
+fn verify_pbkdf2(password: &str, stored: &str) -> bool {
     let parts: Vec<&str> = stored.split('$').collect();
     if parts.len() != 5 || !parts[0].is_empty() || parts[1] != "pbkdf2-sha256" {
         return false;
@@ -329,7 +389,11 @@ mod tests {
     #[test]
     fn password_hash_round_trip() {
         let hashed = hash_password("S3cur3!Pass");
-        assert!(hashed.starts_with("$pbkdf2-sha256$"));
+        assert!(
+            hashed.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"),
+            "{hashed}"
+        );
+        assert_ne!(hashed, hash_password("S3cur3!Pass"), "salted");
         assert!(verify_password("S3cur3!Pass", &hashed));
         assert!(!verify_password("wrong-pass", &hashed));
     }
@@ -349,19 +413,49 @@ mod tests {
 
     #[test]
     fn older_hashes_still_work_and_are_due_for_a_new_one() {
-        // 60 000 rounds, as they were made before.
         let salt = [7u8; 16];
         let hex = |b: &[u8]| {
             let mut s = String::new();
             encode_hex_into(b, &mut s);
             s
         };
-        let old = format!(
-            "$pbkdf2-sha256$60000${}${}",
+        let pbkdf2 = format!(
+            "$pbkdf2-sha256$600000${}${}",
             hex(&salt),
-            hex(&pbkdf2_hmac_sha256(b"secret", &salt, 60_000))
+            hex(&pbkdf2_hmac_sha256(b"secret", &salt, 600_000))
         );
-        assert!(verify_password("secret", &old) && !verify_password("other", &old));
-        assert!(needs_rehash(&old) && !needs_rehash(&hash_password("secret")));
+        // The same algorithm with less memory; the parameters come from the hash.
+        let weaker = Argon2::new(
+            Algorithm::Argon2id,
+            Version::V0x13,
+            Params::new(1024, 2, 1, None).unwrap(),
+        )
+        .hash_password(b"secret", &SaltString::encode_b64(&salt).unwrap())
+        .unwrap()
+        .to_string();
+        for old in [pbkdf2, weaker] {
+            assert!(verify_password("secret", &old), "{old}");
+            assert!(!verify_password("other", &old), "{old}");
+            assert!(needs_rehash(&old), "{old}");
+        }
+        assert!(!needs_rehash(&hash_password("secret")));
+        for broken in ["", "$argon2id$", "$argon2id$v=19$m=19456,t=2,p=1$x"] {
+            assert!(!verify_password("secret", broken) && needs_rehash(broken));
+        }
+    }
+
+    #[test]
+    fn a_rush_of_logins_waits_its_turn() {
+        let hash = hash_password("secret");
+        std::thread::scope(|s| {
+            let checks: Vec<_> = (0..24)
+                .map(|_| s.spawn(|| verify_password("secret", &hash)))
+                .collect();
+            while !checks.iter().all(|c| c.is_finished()) {
+                assert!(*HASHING.lock().unwrap() <= MAX_HASHING);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(checks.into_iter().all(|c| c.join().unwrap()));
+        });
     }
 }

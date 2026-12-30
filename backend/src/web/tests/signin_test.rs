@@ -920,6 +920,54 @@ async fn sso_accounts_match_verified_emails_link_from_the_profile_and_register()
 }
 
 #[tokio::test]
+async fn removing_a_provider_removes_its_links() {
+    let app = app(true);
+    let admin = setup_admin(&app).await;
+    let dave = register(&app, "dave", "").await;
+    let (issuer, idp) = mock_idp().await;
+    let settings = |codes: &[&str], enabled: bool| {
+        let providers: Vec<Value> = codes
+            .iter()
+            .map(|code| {
+                json!({ "code": code, "kind": "oidc", "name": code, "enabled": enabled,
+                        "config": { "issuer": issuer, "client_id": "thorn", "client_secret": "s3cret" } })
+            })
+            .collect();
+        json!({ "public_url": "https://panel.test", "providers": providers })
+    };
+    let save = async |settings: Value| {
+        let r = save_signin(&app, &admin, settings).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    };
+    let links = async || {
+        let uri = "/api/v1/users/signin";
+        let r = call(&app, "GET", uri, Some(&admin), None, Value::Null).await;
+        r.body.as_array().unwrap().len()
+    };
+    let claims = json!({ "iss": issuer, "aud": "thorn", "exp": now() + 300, "sub": "1" });
+
+    save(settings(&["sso", "other"], true)).await;
+    let (to, cookie) = round_trip(&app, &idp, &issuer, Some(&dave), claims.clone(), true).await;
+    let linked = pick_up(&app, &to, &cookie).await;
+    assert_eq!(linked.body["linked"], "sso", "{}", linked.body);
+
+    // Switched off, or with another one removed, it keeps them.
+    save(settings(&["sso", "other"], false)).await;
+    save(settings(&["sso"], true)).await;
+    assert_eq!(links().await, 1);
+
+    save(settings(&[], true)).await;
+    assert_eq!(links().await, 0);
+
+    // The next one with that code starts afresh: the same id there is not dave.
+    save(settings(&["sso"], true)).await;
+    let (to, cookie) = round_trip(&app, &idp, &issuer, None, claims, true).await;
+    let session = pick_up(&app, &to, &cookie).await;
+    assert_eq!(session.status, StatusCode::OK, "{}", session.body);
+    assert_ne!(session.body["user"]["username"], "dave");
+}
+
+#[tokio::test]
 async fn strangers_are_refused_while_registration_is_closed() {
     let app = app(false);
     let admin = setup_admin(&app).await;

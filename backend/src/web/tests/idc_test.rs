@@ -566,32 +566,32 @@ async fn a_machine_grows_for_the_difference_in_price() {
 }
 
 #[tokio::test]
-async fn coupons_work_for_machines_too() {
+async fn discounts_work_for_machines_too() {
     let p = Panel::new().await;
-    let save = async |coupon: Value| {
-        let uri = "/api/v1/subscriptions/coupons";
-        p.call("POST", uri, &p.admin, coupon).await
+    let save = async |card: Value| {
+        let req = common::shared_discount(card);
+        p.call("POST", "/api/v1/gifts", &p.admin, req).await
     };
-    let (status, v) = save(json!({ "code": "PLANS", "kind": "percent", "value": 50 })).await;
+    let (status, v) = save(json!({ "code": "PLANS", "unit": "percent", "value": 50 })).await;
     assert_eq!(
-        (status, &v["scope"]),
+        (status, &v["gift"]["effect"]["scope"]),
         (StatusCode::CREATED, &json!("plans"))
     );
     for (code, products) in [("NOPE", json!([999])), ("ELSE", json!([p.product]))] {
-        let coupon = json!({ "code": code, "kind": "percent", "value": 50, "scope": "servers",
+        let card = json!({ "code": code, "unit": "percent", "value": 50, "scope": "servers",
                              "product_ids": products });
-        let (status, v) = save(coupon).await;
+        let (status, v) = save(card).await;
         assert_eq!(status == StatusCode::CREATED, code == "ELSE", "{v}");
     }
     let other = another(&p, json!({ "name": "别的" })).await;
-    let once = json!({ "code": "ONCE", "kind": "amount", "value": 1000, "scope": "servers",
+    let once = json!({ "code": "ONCE", "unit": "amount", "value": 1000, "scope": "servers",
                        "per_user_limit": 1 });
     save(once).await;
-    let free = json!({ "code": "FREE", "kind": "percent", "value": 100, "scope": "servers",
+    let free = json!({ "code": "FREE", "unit": "percent", "value": 100, "scope": "servers",
                        "max_uses": 1 });
     save(free).await;
 
-    let quote = async |body: Value| p.portal(&p.alice, "POST", "coupons/quote", body).await;
+    let quote = async |body: Value| p.portal(&p.alice, "POST", "gifts/quote", body).await;
     let (status, v) = quote(json!({ "code": "else", "months": 1, "product_id": p.product })).await;
     assert_eq!((status, &v["amount_cents"]), (StatusCode::OK, &json!(1500)));
     let (_, v) = quote(json!({ "code": "ELSE", "months": 12, "product_id": p.product })).await;
@@ -631,7 +631,7 @@ async fn coupons_work_for_machines_too() {
     let (status, _) = p.portal(&p.alice, "POST", &path, renew).await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    let uri = "/api/v1/subscriptions/coupons";
+    let uri = "/api/v1/gifts";
     let (_, list) = p.call("GET", uri, &p.admin, Value::Null).await;
     let used = |code: &str| {
         let list = list.as_array().unwrap();

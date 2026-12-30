@@ -812,15 +812,60 @@ pub fn migrate(state: &AppState, id: &str, node: &str, actor: &str) -> AppResult
 pub fn reset_traffic(state: &AppState, id: &str) -> AppResult<()> {
     let owner = state.idc.tx(|tx| {
         let instance = require_instance(tx, id)?;
-        tx.run(
-            "UPDATE idc.instances SET traffic_used = 0, updated_at = ?2 WHERE id = ?1",
-            &[id.into(), now().into()],
-        )?;
+        start_traffic_over(tx, id)?;
         Ok(instance.user_id)
     })?;
-    jobs::reconcile(state, id)?;
-    state.idc.changed(Some(owner));
+    traffic_was_reset(state, id, owner);
     Ok(())
+}
+
+/// Call [`traffic_was_reset`] once the transaction is through.
+pub fn start_traffic_over(tx: &Tx<'_>, id: &str) -> AppResult<()> {
+    tx.run(
+        "UPDATE idc.instances SET traffic_used = 0, updated_at = ?2 WHERE id = ?1",
+        &[id.into(), now().into()],
+    )?;
+    Ok(())
+}
+
+pub fn traffic_was_reset(state: &AppState, id: &str, owner: i64) {
+    // The worker tries again.
+    if let Err(e) = jobs::reconcile(state, id) {
+        tracing::warn!(instance = %id, error = %e, "could not lift the speed limit yet");
+    }
+    state.idc.changed(Some(owner));
+}
+
+/// An instance that has used traffic.
+pub struct Metered {
+    pub id: String,
+    pub name: String,
+    pub used_bytes: i64,
+}
+
+/// The instances of this user whose traffic can start over, or why there are none.
+pub fn resettable(tx: &Tx<'_>, user_id: i64) -> AppResult<Result<Vec<Metered>, &'static str>> {
+    let all: Vec<Instance> = tx.list(
+        "WHERE i.user_id = ?1 ORDER BY i.created_at DESC, i.id",
+        &[user_id.into()],
+    )?;
+    if all.is_empty() {
+        return Ok(Err("你还没有云主机，用不上这张卡"));
+    }
+    let list: Vec<_> = all
+        .into_iter()
+        .filter(|i| i.status == Status::Active && !i.held && !i.expired(now()))
+        .filter(|i| i.size.traffic_gb.is_some() && i.traffic_used > 0)
+        .map(|i| Metered {
+            id: i.id,
+            name: i.name,
+            used_bytes: i.traffic_used,
+        })
+        .collect();
+    if list.is_empty() {
+        return Ok(Err("没有需要重置流量的云主机"));
+    }
+    Ok(Ok(list))
 }
 
 /// Deletes the machine and then the instance. With `forget` only the panel's side, for a

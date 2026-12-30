@@ -322,7 +322,7 @@ pub struct SubOrderView {
     pub checkout_url: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
-    /// Coupon used for this order, and how much it took off `amount_cents`'s list price.
+    /// Gift card used for this order, and how much it took off `amount_cents`'s list price.
     pub coupon_code: Option<String>,
     pub discount_cents: i64,
     /// Months bought; 0 for a plan sold for a fixed term.
@@ -339,94 +339,9 @@ pub struct CreateOrderReq {
     pub payment_provider: String,
     #[serde(default)]
     pub coupon_code: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct CouponView {
-    pub id: i64,
-    pub code: String,
-    pub name: String,
-    /// `percent` (value = percentage off) or `amount` (value = cents off)
-    pub kind: String,
-    pub value: i64,
-    /// An `amount` coupon takes `value` off every month instead of once per order.
-    pub per_month: bool,
-    /// Only the first this many months of an order are discounted; `None` means all.
-    pub max_months: Option<i64>,
-    /// `plans` or `servers`: which of the two shops takes it.
-    pub scope: String,
-    /// Empty means every plan.
-    pub plan_ids: Vec<i64>,
-    /// Products of virtual machines; empty means every one.
-    pub product_ids: Vec<i64>,
-    pub max_uses: Option<i64>,
-    pub per_user_limit: Option<i64>,
-    pub starts_at: Option<i64>,
-    pub expires_at: Option<i64>,
-    /// May be combined with a plan's discount for longer terms.
-    pub stackable: bool,
-    pub enabled: bool,
-    /// Pending and paid orders that used it.
-    pub used: i64,
-    pub created_at: i64,
-    pub updated_at: i64,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct SaveCouponReq {
-    pub code: String,
+    /// A gift card in the buyer's account, instead of a code.
     #[serde(default)]
-    pub name: String,
-    pub kind: String,
-    pub value: i64,
-    #[serde(default)]
-    pub per_month: bool,
-    #[serde(default)]
-    pub max_months: Option<i64>,
-    #[serde(default = "default_scope")]
-    pub scope: String,
-    #[serde(default)]
-    pub plan_ids: Vec<i64>,
-    #[serde(default)]
-    pub product_ids: Vec<i64>,
-    #[serde(default)]
-    pub max_uses: Option<i64>,
-    #[serde(default)]
-    pub per_user_limit: Option<i64>,
-    #[serde(default)]
-    pub starts_at: Option<i64>,
-    #[serde(default)]
-    pub expires_at: Option<i64>,
-    #[serde(default)]
-    pub stackable: bool,
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-}
-
-fn default_scope() -> String {
-    "plans".into()
-}
-
-#[derive(Debug, Deserialize)]
-pub struct QuoteCouponReq {
-    pub code: String,
-    pub plan_id: i64,
-    #[serde(default)]
-    pub months: Option<i64>,
-}
-
-/// What an order costs with a coupon.
-#[derive(Debug, Clone, Serialize)]
-pub struct CouponQuoteView {
-    pub code: String,
-    pub original_cents: i64,
-    pub discount_cents: i64,
-    pub amount_cents: i64,
-    /// Set when only the first this many months of the order are discounted.
-    pub only_months: Option<i64>,
-    /// The chosen term already has a discount this coupon does not combine with, so it
-    /// takes nothing off and an order cannot use it.
-    pub blocked_by_term: bool,
+    pub card_id: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

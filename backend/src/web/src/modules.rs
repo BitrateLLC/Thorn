@@ -3,6 +3,7 @@ pub mod announcements;
 pub mod balance;
 pub mod delivery;
 pub mod faqs;
+pub mod gifts;
 pub mod iam;
 pub mod idc;
 pub mod machines;

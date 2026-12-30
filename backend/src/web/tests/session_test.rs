@@ -427,7 +427,7 @@ async fn hashes_from_before_are_renewed_at_sign_in() {
     let sql = "SELECT password_hash FROM users WHERE username = 'alice'";
     let row = p.state.db.query_one(sql, &[]).unwrap().unwrap();
     let new = row.get_string(0).unwrap();
-    assert!(new.starts_with("$pbkdf2-sha256$600000$"), "{new}");
+    assert!(new.starts_with("$argon2id$"), "{new}");
     p.login("alice").await;
 }
 

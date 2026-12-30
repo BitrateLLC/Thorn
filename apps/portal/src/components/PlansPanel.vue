@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useToast } from '@thorn/ui/useToast'
-import type { PaymentProviderInfo, SubPlanView, UserSubscriptionView } from '@thorn/api/models'
+import type { GiftChoice, PaymentProviderInfo, SubPlanView, UserSubscriptionView } from '@thorn/api/models'
 import { subscriptionApi } from '@thorn/api/subscriptions'
 import { useI18n } from '@thorn/i18n'
 import { errorText, serverText } from '@thorn/i18n/server'
@@ -31,10 +31,10 @@ function choose(plan: SubPlanView) {
     else checkoutPlan.value = plan
 }
 
-async function buy(plan: SubPlanView, provider?: string, couponCode?: string, months?: number) {
+async function buy(plan: SubPlanView, provider?: string, card?: GiftChoice, months?: number) {
     orderingId.value = plan.id
     try {
-        const order = await subscriptionApi.createMyOrder(plan.id, provider, couponCode, months)
+        const order = await subscriptionApi.createMyOrder(plan.id, provider, card, months)
         // 在线支付：直接去支付平台的付款页，付完会回到「我的订单」
         if (order.status === 'pending' && order.checkout_url) {
             pushToast('info', t('portal.pay.redirecting'))
@@ -156,6 +156,6 @@ async function buy(plan: SubPlanView, provider?: string, couponCode?: string, mo
             :current="current"
             :submitting="orderingId !== null"
             @close="checkoutPlan = null"
-            @confirm="(provider, coupon, months) => checkoutPlan && buy(checkoutPlan, provider, coupon, months)" />
+            @confirm="(provider, card, months) => checkoutPlan && buy(checkoutPlan, provider, card, months)" />
     </template>
 </template>

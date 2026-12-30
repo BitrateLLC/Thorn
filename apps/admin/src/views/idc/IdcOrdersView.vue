@@ -61,7 +61,7 @@ const facts = (o: IdcOrderView) => [
     { label: '产品', value: o.title },
     { label: '金额', value: formatPrice(o.amount_cents, o.currency) },
     ...(o.coupon_code
-        ? [{ label: '优惠码', value: `${o.coupon_code}（减 ${formatPrice(o.discount_cents, o.currency)}）` }]
+        ? [{ label: '打折卡', value: `${o.coupon_code}（减 ${formatPrice(o.discount_cents, o.currency)}）` }]
         : []),
 ]
 

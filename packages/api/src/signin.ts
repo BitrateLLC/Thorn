@@ -167,8 +167,13 @@ export const signinApi = {
     passkeyOptions: () => post<PasskeyLoginOptions>('/api/v1/auth/passkey/options', {}, true),
     passkeyLogin: (body: PasskeyAssertion & { challenge_id: string; target: SigninTarget }) =>
         post<SigninReply>('/api/v1/auth/passkey/login', body, true),
-    externalStart: (code: string, target: SigninTarget) =>
-        post<StartView>(`/api/v1/auth/external/${encodeURIComponent(code)}/start`, { target }, true),
+    externalStart: async (code: string, target: SigninTarget) =>
+        post<StartView>(
+            `/api/v1/auth/external/${encodeURIComponent(code)}/start`,
+            { target },
+            true,
+            await captchaHeaders(),
+        ),
     externalWidget: (code: string, state: string, data: Record<string, unknown>) =>
         post<SigninReply>(`/api/v1/auth/external/${encodeURIComponent(code)}/widget`, { state, data }, true),
     handoff: (handoff: string) => post<SigninReply>('/api/v1/auth/handoff', { handoff }, true),

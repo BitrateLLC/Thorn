@@ -693,53 +693,134 @@ export interface SubOrderView {
     checkout_url: string | null
     created_at: number
     updated_at: number
-    /** 用了优惠码时的码与减免金额；amount_cents 已是减免后的实付金额 */
+    /** 用了打折卡时的卡与减免金额；amount_cents 已是减免后的实付金额 */
     coupon_code: string | null
     discount_cents: number
     /** 买了几个月；一次性套餐为 0 */
     months: number
 }
 
-export interface CouponView {
-    id: number
-    code: string
-    name: string
+export type GiftShop = 'plans' | 'servers'
+
+export interface GiftDiscount {
     /** percent：value 为折扣百分比；amount：value 为减免的分 */
-    kind: 'percent' | 'amount'
+    unit: 'percent' | 'amount'
     value: number
     /** amount 时：每个月都减，而不是整单减一次 */
     per_month: boolean
     /** 只优惠前几个月；为空表示买多久优惠多久 */
     max_months: number | null
     /** 用在哪：订阅套餐还是云主机 */
-    scope: 'plans' | 'servers'
+    scope: GiftShop
     /** 为空表示所有套餐 */
     plan_ids: number[]
     /** 云主机产品，为空表示所有产品 */
     product_ids: number[]
+    /** 可以和套餐的长期折扣同时使用 */
+    stackable: boolean
+}
+
+/** 礼品卡能做什么 */
+export type GiftEffect =
+    | ({ kind: 'discount' } & GiftDiscount)
+    | { kind: 'balance'; cents: number; currency: string }
+    | { kind: 'traffic_reset'; scope: GiftShop }
+
+/** 一批礼品卡 */
+export interface GiftView {
+    id: number
+    name: string
+    effect: GiftEffect
+    /** 通用码；一人一码的为空 */
+    code: string | null
     max_uses: number | null
     per_user_limit: number | null
     starts_at: number | null
     expires_at: number | null
-    /** 可以和套餐的长期折扣同时使用 */
-    stackable: boolean
     enabled: boolean
-    /** 待支付与已支付订单里用过它的次数 */
+    /** 一人一码的张数，不含作废的 */
+    issued: number
+    /** 已兑换，或者用在待支付、已支付的订单上 */
     used: number
     created_at: number
     updated_at: number
 }
 
-export type SaveCouponReq = Omit<CouponView, 'id' | 'used' | 'created_at' | 'updated_at'>
+export type SaveGiftReq = Omit<GiftView, 'id' | 'issued' | 'used' | 'created_at' | 'updated_at'> & {
+    /** 一人一码时生成几张，只在新建时用 */
+    count?: number
+}
 
-export interface CouponQuoteView {
+/** 新生成的卡，卡密只在这里出现一次 */
+export interface IssuedGiftsView {
+    gift: GiftView
+    codes: string[]
+}
+
+export type GiftCardState = 'unused' | 'held' | 'used' | 'void'
+
+export interface GiftCardView {
+    id: number
+    /** 卡密的最后几位 */
+    tail: string
+    /** held：存在某个用户的账户里 */
+    state: GiftCardState
+    username: string | null
+    used_at: number | null
+    created_at: number
+}
+
+export interface GiftUseView {
+    username: string
+    used_at: number
+    /** 打折卡用在哪笔订单 */
+    order_no: string | null
+    discount_cents: number
+    currency: string
+    target: string
+}
+
+export interface GiftPage<T> {
+    items: T[]
+    total: number
+    page_size: number
+}
+
+/** 兑换前看到的内容 */
+export interface GiftPreviewView {
+    effect: GiftEffect
+    expires_at: number | null
+    /** 重置流量时可以选的对象；套餐只有一个，id 为空 */
+    targets: { id: string; name: string; used_bytes: number }[]
+    /** 现在用不上的原因 */
+    problem: string | null
+}
+
+/** 存在账户里的打折卡 */
+export interface HeldGiftView {
+    id: number
+    label: string
+    effect: GiftDiscount
+    expires_at: number | null
+}
+
+export interface MyGiftsView {
+    held: HeldGiftView[]
+    redemptions: { id: number; effect: GiftEffect; target: string; created_at: number }[]
+}
+
+/** 结账时用哪张打折卡：输入的卡密，或者账户里的 */
+export type GiftChoice = { coupon_code?: string; card_id?: number }
+
+export interface GiftQuoteView {
+    /** 订单上怎么称呼这张卡 */
     code: string
     original_cents: number
     discount_cents: number
     amount_cents: number
     /** 只优惠了前几个月时，是几个月 */
     only_months: number | null
-    /** 所选时长已有长期折扣，而这个优惠码不能叠加：不减钱，下单也不能带上 */
+    /** 所选时长已有长期折扣，而这张卡不能叠加：不减钱，下单也不能带上 */
     blocked_by_term: boolean
 }
 
@@ -1454,7 +1535,7 @@ export interface IdcOrderView {
     created_at: number
     paid_at: number | null
     coupon_code: string | null
-    /** 优惠码减掉的 */
+    /** 打折卡减掉的 */
     discount_cents: number
     /** 付了款却没开通的原因 */
     problem: string
@@ -1470,6 +1551,7 @@ export interface BuyIdcReq {
     months: number
     payment_provider: string
     coupon_code?: string
+    card_id?: number
 }
 
 /** 可以升级到的产品 */

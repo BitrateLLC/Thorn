@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ModalShell from '@thorn/ui/ModalShell.vue'
 import ModuleHeader from '../../layout/ModuleHeader.vue'
-import CouponsPanel from '../../components/subscriptions/CouponsPanel.vue'
+import GiftsPanel from '../../components/subscriptions/GiftsPanel.vue'
 import TopupsPanel from '../../components/subscriptions/TopupsPanel.vue'
 import PlanDialog from '../../components/subscriptions/PlanDialog.vue'
 import Switch from '@thorn/ui/Switch.vue'
@@ -61,7 +61,7 @@ const orderView = computed<OrderView>(() => ORDER_VIEWS.find((v) => v === route.
 function setOrderView(view: OrderView) {
     void router.replace({ query: view === 'orders' ? {} : { view } })
 }
-const couponsPanel = ref<InstanceType<typeof CouponsPanel> | null>(null)
+const giftsPanel = ref<InstanceType<typeof GiftsPanel> | null>(null)
 
 /** 页面标题跟随当前二级页面 */
 const pageTitle = computed(() => {
@@ -97,7 +97,7 @@ const allUsers = ref<UserView[]>([])
 
 async function refreshAll() {
     loading.value = true
-    void couponsPanel.value?.reload()
+    void giftsPanel.value?.reload()
     void loadTopups()
     try {
         const [eps, pls, subs, ords, nodesRes, usersRes, machinesRes] = await Promise.allSettled([
@@ -781,11 +781,11 @@ const grantPlanOptions = computed(() =>
                     + 新增套餐
                 </button>
                 <button
-                    v-if="activeTab === 'coupons' && can('coupons:create')"
+                    v-if="activeTab === 'gifts' && giftsPanel?.mayCreate"
                     type="button"
                     class="btn btn-primary btn-xs h-7 min-h-7 px-3 text-[11.5px]"
-                    @click="couponsPanel?.openCreate()">
-                    + 新增优惠码
+                    @click="giftsPanel?.openCreate()">
+                    + 新增礼品卡
                 </button>
                 <button
                     v-if="activeTab === 'orders' && orderView === 'subscriptions' && can('orders:create')"
@@ -1081,7 +1081,7 @@ const grantPlanOptions = computed(() =>
             </section>
 
             <!-- TAB 3: 用户订阅 -->
-            <CouponsPanel v-else-if="activeTab === 'coupons'" ref="couponsPanel" :plans="plans" />
+            <GiftsPanel v-else-if="activeTab === 'gifts'" ref="giftsPanel" :plans="plans" />
 
             <!-- 订单管理：订单流水 / 用户订阅 两个视图 -->
             <div v-if="activeTab === 'orders'" class="glass-soft inline-flex w-fit gap-1 rounded-lg p-1">

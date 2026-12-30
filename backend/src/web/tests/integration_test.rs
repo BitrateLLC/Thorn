@@ -31,7 +31,7 @@ fn migrations_are_idempotent_and_persist_schema() {
     let expected = migrations_for(conn.kind());
     let first = run_migrations(&conn).expect("first migration run");
     assert_eq!(first.len(), expected.len());
-    assert_eq!(first.last().unwrap().version, 35);
+    assert_eq!(first.last().unwrap().version, 37);
 
     let second = run_migrations(&conn).expect("second migration run");
     assert_eq!(second.len(), expected.len());
@@ -1695,6 +1695,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
             months: None,
             payment_provider: "manual".into(),
             coupon_code: None,
+            card_id: None,
         },
     )
     .await
@@ -2023,6 +2024,7 @@ async fn subscriptions_relay_chain_rendering_and_mode_a_projection() {
                 months: None,
                 payment_provider: "manual".into(),
                 coupon_code: None,
+                card_id: None,
             },
         )
         .await
@@ -2635,6 +2637,7 @@ async fn admin_dashboard_aggregates_orders_users_and_traffic() {
                 months: None,
                 payment_provider: "manual".into(),
                 coupon_code: None,
+                card_id: None,
             },
         )
         .await
@@ -3623,7 +3626,7 @@ async fn register_user(app: &axum::Router, username: &str) -> (i64, String) {
 }
 
 #[tokio::test]
-async fn coupons_discount_orders_within_their_limits() {
+async fn shared_discounts_stay_within_their_limits() {
     use http::StatusCode;
 
     let conn = test_db();
@@ -3658,32 +3661,35 @@ async fn coupons_discount_orders_within_their_limits() {
     .await;
 
     // Codes are normalized; a bad percentage is refused; duplicates conflict.
-    let (status, coupon) = authed_call(
+    let (status, card) = authed_call(
         &app,
         "POST",
-        "/api/v1/subscriptions/coupons",
+        "/api/v1/gifts",
         &admin,
-        json!({ "code": " spring20 ", "kind": "percent", "value": 20,
+        common::shared_discount(
+            json!({ "code": " spring20 ", "unit": "percent", "value": 20,
                 "plan_ids": [pro["id"]], "max_uses": 2, "per_user_limit": 1 }),
+        ),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED, "{coupon}");
-    assert_eq!(coupon["code"], "SPRING20");
+    assert_eq!(status, StatusCode::CREATED, "{card}");
+    assert_eq!(card["gift"]["code"], "SPRING20");
+    assert_eq!(card["codes"], json!([]));
     let (status, _) = authed_call(
         &app,
         "POST",
-        "/api/v1/subscriptions/coupons",
+        "/api/v1/gifts",
         &admin,
-        json!({ "code": "BAD", "kind": "percent", "value": 120 }),
+        common::shared_discount(json!({ "code": "BAD", "unit": "percent", "value": 120 })),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = authed_call(
         &app,
         "POST",
-        "/api/v1/subscriptions/coupons",
+        "/api/v1/gifts",
         &admin,
-        json!({ "code": "spring20", "kind": "amount", "value": 100 }),
+        common::shared_discount(json!({ "code": "spring20", "unit": "amount", "value": 100 })),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
@@ -3696,7 +3702,7 @@ async fn coupons_discount_orders_within_their_limits() {
     let (status, quote) = authed_call(
         &app,
         "POST",
-        "/api/v1/portal/coupons/quote",
+        "/api/v1/portal/gifts/quote",
         &alice,
         json!({ "code": "spring20", "plan_id": pro["id"] }),
     )
@@ -3707,7 +3713,7 @@ async fn coupons_discount_orders_within_their_limits() {
     let (status, _) = authed_call(
         &app,
         "POST",
-        "/api/v1/portal/coupons/quote",
+        "/api/v1/portal/gifts/quote",
         &alice,
         json!({ "code": "SPRING20", "plan_id": lite["id"] }),
     )
@@ -3756,23 +3762,16 @@ async fn coupons_discount_orders_within_their_limits() {
     let (status, _) = order(carol.clone()).await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let (_, list) = authed_call(
-        &app,
-        "GET",
-        "/api/v1/subscriptions/coupons",
-        &admin,
-        Value::Null,
-    )
-    .await;
+    let (_, list) = authed_call(&app, "GET", "/api/v1/gifts", &admin, Value::Null).await;
     assert_eq!(list[0]["used"], 2);
 
-    // A coupon that takes the whole price makes a paid plan free, which activates it.
+    // A card that takes the whole price makes a paid plan free, which activates it.
     let (status, _) = authed_call(
         &app,
         "POST",
-        "/api/v1/subscriptions/coupons",
+        "/api/v1/gifts",
         &admin,
-        json!({ "code": "GIFT", "kind": "percent", "value": 100 }),
+        common::shared_discount(json!({ "code": "GIFT", "unit": "percent", "value": 100 })),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -3794,7 +3793,7 @@ async fn coupons_discount_orders_within_their_limits() {
     let (status, _) = authed_call(
         &app,
         "DELETE",
-        &format!("/api/v1/subscriptions/coupons/{id}"),
+        &format!("/api/v1/gifts/{id}"),
         &admin,
         Value::Null,
     )
@@ -3818,7 +3817,7 @@ async fn coupons_discount_orders_within_their_limits() {
     let (status, _) = authed_call(
         &app,
         "POST",
-        "/api/v1/portal/coupons/quote",
+        "/api/v1/portal/gifts/quote",
         &dave,
         json!({ "code": "spring20", "plan_id": pro["id"] }),
     )
@@ -6422,25 +6421,27 @@ async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
     let (status, _) = authed_call(&app, "POST", plans, &admin, bad).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    let (_, coupon) = authed_call(
+    let (_, card) = authed_call(
         &app,
         "POST",
-        "/api/v1/subscriptions/coupons",
+        "/api/v1/gifts",
         &admin,
-        json!({ "code": "HALF", "kind": "percent", "value": 50, "stackable": true }),
+        common::shared_discount(
+            json!({ "code": "HALF", "unit": "percent", "value": 50, "stackable": true }),
+        ),
     )
     .await;
-    assert_eq!(coupon["code"], "HALF");
-    assert_eq!(coupon["stackable"], true);
+    assert_eq!(card["gift"]["code"], "HALF");
+    assert_eq!(card["gift"]["effect"]["stackable"], true);
     let (_, plain) = authed_call(
         &app,
         "POST",
-        "/api/v1/subscriptions/coupons",
+        "/api/v1/gifts",
         &admin,
-        json!({ "code": "PLAIN", "kind": "percent", "value": 50 }),
+        common::shared_discount(json!({ "code": "PLAIN", "unit": "percent", "value": 50 })),
     )
     .await;
-    assert_eq!(plain["stackable"], false);
+    assert_eq!(plain["gift"]["effect"]["stackable"], false);
 
     let (alice_id, alice) = register_user(&app, "alice").await;
     let order =
@@ -6461,12 +6462,12 @@ async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
             .unwrap()
     };
 
-    // A coupon that does not stack works only on a term without a discount of its own.
+    // A card that does not stack works only on a term without a discount of its own.
     for (months, blocked, amount) in [(5, false, 2500), (6, true, 5400)] {
         let (status, quote) = authed_call(
             &app,
             "POST",
-            "/api/v1/portal/coupons/quote",
+            "/api/v1/portal/gifts/quote",
             &alice,
             json!({ "code": "plain", "plan_id": monthly["id"], "months": months }),
         )
@@ -6481,50 +6482,56 @@ async fn plans_sell_by_the_month_and_reset_traffic_on_schedule() {
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
-    // Months a coupon covers: the first one free, or an amount off every month.
+    // Months a card covers: the first one free, or an amount off every month.
     for (body, months, amount, only) in [
         (
-            json!({ "code": "FREE1", "kind": "percent", "value": 100, "max_months": 1 }),
+            json!({ "code": "FREE1", "unit": "percent", "value": 100, "max_months": 1 }),
             5,
             4000,
             json!(1),
         ),
         (
-            json!({ "code": "EACH", "kind": "amount", "value": 300, "per_month": true }),
+            json!({ "code": "EACH", "unit": "amount", "value": 300, "per_month": true }),
             5,
             3500,
             Value::Null,
         ),
         (
-            json!({ "code": "ONCE", "kind": "amount", "value": 300, "max_months": 1 }),
+            json!({ "code": "ONCE", "unit": "amount", "value": 300, "max_months": 1 }),
             5,
             4700,
             Value::Null,
         ),
         (
-            json!({ "code": "FREE12", "kind": "percent", "value": 100, "max_months": 12 }),
+            json!({ "code": "FREE12", "unit": "percent", "value": 100, "max_months": 12 }),
             12,
             0,
             Value::Null,
         ),
     ] {
-        let coupons = "/api/v1/subscriptions/coupons";
-        let (status, saved) = authed_call(&app, "POST", coupons, &admin, body.clone()).await;
+        let cards = "/api/v1/gifts";
+        let (status, saved) = authed_call(
+            &app,
+            "POST",
+            cards,
+            &admin,
+            common::shared_discount(body.clone()),
+        )
+        .await;
         assert_eq!(status, StatusCode::CREATED, "{saved}");
         let ask = json!({ "code": body["code"], "plan_id": monthly["id"], "months": months });
-        let (_, quote) =
-            authed_call(&app, "POST", "/api/v1/portal/coupons/quote", &alice, ask).await;
+        let (_, quote) = authed_call(&app, "POST", "/api/v1/portal/gifts/quote", &alice, ask).await;
         assert_eq!(quote["amount_cents"], amount, "{quote}");
         assert_eq!(quote["only_months"], only, "{quote}");
     }
 
-    // 8 months reach the 6-month discount; a stackable coupon comes off the discounted price.
+    // 8 months reach the 6-month discount; a stackable card comes off the discounted price.
     let (status, _) = order(json!({ "plan_id": monthly["id"] })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "the months are required");
     let (_, quote) = authed_call(
         &app,
         "POST",
-        "/api/v1/portal/coupons/quote",
+        "/api/v1/portal/gifts/quote",
         &alice,
         json!({ "code": "half", "plan_id": monthly["id"], "months": 8 }),
     )
@@ -6740,7 +6747,7 @@ async fn subscriptions_list_routes_in_the_order_admins_set() {
 }
 
 #[tokio::test]
-async fn coupon_codes_cannot_be_found_by_trying_them_out() {
+async fn gift_card_codes_cannot_be_found_by_trying_them_out() {
     use http::StatusCode;
 
     let conn = test_db();
@@ -6762,9 +6769,11 @@ async fn coupon_codes_cannot_be_found_by_trying_them_out() {
     let (status, _) = authed_call(
         &app,
         "POST",
-        "/api/v1/subscriptions/coupons",
+        "/api/v1/gifts",
         &admin,
-        json!({ "code": "REAL", "kind": "percent", "value": 20, "plan_ids": [] }),
+        common::shared_discount(
+            json!({ "code": "REAL", "unit": "percent", "value": 20, "plan_ids": [] }),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -6783,7 +6792,7 @@ async fn coupon_codes_cannot_be_found_by_trying_them_out() {
             authed_call(&app, "POST", uri, &token, body).await.0
         }
     };
-    const QUOTE: &str = "/api/v1/portal/coupons/quote";
+    const QUOTE: &str = "/api/v1/portal/gifts/quote";
     const ORDER: &str = "/api/v1/portal/orders";
 
     // Wrong codes count together wherever they are tried; right ones clear nothing.

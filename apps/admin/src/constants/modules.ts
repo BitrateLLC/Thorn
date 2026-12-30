@@ -146,9 +146,9 @@ export const MODULES: ModuleMeta[] = [
                 icon: ICONS.box,
             },
             {
-                id: 'coupons',
-                label: 'nav.coupons',
-                path: '/admin/subscriptions/coupons',
+                id: 'gifts',
+                label: 'nav.gifts',
+                path: '/admin/subscriptions/gifts',
                 permission: 'coupons:read',
                 icon: ICONS.tag,
             },

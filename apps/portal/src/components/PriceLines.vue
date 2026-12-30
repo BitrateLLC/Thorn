@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { useI18n } from '@thorn/i18n'
-import type { CouponQuoteView } from '@thorn/api/models'
+import type { GiftQuoteView } from '@thorn/api/models'
 import { discountText } from '@thorn/shared/utils/plan'
 import { formatPrice } from '@thorn/shared/utils/price'
 
-/** 价格怎么算出来的：原价、长期折扣、优惠码 */
+/** 价格怎么算出来的：原价、长期折扣、打折卡 */
 defineProps<{
     label: string
     price: { full: number; off: number; saved: number }
@@ -12,8 +12,8 @@ defineProps<{
     /** 按月付费时买几个月 */
     months: number | null
     currency: string
-    /** 用上的优惠码 */
-    coupon?: CouponQuoteView | null
+    /** 用上的打折卡 */
+    card?: GiftQuoteView | null
 }>()
 
 const { t, tn } = useI18n()
@@ -34,16 +34,16 @@ const { t, tn } = useI18n()
             <dt>{{ t('portal.checkout.termOff', { term: tn('portal.term.months', months), off: discountText(price.off) }) }}</dt>
             <dd class="num shrink-0 font-medium">−{{ formatPrice(price.saved, currency) }}</dd>
         </div>
-        <div v-if="coupon" class="flex items-baseline justify-between gap-4 text-success">
+        <div v-if="card" class="flex items-baseline justify-between gap-4 text-success">
             <dt class="min-w-0 truncate">
                 {{ t('portal.checkout.discount') }}
-                <span class="num ml-1 rounded bg-success/12 px-1.5 py-0.5 text-[12px]">{{ coupon.code }}</span>
-                <span v-if="coupon.only_months" class="ml-1.5 text-[13px]">
-                    {{ tn('portal.checkout.onlyMonths', coupon.only_months) }}
+                <span class="num ml-1 rounded bg-success/12 px-1.5 py-0.5 text-[12px]">{{ card.code }}</span>
+                <span v-if="card.only_months" class="ml-1.5 text-[13px]">
+                    {{ tn('portal.checkout.onlyMonths', card.only_months) }}
                 </span>
             </dt>
             <dd class="num shrink-0 font-medium">
-                −{{ formatPrice(coupon.discount_cents, currency) }}
+                −{{ formatPrice(card.discount_cents, currency) }}
             </dd>
         </div>
     </dl>

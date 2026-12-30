@@ -8,7 +8,7 @@ use crate::shared::tx::transaction;
 const ENTRIES_SHOWN: i64 = 100;
 const MOST_CENTS: i64 = 10_000_000_000;
 
-pub(super) fn checked_currency(raw: &str) -> AppResult<String> {
+pub fn checked_currency(raw: &str) -> AppResult<String> {
     let currency = raw.trim().to_ascii_uppercase();
     if (3..=8).contains(&currency.len()) && currency.bytes().all(|b| b.is_ascii_alphanumeric()) {
         Ok(currency)

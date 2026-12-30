@@ -65,20 +65,34 @@ impl SigninRepository {
             .map_err(|e| AppError::internal(format!("stored sign-in settings are invalid: {e}")))
     }
 
-    pub fn save_settings(&self, settings: &SigninSettings) -> AppResult<()> {
+    /// Saves `settings` and removes the links to every provider not in `keep_links`.
+    pub fn save_settings(&self, settings: &SigninSettings, keep_links: &[&str]) -> AppResult<()> {
         let raw = serde_json::to_string(settings).map_err(|e| AppError::internal(e.to_string()))?;
-        self.conn
-            .execute(
-                "INSERT INTO system_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-                &[
-                    SqlValue::from(SETTINGS_KEY),
-                    SqlValue::from(raw),
-                    SqlValue::from(Utc::now().timestamp()),
-                ],
+        let marks: Vec<String> = (1..=keep_links.len()).map(|n| format!("?{n}")).collect();
+        let unlink = if marks.is_empty() {
+            "DELETE FROM user_identities".to_string()
+        } else {
+            format!(
+                "DELETE FROM user_identities WHERE provider NOT IN ({})",
+                marks.join(", ")
             )
-            .map_err(db)?;
-        Ok(())
+        };
+        let keep: Vec<SqlValue> = keep_links.iter().map(|&c| SqlValue::from(c)).collect();
+        self.conn
+            .transaction(|tx| {
+                tx.execute(
+                    "INSERT INTO system_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                    &[
+                        SqlValue::from(SETTINGS_KEY),
+                        SqlValue::from(raw),
+                        SqlValue::from(Utc::now().timestamp()),
+                    ],
+                )?;
+                tx.execute(&unlink, &keep)?;
+                Ok(())
+            })
+            .map_err(db)
     }
 
     // ---- linked accounts ----

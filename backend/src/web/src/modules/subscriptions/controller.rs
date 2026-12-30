@@ -2,8 +2,8 @@ use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::modules::subscriptions::contracts::{
     ConfirmOrderReq, CreateOrderReq, ExtendSubscriptionsReq, GrantSubscriptionReq, PublicPlanView,
-    PublicRegionView, QuoteCouponReq, ReorderEndpointsReq, ResetTrafficReq, SaveCouponReq,
-    SetLimitsReq, UpdateSubscriptionReq, UpdateTemplateReq, UpsertEndpointReq, UpsertPlanReq,
+    PublicRegionView, ReorderEndpointsReq, ResetTrafficReq, SetLimitsReq, UpdateSubscriptionReq,
+    UpdateTemplateReq, UpsertEndpointReq, UpsertPlanReq,
 };
 use crate::modules::subscriptions::features;
 use crate::shared::errors::{AppError, AppResult};
@@ -89,15 +89,6 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/api/v1/subscriptions/users/{user_id}/preview",
             get(admin_preview_subscription),
-        )
-        .route("/api/v1/portal/coupons/quote", post(portal_quote_coupon))
-        .route(
-            "/api/v1/subscriptions/coupons",
-            get(admin_list_coupons).post(admin_create_coupon),
-        )
-        .route(
-            "/api/v1/subscriptions/coupons/{id}",
-            put(admin_update_coupon).delete(admin_delete_coupon),
         )
         .route("/api/v1/subscriptions/orders", get(admin_list_orders))
         .route(
@@ -490,59 +481,6 @@ async fn admin_preview_subscription(
         q.mode.as_deref(),
         raw,
     )?))
-}
-
-async fn portal_quote_coupon(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-    Json(req): Json<QuoteCouponReq>,
-) -> AppResult<impl IntoResponse> {
-    principal.require_portal("portal:read", "portal")?;
-    Ok(Json(features::quote_coupon(
-        &state,
-        principal.user.id,
-        req,
-    )?))
-}
-
-async fn admin_list_coupons(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-) -> AppResult<impl IntoResponse> {
-    principal.require_admin("coupons:read", "coupons")?;
-    Ok(Json(features::list_coupons(&state)?))
-}
-
-async fn admin_create_coupon(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-    Json(req): Json<SaveCouponReq>,
-) -> AppResult<impl IntoResponse> {
-    principal.require_admin("coupons:create", "coupons")?;
-    Ok((
-        StatusCode::CREATED,
-        Json(features::create_coupon(&state, req)?),
-    ))
-}
-
-async fn admin_update_coupon(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-    Path(id): Path<i64>,
-    Json(req): Json<SaveCouponReq>,
-) -> AppResult<impl IntoResponse> {
-    principal.require_admin("coupons:update", "coupons")?;
-    Ok(Json(features::update_coupon(&state, id, req)?))
-}
-
-async fn admin_delete_coupon(
-    State(state): State<AppState>,
-    principal: AuthPrincipal,
-    Path(id): Path<i64>,
-) -> AppResult<impl IntoResponse> {
-    principal.require_admin("coupons:delete", "coupons")?;
-    features::delete_coupon(&state, id)?;
-    Ok(Json(json!({ "deleted": true, "id": id })))
 }
 
 async fn admin_list_orders(

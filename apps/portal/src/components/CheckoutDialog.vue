@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { PaymentProviderInfo, SubPlanView, UserSubscriptionView } from '@thorn/api/models'
+import type { GiftChoice, PaymentProviderInfo, SubPlanView, UserSubscriptionView } from '@thorn/api/models'
 import { subscriptionApi } from '@thorn/api/subscriptions'
 import { useI18n } from '@thorn/i18n'
 import { formatBytes } from '@thorn/shared/utils/format'
@@ -12,14 +12,14 @@ import {
 } from '@thorn/shared/utils/plan'
 import { toMbps } from '@thorn/shared/utils/limits'
 import CheckoutFrame from './CheckoutFrame.vue'
-import CouponField from './CouponField.vue'
+import DiscountField from './DiscountField.vue'
 import PriceLines from './PriceLines.vue'
 import ProviderPicker from './ProviderPicker.vue'
 import TermPicker from './TermPicker.vue'
-import { useCoupon } from './useCoupon'
+import { useDiscount } from './useDiscount'
 import { usePayment } from '../usePayment'
 
-/** 确认订单：左边是买到什么，右边选时长、支付方式，用优惠码，底部是应付金额。真正下单由外层处理（confirm）。 */
+/** 确认订单：左边是买到什么，右边选时长、支付方式，用打折卡，底部是应付金额。真正下单由外层处理（confirm）。 */
 const props = defineProps<{
     /** 要购买的付费套餐；null 表示没打开 */
     plan: SubPlanView | null
@@ -30,7 +30,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
     (e: 'close'): void
-    (e: 'confirm', provider: string, couponCode?: string, months?: number): void
+    (e: 'confirm', provider: string, card?: GiftChoice, months?: number): void
 }>()
 
 const { t, tn, locale } = useI18n()
@@ -136,12 +136,14 @@ watch(
     () => (months.value = props.plan?.billing.month_options[0] ?? 1),
     { immediate: true },
 )
-const coupon = useCoupon({
+const card = useDiscount({
     item: () => props.plan?.id,
+    shop: 'plans',
+    offer: () => props.plan?.id,
     months: () => months.value,
-    quote: (code) => subscriptionApi.quoteCoupon(code, props.plan!.id, monthly.value ? months.value : undefined),
+    quote: (chosen) => subscriptionApi.quoteGift(chosen, props.plan!.id, monthly.value ? months.value : undefined),
 })
-const { applied, applying } = coupon
+const { applied, applying, choice } = card
 
 const total = computed(() => applied.value?.amount_cents ?? price.value.amount)
 const { provider, choices, selected, submitLabel } = usePayment({
@@ -154,8 +156,8 @@ const canSubmit = computed(() => !applying.value && !props.submitting && (total.
 
 function submit() {
     if (!canSubmit.value) return
-    if (coupon.pending()) return
-    emit('confirm', provider.value, applied.value?.code, monthly.value ? months.value : undefined)
+    if (card.pending()) return
+    emit('confirm', provider.value, choice.value, monthly.value ? months.value : undefined)
 }
 </script>
 
@@ -186,7 +188,7 @@ function submit() {
 
             <ProviderPicker v-if="total > 0" v-model="provider" :providers="choices" />
 
-            <CouponField :coupon="coupon" :submitting="submitting" />
+            <DiscountField :card="card" :currency="plan.currency" :submitting="submitting" />
 
             <PriceLines
                 :label="t('portal.checkout.price')"
@@ -194,7 +196,7 @@ function submit() {
                 :unit-cents="plan.price_cents"
                 :months="monthly ? months : null"
                 :currency="plan.currency"
-                :coupon="applied" />
+                :card="applied" />
         </template>
     </CheckoutFrame>
 </template>

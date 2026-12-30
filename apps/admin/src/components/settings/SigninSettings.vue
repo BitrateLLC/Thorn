@@ -114,7 +114,7 @@ function toggle(p: ProviderConfigView, enabled: boolean) {
 async function remove(p: ProviderConfigView) {
     const ok = await confirm({
         title: `删除登录方式「${p.name}」？`,
-        body: '已经绑定它的用户不能再用它登录。只想暂停可以改为停用。',
+        body: '所有用户与它的绑定会一起删除，重新添加后需要重新绑定。只想暂停可以改为停用。',
         action: '删除',
         danger: true,
     })

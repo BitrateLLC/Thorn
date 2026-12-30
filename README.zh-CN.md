@@ -79,7 +79,7 @@ Thorn/
 ├── .github/workflows/
 │   ├── ci.yml                        # 手动 workflow_dispatch 全量校验
 │   └── release.yml                   # v* 标签发布：多架构 Docker 镜像 + Release 全产物
-├── LICENSE                           # GNU GPL-3.0-or-later
+├── LICENSE                           # GNU GPL-3.0-only
 ├── README.md
 └── README.zh-CN.md
 ```
@@ -237,4 +237,4 @@ Agent 上线后，在面板中新增、修改、启停或删除节点均会自�
 
 ## 开源协议
 
-本项目基于 **GNU General Public License v3.0 or later（`GPL-3.0-or-later`）** 协议开源，详见 [LICENSE](./LICENSE)。
+本项目基于 **GNU General Public License v3.0（`GPL-3.0-only`）** 协议开源，详见 [LICENSE](./LICENSE)。

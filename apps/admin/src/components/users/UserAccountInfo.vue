@@ -30,7 +30,7 @@ const facts = computed(() => [
     },
 ])
 
-/** 登录方式被管理员删掉后就没有名称了，显示它的代码 */
+/** 找不到对应的登录方式时没有名称，显示它的代码 */
 const providerName = (i: IdentityView) => i.provider_name || i.provider
 </script>
 

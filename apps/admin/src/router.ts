@@ -100,11 +100,13 @@ export const routes: RouteRecordRaw[] = [
                 meta: { module: 'subscriptions', child: 'plans', permission: 'plans:read' },
             },
             {
-                path: 'subscriptions/coupons',
-                name: 'admin-sub-coupons',
+                path: 'subscriptions/gifts',
+                name: 'admin-sub-gifts',
                 component: SubscriptionsView,
-                meta: { module: 'subscriptions', child: 'coupons', permission: 'coupons:read' },
+                meta: { module: 'subscriptions', child: 'gifts', permission: 'coupons:read' },
             },
+            // 优惠码已并入礼品卡
+            { path: 'subscriptions/coupons', redirect: '/admin/subscriptions/gifts' },
             {
                 path: 'subscriptions/orders',
                 name: 'admin-sub-orders',

@@ -8,13 +8,13 @@ use super::instances::{Caller, NewInstance, checked_keys, insert, instance_name,
 use super::{Idc, jobs, now, provision};
 use crate::AppState;
 use crate::modules::balance::{self, ledger};
+use crate::modules::gifts::Choice;
+use crate::modules::gifts::contracts::{QuoteView, Shop};
+use crate::modules::gifts::discount::{self, Item};
 use crate::modules::payments::features::{
     FREE_CHANNEL, ResolvedChannel, resolve_channel, start_checkout,
 };
 use crate::modules::payments::gateway::Invoice;
-use crate::modules::subscriptions::contracts::CouponQuoteView;
-use crate::modules::subscriptions::features::{Item, ItemKind, apply_coupon, quote_item};
-use crate::modules::subscriptions::repositories::{OrderCoupon, coupon_used_up};
 use crate::modules::subscriptions::terms::{self, PlanBilling};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::generate_order_no;
@@ -36,7 +36,7 @@ struct NewOrder<'a> {
     amount_cents: i64,
     currency: String,
     config: OrderConfig,
-    /// What the amount comes from, where coupons are taken.
+    /// What the amount comes from, where discounts are taken.
     offer: Option<Offer>,
 }
 
@@ -51,7 +51,7 @@ struct Offer {
 impl Offer {
     fn item(&self) -> Item<'_> {
         Item {
-            kind: ItemKind::Server,
+            shop: Shop::Servers,
             id: self.product_id,
             price_cents: self.price_cents,
             billing: &self.billing,
@@ -214,8 +214,8 @@ pub async fn buy(state: &AppState, user: &UserEntity, req: BuyReq) -> AppResult<
             offer: Some(offer),
         })
     };
-    let coupon = req.coupon_code.as_deref();
-    place(state, user, &req.payment_provider, coupon, make).await
+    let choice = Choice::of(req.coupon_code.as_deref(), req.card_id);
+    place(state, user, &req.payment_provider, choice, make).await
 }
 
 pub async fn renew(
@@ -246,8 +246,8 @@ pub async fn renew(
             offer: Some(offer),
         })
     };
-    let coupon = req.coupon_code.as_deref();
-    place(state, user, &req.payment_provider, coupon, make).await
+    let choice = Choice::of(req.coupon_code.as_deref(), req.card_id);
+    place(state, user, &req.payment_provider, choice, make).await
 }
 
 /// Pays the next term from the balance. `Ok(Err(cents))` if it costs more than there is.
@@ -269,12 +269,13 @@ pub(super) async fn renew_from_balance(
         months,
         payment_provider: balance::CHANNEL.into(),
         coupon_code: None,
+        card_id: None,
     };
     renew(state, user, &instance.id, req).await?;
     Ok(Ok(()))
 }
 
-pub fn quote(state: &AppState, user: &UserEntity, req: QuoteReq) -> AppResult<CouponQuoteView> {
+pub fn quote(state: &AppState, user: &UserEntity, req: QuoteReq) -> AppResult<QuoteView> {
     let offer = state
         .idc
         .tx(|tx| match (&req.instance_id, req.product_id) {
@@ -283,7 +284,8 @@ pub fn quote(state: &AppState, user: &UserEntity, req: QuoteReq) -> AppResult<Co
             (None, None) => Err(AppError::bad_request("缺少产品或云主机")),
         })?;
     let months = offer.billing.check_months(Some(req.months))?;
-    quote_item(state, user.id, &offer.item(), months, &req.code)
+    let choice = Choice::of(req.code.as_deref(), req.card_id);
+    discount::quote_item(state, user.id, &offer.item(), months, choice)
 }
 
 // ---- Upgrades ----
@@ -459,17 +461,17 @@ async fn place<'a>(
     state: &AppState,
     user: &UserEntity,
     provider: &str,
-    coupon_code: Option<&str>,
+    choice: Option<Choice<'_>>,
     make: impl Fn(&Tx<'_>) -> AppResult<NewOrder<'a>>,
 ) -> AppResult<OrderView> {
     let idc = &state.idc;
     // The channel depends on the currency, and looking it up reads the same database.
     let draft = idc.tx(&make)?;
-    let coupon = match &draft.offer {
-        Some(offer) => apply_coupon(state, user.id, &offer.item(), draft.months, coupon_code)?,
+    let gift = match &draft.offer {
+        Some(offer) => discount::apply(state, user.id, &offer.item(), draft.months, choice)?,
         None => None,
     };
-    let discount = coupon.as_ref().map_or(0, |(_, off)| *off);
+    let discount = gift.as_ref().map_or(0, |g| g.off_cents);
     let chosen = provider.trim().to_ascii_lowercase();
     let costs = draft.amount_cents > discount;
     let from_balance = costs && chosen == balance::CHANNEL;
@@ -500,24 +502,17 @@ async fn place<'a>(
                 "待支付订单过多，请先支付或取消已有订单",
             ));
         }
-        let used = coupon.as_ref().map(|(c, off)| OrderCoupon {
-            id: c.id,
-            code: &c.code,
-            discount_cents: *off,
-            max_uses: c.max_uses,
-            per_user_limit: c.per_user_limit,
-        });
-        if let Some(used) = &used
-            && let Some(why) = coupon_used_up(tx.0, used, user.id).map_err(AppError::from_db)?
+        if let Some(gift) = &gift
+            && let Some(why) = gift.limits.refusal(tx, user.id)?
         {
             return Err(AppError::conflict(why));
         }
         tx.insert(
             "INSERT INTO idc.orders (order_no, user_id, username, kind, product_id, instance_id,
                  title, months, amount_cents, currency, provider, status, config_json,
-                 created_at, updated_at, coupon_id, coupon_code, discount_cents)
+                 created_at, updated_at, coupon_id, coupon_code, discount_cents, gift_card_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending', ?12, ?13, ?13,
-                 ?14, ?15, ?16)",
+                 ?14, ?15, ?16, ?17)",
             &[
                 order_no.as_str().into(),
                 user.id.into(),
@@ -532,9 +527,10 @@ async fn place<'a>(
                 code.into(),
                 json(&new.config),
                 now().into(),
-                used.as_ref().map(|c| c.id).into(),
-                used.as_ref().map(|c| c.code.to_string()).into(),
+                gift.as_ref().map(|g| g.limits.batch_id).into(),
+                gift.as_ref().map(|g| g.label.clone()).into(),
                 discount.into(),
+                gift.as_ref().and_then(|g| g.limits.card_id).into(),
             ],
         )?;
         let order = require(tx, &order_no)?;

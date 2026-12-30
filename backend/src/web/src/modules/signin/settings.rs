@@ -148,7 +148,19 @@ pub fn update_settings(state: &AppState, mut req: SigninSettings) -> AppResult<S
             }
         }
     }
-    state.signin.repo.save_settings(&req)?;
+    // Links go with their provider: another one may take its code later, and the same id
+    // there can be someone else's.
+    let kept: Vec<&str> = req
+        .providers
+        .iter()
+        .filter(|p| {
+            old.providers
+                .iter()
+                .any(|o| o.code == p.code && o.kind == p.kind)
+        })
+        .map(|p| p.code.as_str())
+        .collect();
+    state.signin.repo.save_settings(&req, &kept)?;
     Ok(to_view(state, req))
 }
 

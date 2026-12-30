@@ -21,6 +21,7 @@ import TicketsPanel from '../components/TicketsPanel.vue'
 import PlansPanel from '../components/PlansPanel.vue'
 import SubscriptionPanel from '../components/SubscriptionPanel.vue'
 import { useAnnouncements } from '../useAnnouncements'
+import { loadGifts } from '../gifts'
 import { loadBalance } from '../usePayment'
 import { useAuth } from '@thorn/shared/useAuth'
 import { siteName } from '@thorn/i18n/site'
@@ -108,6 +109,7 @@ async function loadOrders() {
         myIdcApi.orders(),
         myBalanceApi.topups(),
         loadBalance(),
+        loadGifts(),
     ])
     orders.value = plan
     serverOrders.value = server
