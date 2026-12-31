@@ -173,6 +173,9 @@ pub struct SendEmailCodeReq {
 #[derive(Debug, Deserialize)]
 pub struct BindEmailCodeReq {
     pub email: String,
+    /// The user's password or two-step code; see `signin::confirm`.
+    #[serde(default)]
+    pub proof: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -199,7 +202,7 @@ pub struct SetupReq {
     #[serde(default)]
     pub email: String,
     pub password: String,
-    /// Required only when the server sets `THORN_SETUP_TOKEN`.
+    /// See [`crate::AppState::setup_token`].
     #[serde(default)]
     pub setup_token: String,
 }
@@ -224,7 +227,7 @@ pub struct AuthConfigView {
     pub allow_register: bool,
     /// No account exists yet: the UI must run first-run setup before anything else.
     pub needs_setup: bool,
-    /// First-run setup must present `THORN_SETUP_TOKEN`.
+    /// First-run setup must present the setup token.
     pub setup_token_required: bool,
     pub setup_min_password_len: usize,
     /// Site mail is on: passwords can be reset by email and email changes are confirmed.

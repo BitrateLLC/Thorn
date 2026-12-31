@@ -334,10 +334,12 @@ async fn system_mails_use_their_template_and_the_log_keeps_no_codes() {
     panel.register("alice", "alice@example.com").await;
     let reset = || async {
         let body = json!({ "purpose": "reset", "account": "alice" });
+        let before = panel.mails.lock().unwrap().len();
         let (status, body) = panel
             .call_as("", "POST", "/api/v1/auth/email-code", body)
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
+        smtp::arrived(&panel.mails, before + 1).await;
         panel.sql("UPDATE email_codes SET created_at = created_at - 120");
         smtp::text(panel.mails.lock().unwrap().last().unwrap())
     };

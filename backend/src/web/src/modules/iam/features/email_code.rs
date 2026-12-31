@@ -123,21 +123,16 @@ fn settings_with_mail(state: &AppState) -> AppResult<NotificationSettings> {
     Ok(settings)
 }
 
-/// Finds the account a reset is for: by username, or by email when exactly one
-/// account uses it. `None` when there is no such account or it cannot receive mail.
-fn reset_target(state: &AppState, account: &str) -> AppResult<Option<UserEntity>> {
+/// Finds the account a code is for: by username, or by email when exactly one account uses
+/// it. `None` when there is no such account or it cannot receive mail.
+fn code_target(state: &AppState, account: &str) -> AppResult<Option<UserEntity>> {
     let account = account.trim();
     if account.is_empty() {
         return Err(AppError::bad_request("请填写用户名或邮箱"));
     }
     let user = if account.contains('@') {
         let mut users = state.iam.get_users_by_email(account)?;
-        if users.len() > 1 {
-            return Err(AppError::bad_request(
-                "该邮箱绑定了多个账户，请改用用户名找回",
-            ));
-        }
-        users.pop()
+        if users.len() == 1 { users.pop() } else { None }
     } else {
         state
             .iam
@@ -146,14 +141,24 @@ fn reset_target(state: &AppState, account: &str) -> AppResult<Option<UserEntity>
     Ok(user.filter(|u| u.enabled && !u.email.trim().is_empty()))
 }
 
-/// Checks the send limits, then records and mails a new code.
+fn check_ip_limit(state: &AppState, ip: &str, now: i64) -> AppResult<()> {
+    if state.iam.count_email_codes_from(ip, now - 3600)? >= MAX_PER_IP_HOURLY {
+        return Err(AppError::too_many_requests(
+            "请求验证码过于频繁，请稍后再试",
+        ));
+    }
+    Ok(())
+}
+
+/// Checks the send limits, then records and mails a new code. `client_ip` is `None` when
+/// the request was already counted against its address.
 async fn issue(
     state: &AppState,
     settings: &NotificationSettings,
     purpose: CodePurpose,
     email: &str,
     user_id: Option<i64>,
-    client_ip: &str,
+    client_ip: Option<&str>,
 ) -> AppResult<EmailCodeSentView> {
     let now = Utc::now().timestamp();
     let iam = &state.iam;
@@ -170,10 +175,8 @@ async fn issue(
             "该邮箱请求验证码过于频繁，请一小时后再试",
         ));
     }
-    if iam.count_email_codes_from(client_ip, now - 3600)? >= MAX_PER_IP_HOURLY {
-        return Err(AppError::too_many_requests(
-            "请求验证码过于频繁，请稍后再试",
-        ));
+    if let Some(ip) = client_ip {
+        check_ip_limit(state, ip, now)?;
     }
 
     let code = format!("{:06}", rand::rng().random_range(0..1_000_000u32));
@@ -182,7 +185,7 @@ async fn issue(
         email,
         user_id,
         &code_hash(purpose, email, &code),
-        client_ip,
+        client_ip.unwrap_or(""),
         now,
         now + CODE_TTL_SECS,
     )?;
@@ -238,11 +241,19 @@ pub async fn send_email_code(
             if state.iam.email_in_use(&email, None)? {
                 return Err(AppError::conflict("该邮箱已被其他账户使用"));
             }
-            issue(state, &settings, CodePurpose::Register, &email, None, ip).await
+            issue(
+                state,
+                &settings,
+                CodePurpose::Register,
+                &email,
+                None,
+                Some(ip),
+            )
+            .await
         }
         "reset" => {
             let settings = settings_with_mail(state)?;
-            send_to_account(state, &settings, CodePurpose::Reset, &req.account, ip).await
+            send_to_account(state, settings, CodePurpose::Reset, &req.account, ip)
         }
         other => Err(AppError::bad_request(format!(
             "unknown code purpose '{other}' (expected 'register' or 'reset')"
@@ -250,48 +261,48 @@ pub async fn send_email_code(
     }
 }
 
-const SENT_IF_EXISTS: &str = "如果该账户存在且绑定了邮箱，验证码已发送";
+const SENT_IF_EXISTS: &str =
+    "如果该账户存在且绑定了邮箱，验证码已发送。邮箱绑定了多个账户时请改用用户名";
 
-/// A code to the email of `account` (a username or an email). Answers the same whether
-/// or not there is such an account, so this cannot be used to find out which exist.
-async fn send_to_account(
+/// A code to the email of `account` (a username or an email). Answers the same, and as
+/// fast, whether or not there is such an account, so this cannot be used to find out which
+/// exist. That goes for a code that was not sent too: the log has the reason.
+fn send_to_account(
     state: &AppState,
-    settings: &NotificationSettings,
+    settings: NotificationSettings,
     purpose: CodePurpose,
     account: &str,
     ip: &str,
 ) -> AppResult<EmailCodeSentView> {
-    match reset_target(state, account)? {
-        Some(user) => {
+    let target = code_target(state, account)?;
+    let now = Utc::now().timestamp();
+    check_ip_limit(state, ip, now)?;
+    state
+        .iam
+        .insert_email_code(purpose.as_str(), "", None, "", ip, now, now)?;
+    if let Some(user) = target {
+        let state = state.clone();
+        tokio::spawn(async move {
             let email = user.email.trim().to_ascii_lowercase();
-            let sent = issue(state, settings, purpose, &email, Some(user.id), ip).await?;
-            // Not the masked address: that would tell who has an account.
-            Ok(EmailCodeSentView {
-                message: SENT_IF_EXISTS.to_string(),
-                ..sent
-            })
-        }
-        None => {
-            // Still counts against the per-IP limit, like a real send.
-            let now = Utc::now().timestamp();
-            if state.iam.count_email_codes_from(ip, now - 3600)? >= MAX_PER_IP_HOURLY {
-                return Err(AppError::too_many_requests(
-                    "请求验证码过于频繁，请稍后再试",
-                ));
+            if let Err(e) = issue(&state, &settings, purpose, &email, Some(user.id), None).await {
+                tracing::info!(
+                    event = "iam.code_not_sent",
+                    purpose = purpose.as_str(),
+                    username = %user.username,
+                    reason = %e,
+                    "no verification code was sent"
+                );
             }
-            state
-                .iam
-                .insert_email_code(purpose.as_str(), "", None, "", ip, now, now)?;
-            Ok(EmailCodeSentView {
-                message: SENT_IF_EXISTS.to_string(),
-                cooldown: RESEND_COOLDOWN_SECS,
-            })
-        }
+        });
     }
+    Ok(EmailCodeSentView {
+        message: SENT_IF_EXISTS.to_string(),
+        cooldown: RESEND_COOLDOWN_SECS,
+    })
 }
 
 /// A code for signing in without a password, mailed to the account.
-pub async fn send_login_code(
+pub fn send_login_code(
     state: &AppState,
     account: &str,
     client_ip: Option<&str>,
@@ -299,24 +310,40 @@ pub async fn send_login_code(
     let settings = settings_with_mail(state)?;
     send_to_account(
         state,
-        &settings,
+        settings,
         CodePurpose::Login,
         account,
         client_ip.unwrap_or("unknown"),
     )
-    .await
+}
+
+/// The account a code was mailed to, using the code up. Every wrong code gets the same
+/// answer: tries left would tell that the account exists.
+fn redeem(
+    state: &AppState,
+    purpose: CodePurpose,
+    account: &str,
+    code: &str,
+) -> AppResult<UserEntity> {
+    if !mail_enabled(state) {
+        return Err(AppError::bad_request("站点未开启邮件发送，请联系管理员"));
+    }
+    if code.trim().is_empty() {
+        return Err(AppError::bad_request("请填写邮箱验证码"));
+    }
+    let invalid = || AppError::bad_request("验证码不正确或已过期，请重新获取");
+    let user = code_target(state, account)?.ok_or_else(invalid)?;
+    consume_email_code(state, purpose, &user.email, Some(user.id), code).map_err(|e| match e {
+        AppError::BadRequest(_) => invalid(),
+        other => other,
+    })?;
+    state.iam.mark_email_verified(user.id, &user.email)?;
+    Ok(user)
 }
 
 /// The account a sign-in code was mailed to, using the code up.
 pub fn verify_login_code(state: &AppState, account: &str, code: &str) -> AppResult<UserEntity> {
-    if !mail_enabled(state) {
-        return Err(AppError::bad_request("站点未开启邮件发送，请联系管理员"));
-    }
-    let user = reset_target(state, account)?
-        .ok_or_else(|| AppError::bad_request("验证码不正确或已过期，请重新获取"))?;
-    consume_email_code(state, CodePurpose::Login, &user.email, Some(user.id), code)?;
-    state.iam.mark_email_verified(user.id, &user.email)?;
-    Ok(user)
+    redeem(state, CodePurpose::Login, account, code)
 }
 
 /// Signed in: a code sent to the new address the user wants to bind.
@@ -341,7 +368,7 @@ pub async fn send_bind_code(
         CodePurpose::Bind,
         &email,
         Some(principal.user.id),
-        client_ip.unwrap_or("unknown"),
+        Some(client_ip.unwrap_or("unknown")),
     )
     .await
 }
@@ -388,25 +415,15 @@ pub fn consume_email_code(
     Ok(())
 }
 
-/// Sets a new password with a code mailed to the account, and signs it out everywhere.
+/// Sets a new password with a code mailed to the account, signs it out everywhere and
+/// removes its passkeys: someone else may have added one.
 pub fn reset_password(state: &AppState, req: ResetPasswordReq) -> AppResult<()> {
-    if !mail_enabled(state) {
-        return Err(AppError::bad_request("站点未开启邮件发送，请联系管理员"));
-    }
     validate_password(&req.password)?;
-    let user = reset_target(state, &req.account)?
-        .ok_or_else(|| AppError::bad_request("验证码不正确或已过期，请重新获取"))?;
-    consume_email_code(
-        state,
-        CodePurpose::Reset,
-        &user.email,
-        Some(user.id),
-        &req.code,
-    )?;
-    state.iam.mark_email_verified(user.id, &user.email)?;
+    let user = redeem(state, CodePurpose::Reset, &req.account, &req.code)?;
     state
         .iam
         .set_password(user.id, &hash_password(&req.password))?;
+    state.iam.delete_passkeys_for_user(user.id)?;
     state.iam.delete_sessions_for_user(user.id)?;
     tracing::info!(
         event = "iam.password_reset",

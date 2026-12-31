@@ -14,16 +14,6 @@ static SETUP_LOCK: Mutex<()> = Mutex::new(());
 /// Minimum length of the first administrator's password.
 pub const SETUP_MIN_PASSWORD_LEN: usize = 8;
 
-/// Optional `THORN_SETUP_TOKEN`: when set, first-run setup must present it, so a panel
-/// that is reachable from the internet before its owner opens it cannot be claimed by
-/// someone else.
-pub(super) fn setup_token() -> Option<String> {
-    std::env::var("THORN_SETUP_TOKEN")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
-
 /// Whether the panel still has no account and is waiting for first-run setup.
 pub fn needs_setup(state: &AppState) -> AppResult<bool> {
     Ok(state.iam.count_users()? == 0)
@@ -43,7 +33,7 @@ pub fn setup_admin(
     if !needs_setup(state)? {
         return Err(AppError::conflict("面板已完成初始化，请直接登录"));
     }
-    if let Some(expected) = setup_token() {
+    if let Some(expected) = &state.setup_token {
         let rate_key = format!("setup:{}", client_ip.unwrap_or("unknown"));
         if !state.login_limiter.attempt(&rate_key) {
             return Err(AppError::too_many_requests("尝试次数过多，请稍后再试"));

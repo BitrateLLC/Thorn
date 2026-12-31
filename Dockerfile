@@ -32,7 +32,11 @@ FROM debian:bookworm-slim AS runtime-base
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libsqlite3-0 tzdata \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /data
+    && groupadd --gid 10001 thorn \
+    && useradd --uid 10001 --gid thorn --no-create-home --home-dir /data --shell /usr/sbin/nologin thorn \
+    && install -d -o thorn -g thorn /data
+# 面板以 thorn 用户运行；入口脚本先把旧镜像用 root 写的数据卷改成它的
+COPY --chmod=0755 docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
 WORKDIR /data
 # 数据库：默认 SQLite（文件在 /data 卷里）；改用 PostgreSQL 时设
 # THORN_DB_TYPE=postgres 和 THORN_DATABASE_URL=postgres://user:pass@host:5432/thorn
@@ -43,7 +47,7 @@ ENV THORN_BIND=0.0.0.0:8080 \
     RUST_LOG=thorn_web=info,thorn_data=info,tower_http=warn
 VOLUME ["/data"]
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/thorn-panel"]
+ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 
 # ---- Fast multi-arch CI target using prebuilt embedded binaries ----
 FROM runtime-base AS runtime-prebuilt

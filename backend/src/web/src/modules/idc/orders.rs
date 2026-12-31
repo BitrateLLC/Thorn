@@ -8,9 +8,9 @@ use super::instances::{Caller, NewInstance, checked_keys, insert, instance_name,
 use super::{Idc, jobs, now, provision};
 use crate::AppState;
 use crate::modules::balance::{self, ledger};
-use crate::modules::gifts::Choice;
 use crate::modules::gifts::contracts::{QuoteView, Shop};
 use crate::modules::gifts::discount::{self, Item};
+use crate::modules::gifts::{Choice, is_discount_lost};
 use crate::modules::payments::features::{
     FREE_CHANNEL, ResolvedChannel, resolve_channel, start_checkout,
 };
@@ -590,7 +590,8 @@ async fn place<'a>(
 }
 
 /// Marks an order paid and hands over what was bought. An order cancelled meanwhile counts
-/// as well: the money is there. Saying it again does nothing.
+/// as well: the money is there. Only if its discount went to another order since does an
+/// administrator decide. Saying it again does nothing.
 pub fn settle(state: &AppState, order_no: &str, trade_no: Option<&str>) -> AppResult<()> {
     let buyer_exists = match find(state, order_no)? {
         Some(order) => state.iam.get_user(order.user_id)?.is_some(),
@@ -620,6 +621,9 @@ fn settle_in(
     trade_no: Option<&str>,
     buyer_exists: bool,
 ) -> AppResult<Done> {
+    // Before the order counts as a use of the card itself.
+    let lost = order.status == "cancelled"
+        && is_discount_lost(tx, Shop::Servers, &order.order_no, order.user_id)?;
     tx.run(
         "UPDATE idc.orders SET status = 'paid', paid_at = ?2, updated_at = ?2,
              provider_trade_no = COALESCE(?3, provider_trade_no) WHERE id = ?1",
@@ -629,10 +633,12 @@ fn settle_in(
             trade_no.map(str::to_string).into(),
         ],
     )?;
-    let done = if buyer_exists {
-        hand_over(tx, order)?
-    } else {
+    let done = if !buyer_exists {
         Err("账户已删除")
+    } else if lost {
+        Err("打折卡已用在别的订单")
+    } else {
+        hand_over(tx, order)?
     };
     if let Err(why) = done {
         set_problem(tx, order.id, why)?;

@@ -11,7 +11,7 @@ pub mod discount;
 mod entities;
 pub mod redeem;
 
-pub use entities::{Choice, Limits};
+pub use entities::{Choice, Limits, is_discount_lost};
 
 use crate::AppState;
 use crate::shared::errors::{AppError, AppResult};

@@ -95,7 +95,11 @@ export interface UserSigninView {
     identities: IdentityView[]
 }
 
+/** 添加登录方式前要再确认一次是本人：刚登录过不用，开了两步验证要验证码，否则要密码 */
+export type Proof = 'none' | 'password' | 'code'
+
 export interface SecurityView {
+    proof: Proof
     totp_enabled: boolean
     recovery_codes_left: number
     passkey_enabled: boolean
@@ -180,16 +184,17 @@ export const signinApi = {
 
     // 已登录：自己的登录方式
     security: () => httpRequest<SecurityView>('/api/v1/auth/security'),
-    passkeyRegisterOptions: () => post<PasskeyRegisterOptions>('/api/v1/auth/security/passkeys/options', {}),
+    passkeyRegisterOptions: (proof: string) =>
+        post<PasskeyRegisterOptions>('/api/v1/auth/security/passkeys/options', { proof }),
     addPasskey: (body: PasskeyAttestation & { challenge_id: string; name: string }) =>
         post<PasskeyView>('/api/v1/auth/security/passkeys', body),
     removePasskey: (id: number) =>
         httpRequest<{ ok: boolean }>(`/api/v1/auth/security/passkeys/${id}`, { method: 'DELETE' }),
-    linkStart: (code: string) =>
-        post<StartView>(`/api/v1/auth/security/identities/${encodeURIComponent(code)}/start`, {}),
+    linkStart: (code: string, proof: string) =>
+        post<StartView>(`/api/v1/auth/security/identities/${encodeURIComponent(code)}/start`, { proof }),
     unlink: (id: number) =>
         httpRequest<{ ok: boolean }>(`/api/v1/auth/security/identities/${id}`, { method: 'DELETE' }),
-    totpSetup: () => post<TotpSetupView>('/api/v1/auth/security/totp/setup', {}),
+    totpSetup: (proof: string) => post<TotpSetupView>('/api/v1/auth/security/totp/setup', { proof }),
     totpEnable: (setup_id: string, code: string) =>
         post<{ recovery_codes: string[] }>('/api/v1/auth/security/totp/enable', { setup_id, code }),
     totpDisable: (code: string) => post<{ ok: boolean }>('/api/v1/auth/security/totp/disable', { code }),

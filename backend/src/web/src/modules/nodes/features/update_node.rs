@@ -1,5 +1,6 @@
 use super::common::{
-    check_listen_conflict, normalize_listen, project_node_view, validate_node_fields,
+    check_client_ip_trust, check_listen_conflict, normalize_listen, project_node_view,
+    validate_node_fields,
 };
 use crate::AppState;
 use crate::modules::delivery;
@@ -28,6 +29,7 @@ pub async fn update_node(
         &req.config,
         &req.users,
     )?;
+    check_client_ip_trust(&req.config, Some(&existing.config_json))?;
     if req.enabled {
         check_listen_conflict(
             state,

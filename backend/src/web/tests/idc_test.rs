@@ -639,3 +639,44 @@ async fn discounts_work_for_machines_too() {
     };
     assert_eq!((used("ONCE"), used("FREE")), (json!(1), json!(1)));
 }
+
+#[tokio::test]
+async fn a_card_used_elsewhere_does_not_discount_a_cancelled_order() {
+    let p = Panel::new().await;
+    let card = json!({ "code": "LAST", "unit": "amount", "value": 1000, "scope": "servers",
+                       "max_uses": 1 });
+    let req = common::shared_discount(card);
+    p.call("POST", "/api/v1/gifts", &p.admin, req).await;
+    let place = async || {
+        let mut req = p.order();
+        req["coupon_code"] = json!("LAST");
+        let (status, order) = p.portal(&p.alice, "POST", "orders", req).await;
+        assert_eq!(status, StatusCode::CREATED, "{order}");
+        order
+    };
+    let path = |order: &Value, what: &str| {
+        let no = order["order_no"].as_str().unwrap();
+        format!("orders/{no}/{what}")
+    };
+    let cancelled = async || {
+        let order = place().await;
+        p.portal(&p.alice, "POST", &path(&order, "cancel"), Value::Null)
+            .await;
+        order
+    };
+    let (first, second) = (cancelled().await, cancelled().await);
+
+    // Paid after all, and nobody used the card since: it counts.
+    p.confirm(&first).await;
+    // Now it is used up, and an administrator decides about the money.
+    let (status, paid) = p.admin("POST", &path(&second, "confirm"), json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    assert_eq!(paid["status"], "paid");
+    assert_eq!(paid["instance_id"], Value::Null);
+    assert_eq!(paid["problem"], "打折卡已用在别的订单");
+    assert_eq!(p.admin_get("instances").await.as_array().unwrap().len(), 1);
+    let back = json!({ "to_balance": true });
+    let (status, v) = p.admin("POST", &path(&second, "refund"), back).await;
+    assert_eq!((status, &v["status"]), (StatusCode::OK, &json!("refunded")));
+    assert_eq!(p.balance().await, 2000);
+}

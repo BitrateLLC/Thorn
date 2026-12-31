@@ -1,5 +1,6 @@
 use super::common::{
-    check_listen_conflict, normalize_listen, project_node_view, unused_tag, validate_node_fields,
+    check_client_ip_trust, check_listen_conflict, normalize_listen, project_node_view, unused_tag,
+    validate_node_fields,
 };
 use crate::AppState;
 use crate::modules::delivery;
@@ -20,6 +21,7 @@ pub async fn create_node(state: &AppState, req: CreateNodeReq) -> AppResult<Node
         &req.config,
         &req.users,
     )?;
+    check_client_ip_trust(&req.config, None)?;
     if req.enabled {
         check_listen_conflict(
             state,

@@ -7,8 +7,7 @@ use crate::shared::security::hash_password;
 /// for unattended deployments.
 ///
 /// Without `THORN_ADMIN_PASSWORD` nothing is created: the panel stays uninitialized and
-/// the first visitor of the web UI sets up the administrator account (see
-/// [`super::setup_admin`]). Returns the username of the seeded administrator.
+/// the web UI sets up the administrator account (see [`super::setup_admin`]). Returns the username of the seeded administrator.
 pub fn bootstrap_default_admin(state: &AppState) -> AppResult<Option<String>> {
     if state.iam.count_users()? > 0 {
         return Ok(None);
@@ -18,11 +17,6 @@ pub fn bootstrap_default_admin(state: &AppState) -> AppResult<Option<String>> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
     else {
-        tracing::warn!(
-            event = "iam.setup_pending",
-            setup_token_required = super::setup_admin::setup_token().is_some(),
-            "no administrator yet — open the panel in a browser to create one (or set THORN_ADMIN_PASSWORD)"
-        );
         return Ok(None);
     };
     let username = std::env::var("THORN_ADMIN_USERNAME")

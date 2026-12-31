@@ -172,9 +172,10 @@ impl DashboardRepository {
         self.conn
             .query(
                 // What is paid from a balance came in with the top-up, and what is refunded to
-                // one has not left.
+                // one has not left. A subscription order is only ever refunded that way.
                 "SELECT paid_at, amount_cents FROM sub_orders
-                 WHERE status = 'paid' AND payment_provider <> 'balance' AND paid_at >= ?1
+                 WHERE status IN ('paid', 'refunded') AND payment_provider <> 'balance'
+                   AND paid_at >= ?1
                  UNION ALL
                  SELECT paid_at, amount_cents FROM idc.orders
                  WHERE (status = 'paid' OR (status = 'refunded' AND refunded_to_balance = 1))

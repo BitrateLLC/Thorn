@@ -62,6 +62,8 @@ pub fn list(state: &AppState, user_id: i64) -> AppResult<Vec<PasskeyView>> {
         .collect())
 }
 
+/// The first step of adding a passkey, once [`super::confirm`] let the session through; the
+/// challenge carries that over to [`register`].
 pub fn registration_options(
     state: &AppState,
     principal: &AuthPrincipal,

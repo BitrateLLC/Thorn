@@ -24,6 +24,33 @@ const SS_METHODS: &[&str] = &[
     "2022-blake3-chacha20-poly1305",
 ];
 
+/// Fields of a node's `config` and users that let whoever reads them connect as a user or
+/// impersonate the server.
+const SECRETS: &[&str] = &[
+    "auth",
+    "key",
+    "key_pem",
+    "obfs",
+    "password",
+    "private_key",
+    "psk",
+    "salamander",
+    "seed",
+    "uuid",
+];
+
+/// Takes the secrets out of a node's `config`, its users, or a whole node spec.
+pub fn remove_secrets(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            map.retain(|key, _| !SECRETS.contains(&key.as_str()));
+            map.values_mut().for_each(remove_secrets);
+        }
+        Value::Array(list) => list.iter_mut().for_each(remove_secrets),
+        _ => {}
+    }
+}
+
 /// Checks a node's `config` and its static `users` the way `rose-agent` will.
 pub fn validate_node(protocol: &str, listen: &str, config: &Value, users: &[Value]) -> Check {
     let obj = config
@@ -185,6 +212,7 @@ pub fn validate_routing(routing: &Value) -> Check {
         .ok_or_else(|| "routing must be a JSON object".to_string())?;
     let path = "routing";
     opt_u64(obj, "connect_timeout_secs", path)?;
+    opt_bool(obj, "block_private", path)?;
     if let Some(ds) = opt_str(obj, "domain_strategy", path)? {
         one_of(
             &ds.trim().to_ascii_lowercase(),
@@ -343,6 +371,25 @@ fn validate_snell_v6_mode(obj: &Obj, listen: &str) -> Check {
         );
     }
     Ok(())
+}
+
+/// Whether a node takes the client's address from a PROXY header or a forwarding header no
+/// matter who sends it, so that clients can make one up and slip past device limits.
+pub fn trusts_any_source(config: &Value) -> bool {
+    let Some(t) = config.get("transport") else {
+        return false;
+    };
+    let filled = |key: &str| {
+        t.get(key).and_then(Value::as_array).is_some_and(|a| {
+            a.iter()
+                .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+        })
+    };
+    let on = |key: &str| t.get(key).and_then(Value::as_bool).unwrap_or(false);
+    (on("accept_proxy_protocol")
+        || on("detect_proxy_protocol")
+        || filled("trusted_x_forwarded_for"))
+        && !filled("trusted_proxies")
 }
 
 fn validate_transport(obj: &Obj, has_tls: bool, has_reality: bool) -> Check {
@@ -881,6 +928,30 @@ mod tests {
     }
 
     #[test]
+    fn client_addresses_from_anyone_are_noticed() {
+        let open = |t: Value| trusts_any_source(&json!({ "transport": t }));
+        assert!(open(
+            json!({ "type": "tcp", "accept_proxy_protocol": true })
+        ));
+        assert!(open(
+            json!({ "type": "tcp", "detect_proxy_protocol": true, "trusted_proxies": [] })
+        ));
+        assert!(open(
+            json!({ "type": "ws", "trusted_x_forwarded_for": ["X-Real-IP"] })
+        ));
+        assert!(!open(
+            json!({ "type": "ws", "trusted_x_forwarded_for": ["X-Real-IP"], "trusted_proxies": ["::/0"] })
+        ));
+        assert!(!open(
+            json!({ "type": "ws", "trusted_x_forwarded_for": [" "] })
+        ));
+        assert!(!open(
+            json!({ "type": "tcp", "accept_proxy_protocol": false })
+        ));
+        assert!(!trusts_any_source(&json!({})));
+    }
+
+    #[test]
     fn rejects_what_the_agent_rejects() {
         let tls = json!({ "cert_path": "/c.pem", "key_path": "/k.pem" });
         let cases = [
@@ -1034,6 +1105,7 @@ mod tests {
     #[test]
     fn routing_follows_build_router() {
         assert_eq!(validate_routing(&json!({ "rules": [] })), Ok(()));
+        assert_eq!(validate_routing(&json!({ "block_private": false })), Ok(()));
         assert_eq!(
             validate_routing(&json!({
                 "domain_strategy": "IP_ON_DEMAND",
@@ -1048,6 +1120,7 @@ mod tests {
         );
         for (routing, want) in [
             (json!([]), "JSON object"),
+            (json!({ "block_private": "no" }), "block_private"),
             (
                 json!({ "domain_strategy": "prefer_ipv4" }),
                 "domain_strategy",

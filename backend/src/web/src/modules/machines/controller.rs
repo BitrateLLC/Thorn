@@ -8,6 +8,7 @@ use crate::modules::machines::features;
 use crate::shared::errors::AppResult;
 use crate::shared::response::Json;
 use crate::shared::rose_protocol::PanelMessage;
+use crate::shared::rose_schema;
 use axum::Router;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -42,17 +43,15 @@ fn normalized_opt_region(raw: Option<&str>) -> Option<String> {
         .filter(|r| !r.is_empty())
 }
 
+fn may_edit(principal: &AuthPrincipal, region: Option<&str>, machine_id: &str) -> bool {
+    principal
+        .require_admin_with_ctx("machines:update", "machines", region, Some(machine_id))
+        .is_ok()
+}
+
 /// Leaves the token in `view` only for a principal who may edit that machine.
 fn hide_token_unless_editor(principal: &AuthPrincipal, mut view: MachineView) -> MachineView {
-    let may_edit = principal
-        .require_admin_with_ctx(
-            "machines:update",
-            "machines",
-            view.region.as_deref(),
-            Some(&view.machine_id),
-        )
-        .is_ok();
-    if !may_edit {
+    if !may_edit(principal, view.region.as_deref(), &view.machine_id) {
         view.token = None;
     }
     view
@@ -243,7 +242,14 @@ async fn desired_state(
         region.as_deref(),
         Some(&machine_id),
     )?;
-    let desired = delivery::build_desired_state(&state, &machine_id)?;
+    let mut desired = delivery::build_desired_state(&state, &machine_id)?;
+    // Whoever may edit the machine sees its token, and with it everything the agent gets.
+    if !may_edit(&principal, region.as_deref(), &machine_id) {
+        desired
+            .nodes
+            .iter_mut()
+            .for_each(rose_schema::remove_secrets);
+    }
     Ok(Json(PanelMessage::SyncNodes {
         revision: desired.revision,
         routing: Some(desired.routing),

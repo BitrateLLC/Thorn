@@ -33,7 +33,7 @@ jobs:
             is_prerelease: ${{ steps.resolve.outputs.is_prerelease }}
             is_latest_stable: ${{ steps.resolve.outputs.is_latest_stable }}
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
               with:
                   fetch-depth: 0
                   fetch-tags: true
@@ -88,10 +88,10 @@ jobs:
         needs: meta
         runs-on: ubuntu-24.04
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
             - name: Setup Node.js
-              uses: actions/setup-node@v5
+              uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
               with:
                   node-version: 22
                   cache: npm
@@ -121,14 +121,14 @@ jobs:
                   ls -lh release-assets/
 
             - name: Upload raw frontend dist for backend embedding
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
                   name: frontend-dist
                   path: dist
                   if-no-files-found: error
 
             - name: Upload frontend release archive
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
                   name: release-frontend
                   path: release-assets/*
@@ -139,10 +139,10 @@ jobs:
         needs: frontend
         runs-on: ubuntu-24.04
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
             - name: Download built frontend dist
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
                   name: frontend-dist
                   path: dist
@@ -153,10 +153,12 @@ jobs:
                   sudo apt-get install -y --no-install-recommends libsqlite3-0
 
             - name: Install Rust stable
-              uses: dtolnay/rust-toolchain@stable
+              uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+              with:
+                  toolchain: stable
 
             - name: Cache Cargo artifacts
-              uses: actions/cache@v5
+              uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -190,17 +192,18 @@ jobs:
                       expected_elf: 'ARM aarch64'
                       cross: true
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
             - name: Download built frontend dist
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
                   name: frontend-dist
                   path: dist
 
             - name: Install Rust stable (${{ matrix.target }})
-              uses: dtolnay/rust-toolchain@stable
+              uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
               with:
+                  toolchain: stable
                   targets: ${{ matrix.target }}
 
             - name: Install aarch64 GNU cross-linker
@@ -210,7 +213,7 @@ jobs:
                   sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
 
             - name: Cache Cargo artifacts
-              uses: actions/cache@v5
+              uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
               with:
                   path: |
                       ~/.cargo/registry/index
@@ -270,14 +273,14 @@ jobs:
                   ls -lh release-assets/
 
             - name: Upload release archives (${{ matrix.arch }})
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
                   name: release-${{ matrix.arch }}
                   path: release-assets/*
                   if-no-files-found: error
 
             - name: Upload embedded binary for Docker (${{ matrix.arch }})
-              uses: actions/upload-artifact@v6
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
                   name: docker-bin-${{ matrix.arch }}
                   path: docker-bin/${{ matrix.arch }}/thorn-panel
@@ -291,10 +294,10 @@ jobs:
             contents: read
             packages: write
         steps:
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
             - name: Download prebuilt embedded binaries
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
                   pattern: docker-bin-*
                   path: docker-bin
@@ -310,13 +313,13 @@ jobs:
                   ls -lh docker-bin/linux-*/thorn-panel
 
             - name: Set up QEMU
-              uses: docker/setup-qemu-action@v4
+              uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
             - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@v4
+              uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
             - name: Smoke test runtime-prebuilt image (amd64)
-              uses: docker/build-push-action@v7
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
               with:
                   context: .
                   file: ./Dockerfile
@@ -350,7 +353,7 @@ jobs:
 
             - name: Log in to GitHub Container Registry (GHCR)
               if: needs.meta.outputs.is_release_tag == 'true'
-              uses: docker/login-action@v4
+              uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
               with:
                   registry: ghcr.io
                   username: ${{ github.actor }}
@@ -358,7 +361,7 @@ jobs:
 
             - name: Extract Docker metadata
               id: docker_meta
-              uses: docker/metadata-action@v6
+              uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
               with:
                   images: ghcr.io/${{ github.repository }}
                   tags: |
@@ -367,7 +370,7 @@ jobs:
                       type=raw,value=latest,enable=${{ needs.meta.outputs.is_latest_stable == 'true' }}
 
             - name: Build and push multi-arch Docker image (port 8080)
-              uses: docker/build-push-action@v7
+              uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
               with:
                   context: .
                   file: ./Dockerfile
@@ -387,7 +390,7 @@ jobs:
         steps:
             # Release notes are built from the commits since the previous tag,
             # so the full history and tags are needed.
-            - uses: actions/checkout@v5
+            - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
               with:
                   fetch-depth: 0
 
@@ -398,7 +401,7 @@ jobs:
                   cat release-notes.md
 
             - name: Download all release archives
-              uses: actions/download-artifact@v7
+              uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
               with:
                   pattern: release-*
                   path: release-assets
@@ -412,7 +415,7 @@ jobs:
                   cat SHA256SUMS.txt
 
             - name: Create GitHub Release
-              uses: softprops/action-gh-release@v3
+              uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
               with:
                   prerelease: ${{ needs.meta.outputs.is_prerelease == 'true' }}
                   body_path: release-notes.md

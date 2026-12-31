@@ -39,7 +39,7 @@ export const authZh: Record<string, string> = {
     'auth.setup.title': '创建管理员账户',
     'auth.setup.sub': '面板还没有任何账户。这里创建的账户属于内置「管理员」权限组，创建后此页面将不再开放。',
     'auth.setup.token': '初始化令牌',
-    'auth.setup.tokenHint': '服务端环境变量 THORN_SETUP_TOKEN 的值',
+    'auth.setup.tokenHint': '服务端启动日志里的 setup_token；设置了环境变量 THORN_SETUP_TOKEN 时，填它的值',
     'auth.setup.submit': '创建管理员并进入后台',
     'auth.setup.unattended':
         '无人值守部署时，也可以用 THORN_ADMIN_USERNAME / THORN_ADMIN_PASSWORD 环境变量在首次启动时预置管理员，跳过此页面。',
@@ -69,7 +69,7 @@ export const authZh: Record<string, string> = {
     'auth.err.account': '请填写用户名或邮箱',
     'auth.forgot': '忘记密码？',
     'auth.reset.title': '找回密码',
-    'auth.reset.sub': '验证码会发送到账户绑定的邮箱。',
+    'auth.reset.sub': '验证码会发送到账户绑定的邮箱。重置后会退出所有设备，并删除已添加的 Passkey。',
     'auth.reset.account': '用户名或邮箱',
     'auth.reset.accountPh': '注册时的用户名或绑定的邮箱',
     'auth.reset.newPassword': '新密码',
@@ -153,7 +153,7 @@ export const authEn: Record<string, string> = {
     'auth.setup.sub':
         'This panel has no accounts yet. The account you create here joins the built-in administrators group, and this page then closes for good.',
     'auth.setup.token': 'Setup token',
-    'auth.setup.tokenHint': 'The value of THORN_SETUP_TOKEN on the server',
+    'auth.setup.tokenHint': 'The setup_token in the server log, or the value of THORN_SETUP_TOKEN if it is set',
     'auth.setup.submit': 'Create administrator and continue',
     'auth.setup.unattended':
         'For unattended installs, set THORN_ADMIN_USERNAME and THORN_ADMIN_PASSWORD to create the administrator on first start and skip this page.',
@@ -183,7 +183,7 @@ export const authEn: Record<string, string> = {
     'auth.err.account': 'Enter your username or email',
     'auth.forgot': 'Forgot password?',
     'auth.reset.title': 'Reset password',
-    'auth.reset.sub': 'We will send a code to the email on your account.',
+    'auth.reset.sub': 'We will send a code to the email on your account. Resetting signs you out everywhere and removes your passkeys.',
     'auth.reset.account': 'Username or email',
     'auth.reset.accountPh': 'Your username or the email on your account',
     'auth.reset.newPassword': 'New password',

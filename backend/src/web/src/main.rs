@@ -66,9 +66,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "database migrations up to date"
     );
 
-    let state = AppState::with_options(conn, cfg.trust_proxy, cfg.allow_register);
+    let mut state = AppState::with_options(conn, cfg.trust_proxy, cfg.allow_register);
     let _ = thorn_web::modules::iam::features::bootstrap_default_admin(&state)
         .map_err(|e| format!("failed to bootstrap initial administrator: {e}"))?;
+    state
+        .guard_setup()
+        .map_err(|e| format!("failed to prepare first-run setup: {e}"))?;
     thorn_web::modules::iam::features::sync_admin_groups(&state)
         .map_err(|e| format!("failed to sync admin groups: {e}"))?;
 

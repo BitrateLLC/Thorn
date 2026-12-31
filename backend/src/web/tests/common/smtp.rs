@@ -51,6 +51,17 @@ pub async fn sink() -> (u16, Arc<Mutex<Vec<String>>>) {
     (port, mails)
 }
 
+/// Waits until `n` mails arrived: codes for an account are sent after the answer.
+pub async fn arrived(mails: &Mutex<Vec<String>>, n: usize) {
+    for _ in 0..500 {
+        if mails.lock().unwrap().len() >= n {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("{n} mails expected, got {}", mails.lock().unwrap().len());
+}
+
 /// The readable text of a raw mail: its first encoded part.
 pub fn text(raw: &str) -> String {
     let mut blocks = raw.split("\n\n");

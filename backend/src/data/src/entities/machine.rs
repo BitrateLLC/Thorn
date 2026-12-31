@@ -3,6 +3,8 @@ pub struct MachineEntity {
     pub id: i64,
     pub machine_id: String,
     pub name: String,
+    /// Kept readable on purpose, so the admin console can show the install command at any
+    /// time. An accepted risk: whoever can read the database sees the nodes' keys anyway.
     pub token: String,
     pub remark: String,
     pub region: Option<String>,

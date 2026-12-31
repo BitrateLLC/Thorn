@@ -289,9 +289,12 @@ impl SubscriptionProjection {
 ///   a client that strips `dialer-proxy`/`detour` to connect directly to an entry relay node
 ///   can never bypass quota accounting.
 /// - Stale/disabled users fall back to `1.0` so self-healing eviction always fires.
+/// - Users with a valid subscription weigh `0.0` on nodes outside their plan.
 pub struct BillingWeightMap {
     /// `(user_id, node_id) -> billing multiplier`
     weights: HashMap<(i64, i64), f64>,
+    /// Users whose nodes are all in `weights`.
+    active: HashSet<i64>,
 }
 
 impl BillingWeightMap {
@@ -317,6 +320,7 @@ impl BillingWeightMap {
             plans.into_iter().map(|p| (p.id, p)).collect();
 
         let mut weights: HashMap<(i64, i64), f64> = HashMap::new();
+        let mut active = HashSet::new();
         for sub in subs {
             // Only map active enabled subscriptions; stale/disabled users fall back to 1.0
             // so self-healing eviction always fires if they still send traffic on any hop.
@@ -325,6 +329,7 @@ impl BillingWeightMap {
             {
                 continue;
             }
+            active.insert(sub.user_id);
             let Some(plan_id) = sub.plan_id else {
                 continue;
             };
@@ -353,14 +358,17 @@ impl BillingWeightMap {
                 }
             }
         }
-        Ok(Self { weights })
+        Ok(Self { weights, active })
     }
 
     pub fn multiplier(&self, user_id: i64, node_id: i64) -> f64 {
-        self.weights
-            .get(&(user_id, node_id))
-            .copied()
-            .unwrap_or(1.0)
+        self.weights.get(&(user_id, node_id)).copied().unwrap_or(
+            if self.active.contains(&user_id) {
+                0.0
+            } else {
+                1.0
+            },
+        )
     }
 }
 

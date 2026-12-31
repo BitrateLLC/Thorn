@@ -49,10 +49,10 @@ export const authApi = {
             skipAuth: true,
         }),
     /** 已登录：发到要换绑的新邮箱 */
-    sendBindCode: (email: string) =>
+    sendBindCode: (email: string, proof: string) =>
         httpRequest<EmailCodeSentView>('/api/v1/auth/profile/email-code', {
             method: 'POST',
-            body: JSON.stringify({ email }),
+            body: JSON.stringify({ email, proof }),
         }),
     resetPassword: (body: { account: string; code: string; password: string }) =>
         httpRequest<{ ok: boolean }>('/api/v1/auth/reset-password', {

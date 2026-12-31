@@ -107,6 +107,20 @@ pub(crate) fn check_listen_conflict(
     Ok(())
 }
 
+/// Refuses a config that trusts any source for client addresses. Nodes saved that way before
+/// this was checked (`before`) can still be edited; they work as they did.
+pub(crate) fn check_client_ip_trust(config: &Value, before: Option<&str>) -> AppResult<()> {
+    let was_open = before
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .is_some_and(|old| rose_schema::trusts_any_source(&old));
+    if was_open || !rose_schema::trusts_any_source(config) {
+        return Ok(());
+    }
+    Err(AppError::bad_request(
+        "接受 PROXY protocol 或真实 IP 请求头时必须填写可信代理 trusted_proxies，否则客户端可以伪造来源 IP。确实要信任任何来源时，填 0.0.0.0/0 和 ::/0",
+    ))
+}
+
 pub(crate) fn validate_node_fields(
     name: &str,
     protocol: &str,

@@ -67,6 +67,13 @@ pub struct AppState {
     pub login_limiter: AttemptLimiter,
     /// Failed logins per address, whatever the username.
     pub login_ip_limiter: AttemptLimiter,
+    /// Accounts registered per address.
+    pub register_limiter: AttemptLimiter,
+    /// Accounts registered through a proxy the panel was not told to trust, all together.
+    pub register_proxied_limiter: AttemptLimiter,
+    /// What first-run setup must present: `THORN_SETUP_TOKEN` or, once
+    /// [`AppState::guard_setup`] ran, one of the panel's own.
+    pub setup_token: Option<String>,
     /// Wrong gift card codes per user, so codes cannot be found by trying them out.
     pub gift_limiter: AttemptLimiter,
     /// Refused agent connections written to the log, per machine.
@@ -129,10 +136,40 @@ impl AppState {
             allow_register,
             login_limiter: AttemptLimiter::new(Duration::from_secs(15 * 60), 10),
             login_ip_limiter: AttemptLimiter::new(Duration::from_secs(15 * 60), 100),
+            register_limiter: AttemptLimiter::new(Duration::from_secs(3600), 10),
+            register_proxied_limiter: AttemptLimiter::new(Duration::from_secs(3600), 100),
+            setup_token: std::env::var("THORN_SETUP_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
             agent_log_limiter: AttemptLimiter::new(Duration::from_secs(60), 3),
             gift_limiter: AttemptLimiter::new(Duration::from_secs(3600), 10),
             agent_idle_timeout: AGENT_IDLE_TIMEOUT,
         }
+    }
+
+    /// While the panel waits for its first administrator, makes sure setup needs a token, so
+    /// that a panel reachable from the internet cannot be claimed by whoever opens it first.
+    /// Without `THORN_SETUP_TOKEN` it is a new one, which only the log shows.
+    pub fn guard_setup(&mut self) -> AppResult<()> {
+        if self.iam.count_users()? > 0 {
+            return Ok(());
+        }
+        if self.setup_token.is_some() {
+            tracing::warn!(
+                event = "iam.setup_pending",
+                "no administrator yet: open the panel in a browser and create one with the value of THORN_SETUP_TOKEN (or set THORN_ADMIN_PASSWORD)"
+            );
+            return Ok(());
+        }
+        let token = shared::ttl_store::random_id();
+        tracing::warn!(
+            event = "iam.setup_pending",
+            setup_token = %token,
+            "no administrator yet: open the panel in a browser and create one with this setup token (or set THORN_ADMIN_PASSWORD)"
+        );
+        self.setup_token = Some(token);
+        Ok(())
     }
 
     /// Whether anyone may register: the settings page decides once it has been saved,

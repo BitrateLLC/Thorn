@@ -2,7 +2,7 @@
 
 use super::contracts::{IdentityView, SecurityView, SigninSettings, UserSigninView};
 use super::repositories::IdentityRow;
-use super::{passkeys, settings};
+use super::{confirm, passkeys, settings};
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::{AppError, AppResult};
@@ -61,6 +61,7 @@ pub fn security(state: &AppState, principal: &AuthPrincipal) -> AppResult<Securi
         .filter_map(|p| settings::public_provider(state, p))
         .collect();
     Ok(SecurityView {
+        proof: confirm::needed(state, principal)?,
         totp_enabled: totp.is_some(),
         recovery_codes_left: totp.map_or(0, |t| t.recovery_codes.len()),
         passkey_enabled: config.passkey && !config.public_url.is_empty(),

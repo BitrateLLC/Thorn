@@ -7,6 +7,7 @@
 //! other; `iam` knows nothing of them. Providers are pluggable: see [`providers`].
 
 pub mod accounts;
+pub mod confirm;
 pub mod contracts;
 pub mod controller;
 pub mod email_code;

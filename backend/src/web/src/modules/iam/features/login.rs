@@ -25,7 +25,7 @@ pub fn parse_target(raw: &str) -> AppResult<&'static str> {
 
 /// Whether an address stands for one visitor's connection. A private one is a proxy the
 /// panel was not told to trust, and so everyone.
-fn is_public_ip(ip: &str) -> bool {
+pub(super) fn is_public_ip(ip: &str) -> bool {
     match ip.parse::<IpAddr>().map(|ip| ip.to_canonical()) {
         Ok(IpAddr::V4(v4)) => {
             let shared = v4.octets()[0] == 100 && v4.octets()[1] & 0xc0 == 64;
@@ -77,6 +77,22 @@ pub fn check_password(
         state.iam.set_password(user.id, &hash_password(password))?;
     }
     Ok(user)
+}
+
+/// Checks the password of someone already signed in. Wrong ones are limited like failed
+/// logins, or a stolen session could be used to try them out.
+pub fn confirm_password(state: &AppState, user: &UserEntity, password: &str) -> AppResult<()> {
+    let key = format!("confirm:{}", user.id);
+    if !state.login_limiter.attempt(&key) {
+        return Err(AppError::too_many_requests(
+            "密码输错次数过多，请 15 分钟后再试",
+        ));
+    }
+    if !verify_password(password, &user.password_hash) {
+        return Err(AppError::bad_request("当前密码不正确"));
+    }
+    state.login_limiter.reset(&key);
+    Ok(())
 }
 
 /// Whether `user` may sign in at `target` now: the account and its group are enabled

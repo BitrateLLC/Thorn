@@ -1,10 +1,11 @@
 use super::common::{build_auth_user_view, validate_password};
 use super::email_code::{CodePurpose, consume_email_code, mail_enabled, normalize_email};
+use super::login::confirm_password;
 use crate::AppState;
 use crate::modules::iam::contracts::{AuthUserView, UpdateProfileReq};
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::{AppError, AppResult};
-use crate::shared::security::{hash_password, verify_password};
+use crate::shared::security::hash_password;
 
 pub fn update_my_profile(
     state: &AppState,
@@ -29,9 +30,7 @@ pub fn update_my_profile(
                 .current_password
                 .as_deref()
                 .ok_or_else(|| AppError::bad_request("修改密码必须提供当前密码"))?;
-            if !verify_password(current, &principal.user.password_hash) {
-                return Err(AppError::bad_request("当前密码不正确"));
-            }
+            confirm_password(state, &principal.user, current)?;
             Some(hash_password(new_pw))
         }
         None => None,

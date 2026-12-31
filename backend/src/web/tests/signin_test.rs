@@ -362,12 +362,7 @@ async fn email_codes_sign_in_without_a_password() {
     .await;
     assert_eq!(unknown.status, StatusCode::OK);
     assert_eq!(unknown.body["message"], sent.body["message"]);
-    for _ in 0..50 {
-        if !mails.lock().unwrap().is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    smtp::arrived(&mails, 1).await;
     assert_eq!(mails.lock().unwrap().len(), 1);
     let code = last_code(&mails);
 
@@ -1155,4 +1150,258 @@ async fn two_step_codes_cannot_be_tried_out() {
         "{}",
         right.body
     );
+}
+
+fn with_state(register_open: bool) -> (axum::Router, AppState) {
+    let conn = Database::open_sqlite(":memory:").expect("sqlite");
+    run_migrations(&conn).expect("migrations");
+    let state = AppState::with_options(conn, false, register_open);
+    (build_router(state.clone(), None), state)
+}
+
+/// Makes every session older than what counts as just signed in.
+fn age_sessions(state: &AppState) {
+    state
+        .db
+        .execute(
+            "UPDATE user_sessions SET created_at = created_at - 3600",
+            &[],
+        )
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_old_session_needs_proof_to_add_another_way_in() {
+    let (app, state) = with_state(true);
+    let admin = setup_admin(&app).await;
+    let user = register(&app, "erin", "erin@example.com").await;
+    let r = save_signin(
+        &app,
+        &admin,
+        json!({ "passkey": true, "public_url": ORIGIN }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let security = async || {
+        let uri = "/api/v1/auth/security";
+        call(&app, "GET", uri, Some(&user), None, Value::Null)
+            .await
+            .body
+    };
+    assert_eq!(security().await["proof"], "none");
+    age_sessions(&state);
+    assert_eq!(security().await["proof"], "password");
+
+    let passkey = "/api/v1/auth/security/passkeys/options";
+    let totp = "/api/v1/auth/security/totp/setup";
+    let link = "/api/v1/auth/security/identities/sso/start";
+    let bind = "/api/v1/auth/profile/email-code";
+    let ask = async |uri: &str, proof: &str| {
+        let body = json!({ "proof": proof, "email": "thief@example.com" });
+        post(&app, uri, Some(&user), body).await
+    };
+    for uri in [passkey, totp, link, bind] {
+        for proof in ["", "not-the-password"] {
+            let r = ask(uri, proof).await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{uri} {}", r.body);
+            assert!(r.body.to_string().contains("当前密码"), "{uri} {}", r.body);
+        }
+    }
+    assert_eq!(ask(passkey, "password123").await.status, StatusCode::OK);
+    // Past the proof: there is no such provider, and the site sends no mail.
+    assert_eq!(ask(link, "password123").await.status, StatusCode::NOT_FOUND);
+    let r = ask(bind, "password123").await;
+    assert!(r.body.to_string().contains("邮件"), "{}", r.body);
+
+    let setup = ask(totp, "password123").await;
+    assert_eq!(setup.status, StatusCode::OK, "{}", setup.body);
+    let secret = setup.body["secret"].as_str().unwrap().to_string();
+    let enabled = post(
+        &app,
+        "/api/v1/auth/security/totp/enable",
+        Some(&user),
+        json!({ "setup_id": setup.body["setup_id"], "code": app_code(&secret, 0) }),
+    )
+    .await;
+    assert_eq!(enabled.status, StatusCode::OK, "{}", enabled.body);
+
+    // With two-step verification on, the password alone is not enough.
+    assert_eq!(security().await["proof"], "code");
+    let refused = ask(passkey, "password123").await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let recovery = enabled.body["recovery_codes"][0].as_str().unwrap();
+    assert_eq!(ask(passkey, recovery).await.status, StatusCode::OK);
+
+    // Spaces around a password belong to it.
+    let body = json!({ "username": "spacey", "password": " pass word " });
+    let r = post(&app, "/api/v1/auth/register", None, body).await;
+    let spacey = r.body["token"].as_str().unwrap().to_string();
+    age_sessions(&state);
+    let body = json!({ "proof": " pass word " });
+    let r = post(&app, passkey, Some(&spacey), body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    // The password cannot be found by trying, here or by changing it.
+    let mallory = register(&app, "mallory", "").await;
+    age_sessions(&state);
+    let mut last = StatusCode::OK;
+    for n in 0..11 {
+        let body = json!({ "proof": format!("guess-{n}") });
+        last = post(&app, passkey, Some(&mallory), body).await.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    let change = call(
+        &app,
+        "PUT",
+        "/api/v1/auth/profile",
+        Some(&mallory),
+        None,
+        json!({ "display_name": "M", "current_password": "password123", "new_password": "password456" }),
+    )
+    .await;
+    assert_eq!(change.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+async fn turn_mail_on(app: &axum::Router, admin: &str) -> Arc<Mutex<Vec<String>>> {
+    let (port, mails) = smtp::sink().await;
+    let mail = json!({ "enabled": true, "host": "127.0.0.1", "port": port, "security": "none", "from_address": "noreply@thorn.test" });
+    let uri = "/api/v1/system/notifications";
+    let r = call(app, "PUT", uri, Some(admin), None, json!({ "mail": mail })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    mails
+}
+
+#[tokio::test]
+async fn asking_for_codes_does_not_tell_which_accounts_exist() {
+    let app = app(true);
+    let admin = setup_admin(&app).await;
+    register(&app, "bob", "bob@example.com").await;
+    for name in ["twin1", "twin2"] {
+        register(&app, name, "twins@example.com").await;
+    }
+    let mails = turn_mail_on(&app, &admin).await;
+    let r = save_signin(&app, &admin, json!({ "email_code": true })).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let send = async |account: &str| {
+        let body = json!({ "purpose": "reset", "account": account });
+        let r = post(&app, "/api/v1/auth/email-code", None, body).await;
+        (r.status, r.body)
+    };
+    let nobody = send("nobody").await;
+    assert_eq!(nobody.0, StatusCode::OK, "{}", nobody.1);
+    // The second time, bob is within the wait between two codes.
+    for account in [
+        "bob",
+        "bob",
+        "nobody",
+        "bob@example.com",
+        "twins@example.com",
+    ] {
+        assert_eq!(send(account).await, nobody, "{account}");
+    }
+    smtp::arrived(&mails, 1).await;
+
+    // Nor do wrong codes, though bob has one waiting.
+    let code = last_code(&mails);
+    let wrong = if code == "000000" { "111111" } else { "000000" };
+    let reset = async |account: &str, code: &str| {
+        let body = json!({ "account": account, "code": code, "password": "brand-new-pw" });
+        let r = post(&app, "/api/v1/auth/reset-password", None, body).await;
+        (r.status, r.body)
+    };
+    let sign_in = async |account: &str| {
+        let body = json!({ "account": account, "code": wrong });
+        let r = post(&app, "/api/v1/auth/email-login", None, body).await;
+        (r.status, r.body)
+    };
+    let unknown = reset("nobody", wrong).await;
+    assert_eq!(unknown.0, StatusCode::BAD_REQUEST);
+    for account in ["bob", "twins@example.com"] {
+        assert_eq!(reset(account, wrong).await, unknown, "{account}");
+        assert_eq!(sign_in(account).await, unknown, "{account}");
+    }
+    let (status, body) = reset("bob", &code).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(mails.lock().unwrap().len(), 1);
+
+    // Requests count against the address whoever they are for.
+    for _ in 0..4 {
+        assert_eq!(send("nobody").await.0, StatusCode::OK);
+    }
+    for account in ["bob", "nobody"] {
+        assert_eq!(send(account).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+}
+
+#[tokio::test]
+async fn a_password_reset_removes_passkeys() {
+    let (app, state) = with_state(true);
+    let admin = setup_admin(&app).await;
+    let user = register(&app, "frank", "frank@example.com").await;
+    let mails = turn_mail_on(&app, &admin).await;
+
+    let users = call(
+        &app,
+        "GET",
+        "/api/v1/users",
+        Some(&admin),
+        None,
+        Value::Null,
+    )
+    .await;
+    let find = |name: &str| {
+        let mut all = users.body.as_array().unwrap().iter();
+        all.find(|u| u["username"] == name).unwrap().clone()
+    };
+    let (frank, root) = (find("frank"), find("admin"));
+    let add_passkey = |of: &Value| {
+        let id = of["id"].as_i64().unwrap();
+        state
+            .signin
+            .repo
+            .insert_passkey(id, &format!("cred-{id}"), "key", -7, 0, "Phone")
+            .unwrap();
+    };
+    let passkeys = |of: &Value| {
+        let id = of["id"].as_i64().unwrap();
+        state.signin.repo.list_passkeys(id).unwrap().len()
+    };
+    let set_password = async |of: &Value, password: &str| {
+        let mut body = of.clone();
+        body["password"] = password.into();
+        let uri = format!("/api/v1/users/{}", of["id"]);
+        let r = call(&app, "PUT", &uri, Some(&admin), None, body).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    };
+
+    // Changing a password one knows keeps them.
+    add_passkey(&frank);
+    let r = call(
+        &app,
+        "PUT",
+        "/api/v1/auth/profile",
+        Some(&user),
+        None,
+        json!({ "display_name": "Frank", "email": "frank@example.com", "current_password": "password123", "new_password": "password456" }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    add_passkey(&root);
+    set_password(&root, "another-admin-pw").await;
+    assert_eq!((passkeys(&frank), passkeys(&root)), (1, 1));
+
+    set_password(&frank, "from-an-admin").await;
+    assert_eq!(passkeys(&frank), 0);
+
+    add_passkey(&frank);
+    let body = json!({ "purpose": "reset", "account": "frank" });
+    let r = post(&app, "/api/v1/auth/email-code", None, body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    smtp::arrived(&mails, 1).await;
+    let body = json!({ "account": "frank", "code": last_code(&mails), "password": "brand-new-pw" });
+    let r = post(&app, "/api/v1/auth/reset-password", None, body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!((passkeys(&frank), passkeys(&root)), (0, 1));
 }

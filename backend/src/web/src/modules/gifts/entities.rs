@@ -1,5 +1,5 @@
 use super::codes;
-use super::contracts::{CardView, Effect, GiftView, RedemptionView, UseView};
+use super::contracts::{CardView, Effect, GiftView, RedemptionView, Shop, UseView};
 use crate::shared::errors::AppResult;
 use crate::shared::tx::{Cols, Entity, Tx};
 use chrono::Utc;
@@ -266,6 +266,35 @@ fn with_batch(tx: &Tx<'_>, card: Card) -> AppResult<Option<Found>> {
         batch,
         card: Some(card),
     }))
+}
+
+/// Whether an order that was cancelled can no longer have its discount. Cancelling gives the
+/// card back, so it may have been used up since. Ask in the transaction that opens the order
+/// again.
+pub fn is_discount_lost(tx: &Tx<'_>, shop: Shop, order_no: &str, user_id: i64) -> AppResult<bool> {
+    let orders = match shop {
+        Shop::Plans => "sub_orders",
+        Shop::Servers => "idc.orders",
+    };
+    let of_order = |column: &str| {
+        let sql = format!("SELECT COALESCE({column}, 0) FROM {orders} WHERE order_no = ?1");
+        tx.count(&sql, &[order_no.into()])
+    };
+    if of_order("discount_cents")? == 0 {
+        return Ok(false);
+    }
+    let batch = tx.one::<Batch>("WHERE b.id = ?1", &[of_order("coupon_id")?.into()])?;
+    let Some(batch) = batch else {
+        return Ok(true);
+    };
+    let card_id = of_order("gift_card_id")?;
+    let limits = Limits {
+        batch_id: batch.id,
+        card_id: (card_id != 0).then_some(card_id),
+        max_uses: batch.max_uses,
+        per_user_limit: batch.per_user_limit,
+    };
+    Ok(limits.refusal(tx, user_id)?.is_some())
 }
 
 /// How often a card may be used.

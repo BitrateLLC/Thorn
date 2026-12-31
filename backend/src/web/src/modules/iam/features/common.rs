@@ -110,22 +110,35 @@ pub(super) fn enforce_rules_within_actor(
             .allowed
         })
     };
-    let beyond: Vec<String> = state
+    let (held, beyond): (Vec<_>, Vec<_>) = state
         .iam
         .list_permissions()?
         .into_iter()
-        .filter(|p| {
-            pbac::may_ever_allow(grants, policies, &p.code, &p.resource)
-                && !holds(&p.code, &p.resource)
-        })
-        .map(|p| p.name)
+        .filter(|p| pbac::may_ever_allow(grants, policies, &p.code, &p.resource))
+        .partition(|p| holds(&p.code, &p.resource));
+    let names = |list: Vec<PermissionEntity>| {
+        let names: Vec<String> = list.into_iter().map(|p| p.name).collect();
+        names.join("、")
+    };
+    if !beyond.is_empty() {
+        return Err(AppError::forbidden(format!(
+            "不能管理权限比自己大的管理员组，你没有这些权限：{}",
+            names(beyond)
+        )));
+    }
+    // What the actor is denied for some regions, resources or addresses stays denied there
+    // for the group too; otherwise they could lift it from their own group.
+    let limits = &actor.subject.statements;
+    let freer: Vec<_> = held
+        .into_iter()
+        .filter(|p| !pbac::keeps_denies(policies, limits, &p.code, &p.resource))
         .collect();
-    if beyond.is_empty() {
+    if freer.is_empty() {
         return Ok(());
     }
     Err(AppError::forbidden(format!(
-        "不能管理权限比自己大的管理员组，你没有这些权限：{}",
-        beyond.join("、")
+        "不能管理权限比自己大的管理员组，你的这些权限带有拒绝条件，该组也要有同样的拒绝规则：{}",
+        names(freer)
     )))
 }
 

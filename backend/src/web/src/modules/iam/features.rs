@@ -46,7 +46,7 @@ pub use get_portal_summary::get_portal_summary;
 pub use list_groups::list_groups;
 pub use list_permissions::list_permissions;
 pub use list_users::list_users;
-pub use login::{admit, check_password, open_session, parse_target};
+pub use login::{admit, check_password, confirm_password, open_session, parse_target};
 pub use move_users::move_users;
 pub use register::register;
 pub use register_group::{register_group, set_register_group};

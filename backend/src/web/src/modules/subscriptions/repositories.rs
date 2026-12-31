@@ -1,9 +1,11 @@
 use crate::modules::balance::{self, ledger};
+use crate::modules::gifts::contracts::Shop;
 use crate::modules::gifts::discount::Applied;
+use crate::modules::gifts::is_discount_lost;
 use crate::modules::subscriptions::terms::{self, Activation, Term, TrafficReset};
 use crate::modules::subscriptions::traffic;
 use crate::shared::errors::{AppError, AppResult};
-use crate::shared::tx::Tx;
+use crate::shared::tx::{Tx, transaction};
 use chrono::Utc;
 use thorn_data::entities::{
     SubEndpointEntity, SubOrderEntity, SubPlanEntity, SubTemplateEntity, UserSubscriptionEntity,
@@ -1219,6 +1221,53 @@ impl SubscriptionRepository {
             )
             .map_err(AppError::internal)?;
         Ok(())
+    }
+
+    /// Opens a cancelled order again because it was paid after all. If its discount went to
+    /// another order meanwhile, the money goes to the buyer's balance instead; `false` then.
+    pub fn reopen_or_credit(
+        &self,
+        order: &SubOrderEntity,
+        user_id: i64,
+        provider_trade_no: Option<&str>,
+        title: &str,
+    ) -> AppResult<bool> {
+        let now = Utc::now().timestamp();
+        let order_no = order.order_no.as_str();
+        transaction(&self.conn, |tx| {
+            let lost = is_discount_lost(tx, Shop::Plans, order_no, user_id)?;
+            let changed = tx.run(
+                "UPDATE sub_orders
+                 SET status = ?2,
+                     paid_at = CASE WHEN ?2 = 'refunded' THEN ?3 ELSE paid_at END,
+                     provider_trade_no = COALESCE(?4, provider_trade_no),
+                     updated_at = ?3
+                 WHERE order_no = ?1 AND status = 'cancelled'",
+                &[
+                    order_no.into(),
+                    if lost { "refunded" } else { "pending" }.into(),
+                    now.into(),
+                    SqlValue::from(provider_trade_no),
+                ],
+            )?;
+            // The same payment was reported twice at once, and the other one did it.
+            if changed == 0 || !lost {
+                return Ok(true);
+            }
+            ledger::change(
+                tx,
+                &ledger::Change {
+                    user_id,
+                    currency: &order.currency,
+                    cents: order.amount_cents,
+                    kind: ledger::Kind::Refund,
+                    order_no: Some(order_no),
+                    note: title,
+                    actor: "",
+                },
+            )?;
+            Ok(false)
+        })
     }
 
     pub fn mark_order_cancelled(&self, order_no: &str) -> AppResult<SubOrderEntity> {

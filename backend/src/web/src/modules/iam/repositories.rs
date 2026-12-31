@@ -893,6 +893,30 @@ impl IamRepository {
         row.map(row_to_session).transpose()
     }
 
+    /// When the user signed in to this session; refreshing it does not change that.
+    pub fn session_started_at(&self, id: i64) -> AppResult<Option<i64>> {
+        let row = self
+            .conn
+            .query_one(
+                "SELECT created_at FROM user_sessions WHERE id = ?1",
+                &[SqlValue::from(id)],
+            )
+            .map_err(AppError::internal)?;
+        row.map(|r| r.get_i64(0).map_err(AppError::internal))
+            .transpose()
+    }
+
+    /// For when an account is handed back to its owner: whoever had it may have added one.
+    pub fn delete_passkeys_for_user(&self, user_id: i64) -> AppResult<()> {
+        self.conn
+            .execute(
+                "DELETE FROM user_passkeys WHERE user_id = ?1",
+                &[SqlValue::from(user_id)],
+            )
+            .map_err(AppError::internal)?;
+        Ok(())
+    }
+
     pub fn session_exists(&self, id: i64) -> AppResult<bool> {
         let row = self
             .conn

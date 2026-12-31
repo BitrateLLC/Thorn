@@ -3,7 +3,7 @@ use crate::modules::subscriptions::forward;
 use crate::modules::subscriptions::projection::BillingWeightMap;
 use crate::shared::errors::AppResult;
 use crate::shared::rose_protocol::{AgentMessage, NodeMetricsDelta, SyncErrorReport};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub async fn handle_agent_message(
     state: &AppState,
@@ -121,7 +121,7 @@ pub async fn handle_agent_message(
                 .or_else(|| session_boot_id.as_deref())
                 .map(ToOwned::to_owned)
                 .unwrap_or_else(|| format!("session-{session_id}"));
-            let usage = match subscription_usage(state, &nodes) {
+            let usage = match subscription_usage(state, machine_id, &nodes) {
                 Ok(usage) => usage,
                 Err(err) => {
                     // Not acknowledged, so the agent sends the batch again.
@@ -168,12 +168,23 @@ pub async fn handle_agent_message(
 /// `(user_id, up, down)`, using per-hop distributed `rate_multiplier` weights
 /// (`rate_multiplier / hops.len()`) so multi-hop Relay chains sum cleanly to
 /// `rate_multiplier` while every hop stays strictly positive.
+///
+/// Only nodes of the reporting machine count, so that one machine cannot use up the traffic
+/// of users it does not serve.
 fn subscription_usage(
     state: &AppState,
+    machine_id: &str,
     nodes: &[NodeMetricsDelta],
 ) -> AppResult<Vec<(i64, u64, u64)>> {
+    let own: HashSet<u64> = state
+        .nodes
+        .list(Some(machine_id))?
+        .iter()
+        .map(|n| n.id as u64)
+        .collect();
     let mut reported = nodes
         .iter()
+        .filter(|n| own.contains(&n.node_id))
         .flat_map(|n| n.users.iter().map(move |u| (n.node_id, u)))
         .filter_map(|(node_id, u)| {
             let uid = u.user.strip_prefix("sub:")?.parse::<i64>().ok()?;

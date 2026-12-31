@@ -1,11 +1,11 @@
 use super::contracts::{
     CodeReq, EmailLoginReq, EmailLoginSendReq, HandoffReq, MfaReq, PasskeyLoginOptionsView,
     PasskeyLoginReq, PasskeyRegisterOptionsView, PasskeyRegisterReq, PasskeyView, PasswordLoginReq,
-    RecoveryCodesView, SecurityView, SigninMethodsView, SigninReply, SigninSettings,
+    ProofReq, RecoveryCodesView, SecurityView, SigninMethodsView, SigninReply, SigninSettings,
     SigninSettingsView, TargetReq, TotpEnableReq, TotpSetupView, UserSigninView, WidgetReq,
 };
 use super::external::{self, BROWSER_COOKIE, Started};
-use super::{Intent, email_code, flow, passkeys, profile, second_factor, settings};
+use super::{Intent, confirm, email_code, flow, passkeys, profile, second_factor, settings};
 use crate::AppState;
 use crate::modules::iam::contracts::EmailCodeSentView;
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
@@ -157,9 +157,11 @@ async fn email_login_code(
     Json(req): Json<EmailLoginSendReq>,
 ) -> AppResult<Json<EmailCodeSentView>> {
     let c = client(&state, &extensions, &headers);
-    Ok(Json(
-        email_code::send(&state, &req.account, c.ip.as_deref()).await?,
-    ))
+    Ok(Json(email_code::send(
+        &state,
+        &req.account,
+        c.ip.as_deref(),
+    )?))
 }
 
 async fn email_login(
@@ -274,7 +276,9 @@ async fn security(
 async fn passkey_register_options(
     State(state): State<AppState>,
     principal: AuthPrincipal,
+    Json(req): Json<Option<ProofReq>>,
 ) -> AppResult<Json<PasskeyRegisterOptionsView>> {
+    confirm::require(&state, &principal, req.unwrap_or_default().proof).await?;
     Ok(Json(passkeys::registration_options(&state, &principal)?))
 }
 
@@ -299,7 +303,9 @@ async fn link_start(
     State(state): State<AppState>,
     principal: AuthPrincipal,
     Path(code): Path<String>,
+    Json(req): Json<Option<ProofReq>>,
 ) -> AppResult<Response> {
+    confirm::require(&state, &principal, req.unwrap_or_default().proof).await?;
     let intent = Intent::Link {
         user_id: principal.user.id,
     };
@@ -318,7 +324,9 @@ async fn unlink(
 async fn totp_setup(
     State(state): State<AppState>,
     principal: AuthPrincipal,
+    Json(req): Json<Option<ProofReq>>,
 ) -> AppResult<Json<TotpSetupView>> {
+    confirm::require(&state, &principal, req.unwrap_or_default().proof).await?;
     Ok(Json(second_factor::begin_setup(&state, &principal)?))
 }
 

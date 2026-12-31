@@ -107,6 +107,10 @@ docker build -t thorn:local .
 docker run -d --name thorn -p 8080:8080 -v thorn-data:/data thorn:local
 ```
 
+Then open the panel and create the administrator. Setup asks for a token, so that nobody else can claim a panel that is already reachable: it is `setup_token` in the start-up log (`docker logs thorn 2>&1 | grep setup_token`; a restart makes a new one), or the value of `THORN_SETUP_TOKEN` if you set it.
+
+The panel runs as user `10001`. On start, the container makes that user the owner of `/data`, so volumes from older images keep working. A database or log directory outside `/data` has to be writable for user `10001` already, and `THORN_BIND` may need a port above 1023.
+
 SQLite at `/data/thorn.db` is the default. Switching to PostgreSQL takes two environment variables, for example with Docker Compose:
 
 ```yaml
@@ -215,6 +219,7 @@ Once connected, any node created, edited, toggled, or deleted in Thorn is automa
 | `THORN_LOG_FORMAT`      | `compact`                                        | Structured log format: `compact` or `json`                                     |
 | `THORN_LOG_DIR`         | _(unset)_                                        | Optional directory for non-blocking daily rolling log files                    |
 | `THORN_LOG_FILE_PREFIX` | `thorn.log`                                      | Rolling log filename prefix when `THORN_LOG_DIR` is set                        |
+| `THORN_SETUP_TOKEN`     | _(random, in the log)_                           | What creating the first administrator asks for; set it when several instances share a database |
 | `THORN_ALLOW_REGISTER`  | `false`                                          | Public sign-up until 系统设置 is saved once; the switch there decides from then |
 | `THORN_TURNSTILE`       | `true`                                           | `false` turns Cloudflare Turnstile off whatever 系统设置 says, in case nobody can sign in |
 | `TZ`                    | _(system, UTC in the container)_                 | Panel time zone, such as `Asia/Shanghai`, for monthly terms and traffic resets |

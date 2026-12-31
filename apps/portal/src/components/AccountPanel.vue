@@ -8,6 +8,8 @@ import { formatTimeAgo } from '@thorn/shared/utils/format'
 import EmailCodeInput from '@thorn/shared/auth/EmailCodeInput.vue'
 import PasswordInput from '@thorn/shared/auth/PasswordInput.vue'
 import { authApi } from '@thorn/api/auth'
+import { type Proof, signinApi } from '@thorn/api/signin'
+import ProofField from '@thorn/shared/account/ProofField.vue'
 import SecurityPanel from '@thorn/shared/account/SecurityPanel.vue'
 import ModalShell from '@thorn/ui/ModalShell.vue'
 import FormField from '@thorn/ui/FormField.vue'
@@ -48,12 +50,31 @@ const emailError = computed(() =>
 )
 const codeError = computed(() => (needsCode.value && !/^\d{6}$/.test(emailCode.value) ? t('auth.err.code') : ''))
 
+/** 换绑邮箱前确认是本人：能收邮件的人就能重置密码 */
+const proofKind = ref<Proof>('none')
+const proof = ref('')
+async function loadProof() {
+    try {
+        proofKind.value = (await signinApi.security()).proof
+    } catch {
+        proofKind.value = 'password'
+    }
+}
+
 function sendBindCode() {
     if (emailError.value) {
         pushToast('error', emailError.value)
         return null
     }
-    return authApi.sendBindCode(email.value.trim())
+    if (proofKind.value !== 'none' && !proof.value.trim()) {
+        pushToast('error', t('security.proof.title'))
+        return null
+    }
+    return authApi.sendBindCode(email.value.trim(), proof.value).catch((err: unknown) => {
+        // 弹窗开久了，刚才不用确认的现在可能要确认
+        void loadProof()
+        throw err
+    })
 }
 
 const rows = computed(() => [
@@ -83,6 +104,8 @@ function open(which: 'profile' | 'password') {
     newPassword.value = ''
     confirmPassword.value = ''
     emailCode.value = ''
+    proof.value = ''
+    if (which === 'profile') void loadProof()
     attempted.value = false
     dialog.value = which
 }
@@ -192,6 +215,7 @@ function savePassword() {
                         :class="shown(emailError) && 'border-error/70'"
                         placeholder="you@example.com" />
                 </FormField>
+                <ProofField v-if="needsCode" id="prof-proof" v-model="proof" :kind="proofKind" />
                 <FormField
                     v-if="needsCode"
                     size="md"

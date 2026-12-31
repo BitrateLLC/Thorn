@@ -141,8 +141,13 @@ const EXACT: Record<string, string> = {
     '验证码邮件发送失败，请稍后再试或联系管理员':
         'Could not send the code email. Try again later or contact the administrator',
     '站点未开启邮件发送，请联系管理员': 'Email is not set up on this site. Please contact the administrator',
-    '如果该账户存在且绑定了邮箱，验证码已发送': 'If the account exists and has an email, a code is on its way',
-    '该邮箱绑定了多个账户，请改用用户名找回': 'Several accounts use this email. Use your username instead',
+    '如果该账户存在且绑定了邮箱，验证码已发送。邮箱绑定了多个账户时请改用用户名':
+        'If the account exists and has an email, a code is on its way. If several accounts share the email, use your username',
+    '注册过于频繁，请稍后再试': 'Too many sign-ups. Try again later',
+    '密码输错次数过多，请 15 分钟后再试': 'Too many wrong passwords. Try again in 15 minutes',
+    '请输入两步验证码，确认是本人操作': 'Enter a two-step code to confirm it is you',
+    '请输入当前密码，确认是本人操作。没有密码时请退出后重新登录再试':
+        'Enter your current password to confirm it is you. If you have none, sign out, sign in again and retry',
     请填写用户名或邮箱: 'Enter your username or email',
     这已经是当前绑定的邮箱: 'This is already your email',
 

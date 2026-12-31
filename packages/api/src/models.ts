@@ -377,7 +377,7 @@ export interface AuthConfigView {
     allow_register: boolean
     /** 还没有任何账户，必须先完成首次初始化。 */
     needs_setup: boolean
-    /** 服务端设置了 THORN_SETUP_TOKEN，初始化时需要提供。 */
+    /** 初始化时要提供令牌：THORN_SETUP_TOKEN，没设置时在服务端启动日志里。 */
     setup_token_required: boolean
     setup_min_password_len: number
     /** 站点已开启邮件：可以用邮箱找回密码，修改邮箱需验证 */

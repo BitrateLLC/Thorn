@@ -3569,6 +3569,13 @@ async fn email_codes_guard_register_reset_and_email_change() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    // It is sent after the answer.
+    for _ in 0..500 {
+        if mails.lock().unwrap().len() > sent_before {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
     let code = last_code(&mails);
     let (status, body) = json_call(
         &app,
@@ -3599,6 +3606,133 @@ async fn email_codes_guard_register_reset_and_email_change() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn setup_needs_a_token_even_when_none_was_configured() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let mut state = AppState::with_options(conn.clone(), false, true);
+    state.guard_setup().unwrap();
+    let token = state.setup_token.clone().expect("a token of its own");
+    assert!(token.len() >= 32);
+    let app = build_router(state, None);
+    let (_, cfg) = json_call(&app, "GET", "/api/v1/auth/config", Value::Null).await;
+    assert_eq!(cfg["setup_token_required"], true);
+    assert!(!cfg.to_string().contains(&token));
+
+    let setup = |token: &str| {
+        json_call(
+            &app,
+            "POST",
+            "/api/v1/auth/setup",
+            json!({ "username": "root", "password": "correct-horse", "setup_token": token }),
+        )
+    };
+    assert_eq!(setup("").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(setup("guess").await.0, StatusCode::FORBIDDEN);
+    let (status, body) = setup(&token).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    // A panel that is set up starts as before.
+    let mut state = AppState::with_options(conn, false, true);
+    state.guard_setup().unwrap();
+    assert_eq!(state.setup_token, None);
+}
+
+#[tokio::test]
+async fn registrations_are_limited_per_address() {
+    use axum::extract::ConnectInfo;
+    use http::StatusCode;
+    use std::net::SocketAddr;
+    use tower::ServiceExt;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    setup_first_admin(&app, "first-admin-pw").await;
+    let register = async |ip: &str, username: &str| {
+        let peer: SocketAddr = ip.parse().unwrap();
+        let body = json!({ "username": username, "password": "password123" });
+        let req = http::Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/register")
+            .header("content-type", "application/json")
+            .extension(ConnectInfo(peer))
+            .body(axum::body::Body::from(body.to_string()))
+            .unwrap();
+        app.clone().oneshot(req).await.unwrap().status()
+    };
+
+    let first = "[2001:db8:1:2::1]:1";
+    assert_eq!(register(first, "user1").await, StatusCode::CREATED);
+    // A name that is taken makes no account and does not count.
+    assert_eq!(register(first, "user1").await, StatusCode::CONFLICT);
+    for _ in 0..8 {
+        assert!(state.register_limiter.attempt("2001:db8:1:2::/64"));
+    }
+    // One visitor has a whole /64 to pick addresses from.
+    let second = "[2001:db8:1:2:ffff::9]:1";
+    assert_eq!(register(second, "user2").await, StatusCode::CREATED);
+    let refused = register(second, "user3").await;
+    assert_eq!(refused, StatusCode::TOO_MANY_REQUESTS);
+    let other = register("203.0.113.9:1", "user4").await;
+    assert_eq!(other, StatusCode::CREATED);
+
+    // Behind a proxy the panel does not trust, everyone has the same address.
+    for _ in 0..99 {
+        assert!(state.register_proxied_limiter.attempt(""));
+    }
+    let proxied = register("172.17.0.1:1", "user5").await;
+    assert_eq!(proxied, StatusCode::CREATED);
+    let refused = register("10.0.0.1:1", "user6").await;
+    assert_eq!(refused, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn nodes_say_whose_client_addresses_they_believe() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    add_machine(&state, "m1").await;
+    let node = |transport: Value| {
+        json!({
+            "machine_id": "m1", "name": "n", "tag": "n", "protocol": "vmess", "listen": "0.0.0.0",
+            "port": 8443, "enabled": true, "users": [], "config": { "transport": transport },
+        })
+    };
+    let open = json!({ "type": "tcp", "accept_proxy_protocol": true });
+    let (status, body) =
+        authed_call(&app, "POST", "/api/v1/nodes", &admin, node(open.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("trusted_proxies"), "{body}");
+
+    let closed =
+        json!({ "type": "tcp", "accept_proxy_protocol": true, "trusted_proxies": ["10.0.0.0/8"] });
+    let (status, body) = authed_call(&app, "POST", "/api/v1/nodes", &admin, node(closed)).await;
+    assert!(status.is_success(), "{body}");
+    let uri = format!("/api/v1/nodes/{}", body["node"]["id"]);
+    let (status, _) = authed_call(&app, "PUT", &uri, &admin, node(open.clone())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // One saved before this was checked can still be edited.
+    let stored = json!({ "transport": open }).to_string();
+    state
+        .db
+        .execute(
+            "UPDATE nodes SET config_json = ?1",
+            &[thorn_data::SqlValue::from(stored)],
+        )
+        .unwrap();
+    let (status, body) = authed_call(&app, "PUT", &uri, &admin, node(open)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// Registers a portal user and returns (user id, portal token).
@@ -6814,4 +6948,467 @@ async fn gift_card_codes_cannot_be_found_by_trying_them_out() {
         );
     }
     assert_eq!(attempt(bob, QUOTE, "REAL".into()).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_machine_only_counts_traffic_of_its_own_nodes() {
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    let (user, _) = register_user(&app, "buyer").await;
+    let mut nodes = Vec::new();
+    for machine in ["serving", "other"] {
+        add_machine(&state, machine).await;
+        let node = node_features::create_node(
+            &state,
+            CreateNodeReq {
+                machine_id: machine.into(),
+                name: machine.into(),
+                tag: None,
+                protocol: "trojan".into(),
+                listen: "0.0.0.0".into(),
+                port: 443,
+                enabled: true,
+                config: json!({}),
+                users: vec![],
+            },
+        );
+        nodes.push(node.await.unwrap().node.id);
+    }
+    let post = async |path: &str, body: Value| {
+        let uri = format!("/api/v1/subscriptions/{path}");
+        let (status, body) = authed_call(&app, "POST", &uri, &admin, body).await;
+        assert!(status.is_success(), "{body}");
+        body
+    };
+    let line = post(
+        "endpoints",
+        json!({ "name": "line", "mode": "direct", "node_id": nodes[0], "enabled": true }),
+    )
+    .await;
+    let plan = post(
+        "plans",
+        json!({ "slug": "p", "name": "P", "traffic_limit_bytes": 1000,
+                "endpoint_ids": [line["id"]] }),
+    )
+    .await;
+    post(
+        "users/grant",
+        json!({ "user_id": user, "plan_id": plan["id"] }),
+    )
+    .await;
+
+    let addr = serve(&state).await;
+    // Neither another machine's node, nor one that does not exist, nor an own one that the
+    // user has no access to.
+    let reports = [
+        ("other", nodes[0], 0),
+        ("other", 987_654, 0),
+        ("other", nodes[1], 0),
+        ("serving", nodes[0], 600),
+    ];
+    for (machine, node, used) in reports {
+        let mut ws = agent_hello(addr, machine, "203.0.113.66").await;
+        let report = json!({
+            "type": "report_metrics", "batch_id": 1, "boot_id": format!("{machine}-{node}"),
+            "current_revision": 0, "system": {},
+            "nodes": [{ "node_id": node, "tag": "n", "status": "running",
+                "total_up": 300, "total_down": 300,
+                "users": [{ "user": format!("sub:{user}"), "up": 300, "down": 300 }] }]
+        });
+        ws.send(WsMsg::Text(report.to_string().into()))
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let msg = ws.next().await.expect("open").expect("frame");
+                if msg.into_text().is_ok_and(|t| t.contains("\"ack\"")) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("the report is acknowledged");
+        let sub = state.subscriptions.list_subscriptions().unwrap().remove(0);
+        assert_eq!(sub.used_up + sub.used_down, used, "{machine} {node}");
+        assert_eq!(sub.status, "active");
+    }
+}
+
+#[tokio::test]
+async fn a_card_used_elsewhere_does_not_discount_a_cancelled_order() {
+    use http::StatusCode;
+    use std::collections::BTreeMap;
+    use thorn_web::modules::payments::crypto::form_encode;
+    use thorn_web::modules::payments::providers::epay;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let app = build_router(AppState::with_options(conn, false, true), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    let channel = json!({ "code": "alipay", "kind": "epay", "name": "a", "enabled": true,
+        "config": { "api_url": "https://pay.example.com/", "pid": "1001", "key": "s3cret",
+                    "pay_type": "alipay" } });
+    let (status, body) = authed_call(
+        &app,
+        "PUT",
+        "/api/v1/system/payments",
+        &admin,
+        json!({ "public_url": "https://panel.example.com/", "channels": [channel] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (_, plan) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/plans",
+        &admin,
+        json!({ "slug": "pro", "name": "Pro", "price_cents": 10_000, "currency": "CNY",
+                "duration_days": 30 }),
+    )
+    .await;
+    let mut cards = Vec::new();
+    for code in ["ONCE", "GONE"] {
+        let card = json!({ "code": code, "name": code, "unit": "percent", "value": 90,
+                           "max_uses": 1 });
+        let (status, card) = authed_call(
+            &app,
+            "POST",
+            "/api/v1/gifts",
+            &admin,
+            common::shared_discount(card),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{card}");
+        cards.push(card["gift"]["id"].clone());
+    }
+    let (_, user) = register_user(&app, "buyer").await;
+
+    let order = async |code: &str, cancel: bool| {
+        let req = json!({ "plan_id": plan["id"], "payment_provider": "alipay",
+                          "coupon_code": code });
+        let (status, order) = authed_call(&app, "POST", "/api/v1/portal/orders", &user, req).await;
+        assert_eq!(status, StatusCode::CREATED, "{order}");
+        assert_eq!(order["amount_cents"], 1000);
+        let no = order["order_no"].as_str().unwrap().to_string();
+        if cancel {
+            let uri = format!("/api/v1/portal/orders/{no}/cancel");
+            let (status, _) = authed_call(&app, "POST", &uri, &user, Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+        no
+    };
+    let pay = async |no: &str| {
+        let trade = format!("EP-{no}");
+        let mut params: BTreeMap<String, String> = [
+            ("pid", "1001"),
+            ("trade_no", &trade),
+            ("out_trade_no", no),
+            ("type", "alipay"),
+            ("name", "Pro"),
+            ("money", "10.00"),
+            ("trade_status", "TRADE_SUCCESS"),
+        ]
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        let sign = epay::sign(&params, "s3cret");
+        params.insert("sign".into(), sign);
+        params.insert("sign_type".into(), "MD5".into());
+        let query = form_encode(&params.iter().collect::<Vec<_>>());
+        let uri = format!("/api/v1/payments/webhook/alipay?{query}");
+        let (status, reply) = raw_call(&app, "GET", &uri, "").await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        let (_, orders) =
+            authed_call(&app, "GET", "/api/v1/portal/orders", &user, Value::Null).await;
+        let orders = orders.as_array().unwrap();
+        let paid = orders.iter().find(|o| o["order_no"] == *no).unwrap();
+        paid["status"].as_str().unwrap().to_string()
+    };
+    let held = async || {
+        let (_, balance) =
+            authed_call(&app, "GET", "/api/v1/portal/balance", &user, Value::Null).await;
+        balance["balances"][0]["cents"].as_i64().unwrap_or(0)
+    };
+    let expires = async || {
+        let uri = "/api/v1/portal/subscription";
+        let (_, sub) = authed_call(&app, "GET", uri, &user, Value::Null).await;
+        sub["subscription"]["expires_at"].as_i64()
+    };
+
+    let first = order("ONCE", true).await;
+    let second = order("ONCE", true).await;
+    let third = order("ONCE", false).await;
+    // The open order has the card now. The money for the others is not lost.
+    assert_eq!(pay(&first).await, "refunded");
+    assert_eq!((held().await, expires().await), (1000, None));
+    assert_eq!(pay(&third).await, "paid");
+    let end = expires().await;
+    assert!(end.is_some());
+    assert_eq!(pay(&second).await, "refunded");
+    // Payment platforms report a payment more than once.
+    assert_eq!(pay(&second).await, "refunded");
+    assert_eq!((held().await, expires().await), (2000, end));
+
+    // All of it came in.
+    let (_, board) = authed_call(&app, "GET", "/api/v1/dashboard", &admin, Value::Null).await;
+    assert!(board.to_string().contains(":3000"), "{board}");
+
+    // Nobody can tell any more how often a deleted card was used.
+    let late = order("GONE", true).await;
+    let uri = format!("/api/v1/gifts/{}", cards[1]);
+    let (status, body) = authed_call(&app, "DELETE", &uri, &admin, Value::Null).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(pay(&late).await, "refunded");
+    assert_eq!((held().await, expires().await), (3000, end));
+}
+
+#[tokio::test]
+async fn a_card_nobody_used_since_still_discounts_a_cancelled_order() {
+    use thorn_web::modules::gifts::contracts::Shop;
+    use thorn_web::modules::gifts::is_discount_lost;
+    use thorn_web::shared::tx::transaction;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state.clone(), None);
+    let admin = setup_first_admin(&app, "first-admin-pw").await;
+    let (_, plan) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/subscriptions/plans",
+        &admin,
+        json!({ "slug": "pro", "name": "Pro", "price_cents": 10_000, "currency": "CNY",
+                "duration_days": 30 }),
+    )
+    .await;
+    let card = json!({ "code": "ONCE", "name": "once", "unit": "percent", "value": 90,
+                       "max_uses": 1 });
+    let card = common::shared_discount(card);
+    authed_call(&app, "POST", "/api/v1/gifts", &admin, card).await;
+    let (id, user) = register_user(&app, "buyer").await;
+    let order = async |code: Value| {
+        let req = json!({ "plan_id": plan["id"], "payment_provider": "manual",
+                          "coupon_code": code });
+        let (status, order) = authed_call(&app, "POST", "/api/v1/portal/orders", &user, req).await;
+        assert!(status.is_success(), "{order}");
+        let order = state
+            .subscriptions
+            .require_order_by_no(order["order_no"].as_str().unwrap())
+            .unwrap();
+        state
+            .subscriptions
+            .mark_order_cancelled(&order.order_no)
+            .unwrap()
+    };
+    let reopen = |order| {
+        let subscriptions = &state.subscriptions;
+        subscriptions
+            .reopen_or_credit(order, id, Some("T1"), "Pro")
+            .unwrap()
+    };
+    let (first, second) = (order(json!("ONCE")).await, order(json!("ONCE")).await);
+    let plain = order(Value::Null).await;
+    assert!(reopen(&first));
+    // Open again, it uses the card up.
+    let lost = transaction(&state.db, |tx| {
+        is_discount_lost(tx, Shop::Plans, &second.order_no, id)
+    });
+    assert!(lost.unwrap());
+    assert!(!reopen(&second));
+    assert!(reopen(&plain));
+}
+
+#[tokio::test]
+async fn admins_cannot_lift_a_deny_with_conditions() {
+    use http::StatusCode;
+
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    let app = build_router(state, None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+    let (status, body) = authed_call(
+        &app,
+        "POST",
+        "/api/v1/machines",
+        &root,
+        json!({ "machine_id": "hk-1", "name": "hk-1", "region": "HK" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+
+    let allow = |codes: &[&str]| -> Value {
+        let grant = |c: &&str| json!({ "code": c, "effect": "allow" });
+        codes.iter().map(grant).collect()
+    };
+    let own = allow(&[
+        "admin:read",
+        "groups:read",
+        "groups:create",
+        "groups:update",
+        "users:create",
+        "machines:read",
+        "machines:update",
+    ]);
+    let deny = |actions: &str, conditions: Value| {
+        json!({ "effect": "deny", "actions": [actions], "resources": ["*"],
+                "conditions": conditions })
+    };
+    let no_hk = deny("machines:*", json!({ "regions": ["HK"] }));
+    let new_group = async |token: &str, slug: &str, grants: &Value, policies: Value| {
+        let req = json!({ "slug": slug, "name": slug, "grants": grants, "policies": policies });
+        authed_call(&app, "POST", "/api/v1/groups", token, req).await
+    };
+    let (status, group) = new_group(&root, "no-hk", &own, json!([no_hk])).await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let (status, free) = new_group(
+        &root,
+        "free",
+        &allow(&["admin:read", "machines:read"]),
+        json!([]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{free}");
+    let helper = json!({ "username": "helper", "display_name": "helper",
+                         "password": "password123", "group_id": group["id"] });
+    authed_call(&app, "POST", "/api/v1/users", &root, helper).await;
+    let login = json!({ "username": "helper", "password": "password123", "target": "admin" });
+    let (_, session) = json_call(&app, "POST", "/api/v1/auth/login", login).await;
+    let helper = session["token"].as_str().unwrap().to_string();
+
+    let save_own = async |policies: Value| {
+        let uri = format!("/api/v1/groups/{}", group["id"]);
+        let req = json!({ "name": "no-hk", "enabled": true, "grants": own, "policies": policies });
+        authed_call(&app, "PUT", &uri, &helper, req).await
+    };
+    let narrower = [
+        json!([]),
+        json!([deny("machines:read", json!({ "regions": ["HK"] }))]),
+        json!([deny("machines:*", json!({ "regions": ["JP"] }))]),
+        json!([deny(
+            "machines:*",
+            json!({ "regions": ["HK"], "resource_ids": ["hk-9"] })
+        )]),
+        json!([deny(
+            "machines:*",
+            json!({ "regions": ["HK"], "ip_prefixes": ["10.0.0.0/8"] })
+        )]),
+    ];
+    for policies in &narrower {
+        let (status, body) = save_own(policies.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{policies} {body}");
+        let (status, body) = new_group(&helper, "mine", &own, policies.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{policies} {body}");
+    }
+    let uri = "/api/v1/machines/hk-1";
+    let (status, _) = authed_call(&app, "GET", uri, &helper, Value::Null).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Nor through an account in a group that has no such deny.
+    let sibling = json!({ "username": "sibling", "display_name": "s",
+                          "password": "password123", "group_id": free["id"] });
+    let (status, body) = authed_call(&app, "POST", "/api/v1/users", &helper, sibling).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    // As strict or stricter is fine, and so is a group without those permissions.
+    for policies in [
+        json!([no_hk]),
+        json!([
+            deny("machines:*", json!({ "regions": ["JP", "hk"] })),
+            no_hk
+        ]),
+    ] {
+        let (status, body) = save_own(policies.clone()).await;
+        assert_eq!(status, StatusCode::OK, "{policies} {body}");
+    }
+    let (status, body) = new_group(
+        &helper,
+        "readers",
+        &allow(&["admin:read", "groups:read"]),
+        json!([]),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn only_admins_who_may_edit_a_node_see_its_secrets() {
+    use http::StatusCode;
+
+    const PRIVATE_KEY: &str = "UDzi0tlUhsqhEvs36QXAiZ3-Km64lcLTZzR74-FmL8g";
+    const UUID: &str = "11111111-1111-1111-1111-111111111111";
+    let conn = test_db();
+    run_migrations(&conn).expect("run migrations");
+    let state = AppState::with_options(conn, false, true);
+    add_machine(&state, "hk-1").await;
+    let node = node_features::create_node(
+        &state,
+        CreateNodeReq {
+            machine_id: "hk-1".into(),
+            name: "n".into(),
+            tag: None,
+            protocol: "vless".into(),
+            listen: "0.0.0.0".into(),
+            port: 443,
+            enabled: true,
+            config: json!({ "reality": { "private_key": PRIVATE_KEY, "dest": "example.com:443",
+                "server_names": ["example.com"], "short_ids": ["01"] } }),
+            users: vec![json!({ "uuid": UUID, "name": "bob" })],
+        },
+    )
+    .await
+    .unwrap();
+    let app = build_router(state, None);
+    let root = setup_first_admin(&app, "first-admin-pw").await;
+
+    let login = async |name: &str, codes: &[&str]| {
+        let grants: Value = codes
+            .iter()
+            .map(|c| json!({ "code": c, "effect": "allow" }))
+            .collect();
+        let req = json!({ "slug": name, "name": name, "grants": grants, "policies": [] });
+        let (status, group) = authed_call(&app, "POST", "/api/v1/groups", &root, req).await;
+        assert_eq!(status, StatusCode::CREATED, "{group}");
+        let req = json!({ "username": name, "display_name": name, "password": "password123",
+                          "group_id": group["id"] });
+        authed_call(&app, "POST", "/api/v1/users", &root, req).await;
+        let req = json!({ "username": name, "password": "password123", "target": "admin" });
+        let (_, session) = json_call(&app, "POST", "/api/v1/auth/login", req).await;
+        session["token"].as_str().unwrap().to_string()
+    };
+    let reader = login("reader", &["admin:read", "nodes:read", "machines:read"]).await;
+    let editor = login(
+        "editor",
+        &[
+            "admin:read",
+            "nodes:read",
+            "nodes:update",
+            "machines:read",
+            "machines:update",
+        ],
+    )
+    .await;
+    let one = format!("/api/v1/nodes/{}", node.node.id);
+    for uri in [
+        "/api/v1/nodes",
+        "/api/v1/nodes?machine_id=hk-1",
+        &one,
+        "/api/v1/machines/hk-1/desired-state",
+    ] {
+        for (token, sees) in [(&reader, false), (&editor, true)] {
+            let (status, body) = authed_call(&app, "GET", uri, token, Value::Null).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+            let body = body.to_string();
+            assert_eq!(body.contains(PRIVATE_KEY), sees, "{uri} {body}");
+            assert_eq!(body.contains(UUID), sees, "{uri} {body}");
+            // What the pages show is still there.
+            assert!(
+                body.contains("\"reality\"") && body.contains("bob"),
+                "{body}"
+            );
+        }
+    }
 }

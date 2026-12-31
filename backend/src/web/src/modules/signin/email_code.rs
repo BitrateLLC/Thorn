@@ -16,13 +16,13 @@ fn require_on(state: &AppState) -> AppResult<()> {
     }
 }
 
-pub async fn send(
+pub fn send(
     state: &AppState,
     account: &str,
     client_ip: Option<&str>,
 ) -> AppResult<EmailCodeSentView> {
     require_on(state)?;
-    send_login_code(state, account, client_ip).await
+    send_login_code(state, account, client_ip)
 }
 
 pub fn login(

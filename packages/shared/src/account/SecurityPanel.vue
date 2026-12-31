@@ -20,6 +20,7 @@ import ProviderIcon from '../auth/ProviderIcon.vue'
 import ModalShell from '@thorn/ui/ModalShell.vue'
 import FormField from '@thorn/ui/FormField.vue'
 import SecuritySection from './SecuritySection.vue'
+import ProofField from './ProofField.vue'
 
 /** 个人资料里的「登录与安全」：Passkey、两步验证、绑定的第三方账户。用户中心和后台共用。 */
 const { user } = useAuth()
@@ -49,11 +50,34 @@ async function run(fn: () => Promise<unknown>, done?: string) {
         await load()
         return true
     } catch (err) {
-        if (!isCancelled(err)) pushToast('error', errorText(err))
+        if (!isCancelled(err)) {
+            pushToast('error', errorText(err))
+            // 页面开久了，刚才不用确认的现在可能要确认
+            await load()
+        }
         return false
     } finally {
         busy.value = false
     }
+}
+
+// ---- 确认是本人 ----
+const proofKind = computed(() => view.value?.proof ?? 'password')
+const proof = ref('')
+/** 等用户输入密码或验证码后再做的事 */
+const awaitingProof = ref<((proof: string) => Promise<boolean>) | null>(null)
+
+function withProof(action: (proof: string) => Promise<boolean>) {
+    if (proofKind.value === 'none') {
+        void action('')
+        return
+    }
+    proof.value = ''
+    awaitingProof.value = action
+}
+
+async function submitProof() {
+    if (proof.value.trim() && (await awaitingProof.value?.(proof.value))) awaitingProof.value = null
 }
 
 // ---- Passkey ----
@@ -65,12 +89,13 @@ const passkeyName = ref('')
 
 function openPasskey() {
     passkeyName.value = ''
+    proof.value = ''
     passkeyDialog.value = true
 }
 
 async function addPasskey() {
     const ok = await run(async () => {
-        const opts = await signinApi.passkeyRegisterOptions()
+        const opts = await signinApi.passkeyRegisterOptions(proof.value)
         const att = await createPasskey(opts)
         await signinApi.addPasskey({ ...att, challenge_id: opts.challenge_id, name: passkeyName.value.trim() })
     }, t('security.passkeys.added'))
@@ -99,10 +124,10 @@ const totpSub = computed(() =>
 const confirmFor = ref<'disable' | 'regen' | null>(null)
 const confirmCode = ref('')
 
-async function startTotp() {
+function startTotp(proof: string) {
     setupCode.value = ''
-    await run(async () => {
-        setup.value = await signinApi.totpSetup()
+    return run(async () => {
+        setup.value = await signinApi.totpSetup(proof)
     })
 }
 
@@ -150,9 +175,9 @@ function downloadCodes() {
 }
 
 // ---- 第三方账户 ----
-async function linkRedirect(p: PublicProvider) {
-    await run(async () => {
-        const start = await signinApi.linkStart(p.code)
+function linkRedirect(p: PublicProvider, proof: string) {
+    return run(async () => {
+        const start = await signinApi.linkStart(p.code, proof)
         if (!start.url) return
         rememberReturn({
             kind: 'link',
@@ -163,24 +188,25 @@ async function linkRedirect(p: PublicProvider) {
     })
 }
 
-async function linkTelegram(p: PublicProvider, botId: string) {
+async function linkTelegram(p: PublicProvider, botId: string, proof: string) {
     let data: Record<string, unknown> | null
     try {
         data = await telegramAuth(botId, locale.value)
     } catch (err) {
         pushToast('error', errorText(err))
-        return
+        return false
     }
-    if (!data) return
+    if (!data) return false
     const signed = data
-    await run(async () => {
-        const start = await signinApi.linkStart(p.code)
+    return run(async () => {
+        const start = await signinApi.linkStart(p.code, proof)
         await signinApi.externalWidget(p.code, start.state, signed)
     }, t('signin.linked', { name: p.name }))
 }
 
 function link(p: PublicProvider) {
-    void (p.telegram_bot_id ? linkTelegram(p, p.telegram_bot_id) : linkRedirect(p))
+    const botId = p.telegram_bot_id
+    withProof((proof) => (botId ? linkTelegram(p, botId, proof) : linkRedirect(p, proof)))
 }
 
 async function unlink(id: number, name: string) {
@@ -240,7 +266,7 @@ const timeOrNever = (ts: number | null) =>
                         {{ t('security.totp.disable') }}
                     </button>
                 </template>
-                <button v-else type="button" class="portal-btn-outline" :disabled="busy" @click="startTotp">
+                <button v-else type="button" class="portal-btn-outline" :disabled="busy" @click="withProof(startTotp)">
                     {{ t('security.totp.enable') }}
                 </button>
             </template>
@@ -292,7 +318,7 @@ const timeOrNever = (ts: number | null) =>
             width="max-w-sm"
             body-class="px-5 py-5"
             @close="passkeyDialog = false">
-            <form id="passkey-form" novalidate @submit.prevent="addPasskey">
+            <form id="passkey-form" class="flex flex-col gap-4" novalidate @submit.prevent="addPasskey">
                 <FormField size="md" :label="t('security.passkeys.name')" for="passkey-name">
                     <input
                         id="passkey-name"
@@ -303,14 +329,44 @@ const timeOrNever = (ts: number | null) =>
                         class="input auth-input w-full"
                         :placeholder="t('security.passkeys.namePh')" />
                 </FormField>
+                <ProofField id="passkey-proof" v-model="proof" :kind="proofKind" />
             </form>
             <template #footer>
                 <button type="button" class="btn btn-ghost btn-sm h-9 min-h-9" @click="passkeyDialog = false">
                     {{ t('common.cancel') }}
                 </button>
-                <button type="submit" form="passkey-form" class="btn btn-primary btn-sm h-9 min-h-9" :disabled="busy">
+                <button
+                    type="submit"
+                    form="passkey-form"
+                    class="btn btn-primary btn-sm h-9 min-h-9"
+                    :disabled="busy || (proofKind !== 'none' && !proof.trim())">
                     <span v-if="busy" class="loading loading-spinner loading-xs" />
                     {{ t('security.passkeys.add') }}
+                </button>
+            </template>
+        </ModalShell>
+
+        <!-- 开启两步验证、绑定第三方账户前确认是本人 -->
+        <ModalShell
+            :open="awaitingProof !== null"
+            :title="t('security.proof.title')"
+            width="max-w-sm"
+            body-class="px-5 py-5"
+            @close="awaitingProof = null">
+            <form id="proof-form" novalidate @submit.prevent="submitProof">
+                <ProofField id="proof" v-model="proof" :kind="proofKind" autofocus />
+            </form>
+            <template #footer>
+                <button type="button" class="btn btn-ghost btn-sm h-9 min-h-9" @click="awaitingProof = null">
+                    {{ t('common.cancel') }}
+                </button>
+                <button
+                    type="submit"
+                    form="proof-form"
+                    class="btn btn-primary btn-sm h-9 min-h-9"
+                    :disabled="busy || !proof.trim()">
+                    <span v-if="busy" class="loading loading-spinner loading-xs" />
+                    {{ t('security.proof.continue') }}
                 </button>
             </template>
         </ModalShell>

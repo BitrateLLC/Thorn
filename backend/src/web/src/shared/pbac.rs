@@ -51,6 +51,23 @@ pub struct PolicyCondition {
 }
 
 impl PolicyCondition {
+    /// Whether these conditions hold wherever `other`'s do.
+    fn covers(&self, other: &Self) -> bool {
+        let list = |mine: &[String], theirs: &[String], covers: fn(&str, &str) -> bool| {
+            mine.is_empty()
+                || !theirs.is_empty() && theirs.iter().all(|t| mine.iter().any(|m| covers(m, t)))
+        };
+        let name = |mine: &str, theirs: &str| mine == "*" || mine.eq_ignore_ascii_case(theirs);
+        list(&self.scopes, &other.scopes, name)
+            && list(&self.regions, &other.regions, name)
+            && list(&self.resource_ids, &other.resource_ids, |mine, theirs| {
+                pattern_matches(mine, theirs.trim())
+            })
+            && list(&self.ip_prefixes, &other.ip_prefixes, |mine, theirs| {
+                mine.trim() == theirs.trim() || ip_matches(mine, theirs)
+            })
+    }
+
     pub fn matches(&self, ctx: &EvalContext<'_>) -> bool {
         if !self.scopes.is_empty() {
             let Some(scope) = ctx.scope else {
@@ -400,6 +417,39 @@ pub fn grants_admin_entry(grants: &[PermissionGrant], statements: &[PolicyStatem
             .any(|s| s.effect == Effect::Allow && matches(s))
 }
 
+fn applies_to(stmt: &PolicyStatement, action: &str, resource: &str) -> bool {
+    let unconditional = PolicyStatement {
+        conditions: None,
+        ..stmt.clone()
+    };
+    statement_matches(
+        &unconditional,
+        &EvalContext {
+            action,
+            resource,
+            ..Default::default()
+        },
+    )
+}
+
+/// Whether `statements` deny `action` at least wherever the denies among `limits` do, for
+/// some regions, resources or addresses only.
+pub fn keeps_denies(
+    statements: &[PolicyStatement],
+    limits: &[PolicyStatement],
+    action: &str,
+    resource: &str,
+) -> bool {
+    let denies = |s: &&PolicyStatement| s.effect == Effect::Deny && applies_to(s, action, resource);
+    limits.iter().filter(denies).all(|limit| {
+        let limit = limit.conditions.clone().unwrap_or_default();
+        statements
+            .iter()
+            .filter(denies)
+            .any(|s| s.conditions.as_ref().is_none_or(|c| c.covers(&limit)))
+    })
+}
+
 /// Whether a group with these rules could ever use `action`, whatever the request's region,
 /// resource id, scope or address: the most the group might reach. Only denies that always
 /// hold take something away.
@@ -409,20 +459,7 @@ pub fn may_ever_allow(
     action: &str,
     resource: &str,
 ) -> bool {
-    let covers = |s: &PolicyStatement| {
-        let unconditional = PolicyStatement {
-            conditions: None,
-            ..s.clone()
-        };
-        statement_matches(
-            &unconditional,
-            &EvalContext {
-                action,
-                resource,
-                ..Default::default()
-            },
-        )
-    };
+    let covers = |s: &PolicyStatement| applies_to(s, action, resource);
     let denied = grants
         .iter()
         .any(|g| g.effect == Effect::Deny && pattern_matches(&g.code, action))

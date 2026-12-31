@@ -256,9 +256,28 @@ pub struct UserSigninView {
     pub identities: Vec<IdentityView>,
 }
 
+/// What a user has to show again before a session may add another way of signing in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Proof {
+    None,
+    Password,
+    /// A two-step code or a recovery code.
+    Code,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct ProofReq {
+    /// See [`Proof`]; empty when none is needed.
+    #[serde(default)]
+    pub proof: String,
+}
+
 /// Everything the profile shows under 登录与安全.
 #[derive(Debug, Serialize)]
 pub struct SecurityView {
+    /// What adding another way in will ask for.
+    pub proof: Proof,
     pub totp_enabled: bool,
     pub recovery_codes_left: usize,
     pub passkey_enabled: bool,

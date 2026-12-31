@@ -8,6 +8,7 @@ use crate::modules::iam::contracts::{
 };
 use crate::modules::iam::extractor::{AuthPrincipal, extract_client_ip};
 use crate::modules::iam::features;
+use crate::modules::signin::confirm;
 use crate::modules::turnstile::HumanCheck;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::pbac::EvalDecision;
@@ -178,6 +179,8 @@ async fn send_bind_code(
     principal: AuthPrincipal,
     Json(req): Json<BindEmailCodeReq>,
 ) -> AppResult<Json<EmailCodeSentView>> {
+    // Whoever holds the email can reset the password. The code sent now is what changes it.
+    confirm::require(&state, &principal, req.proof).await?;
     let ip = principal.client_ip.clone();
     Ok(Json(
         features::send_bind_code(&state, &principal, &req.email, ip.as_deref()).await?,

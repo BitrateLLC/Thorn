@@ -9,6 +9,7 @@ use super::gateway::{
 use crate::AppState;
 use crate::modules::subscriptions::contracts::{ConfirmOrderReq, PaymentProviderInfo};
 use crate::modules::subscriptions::features::{confirm_order_paid, order_title};
+use crate::modules::subscriptions::repositories::BUYER_IS_GONE;
 use crate::modules::{balance, idc};
 use crate::shared::errors::{AppError, AppResult};
 use std::collections::{BTreeMap, HashSet};
@@ -363,6 +364,37 @@ fn settle_without_buyer(
     Ok(())
 }
 
+/// Opens a cancelled order again, now that it is paid. `false` if its discount is gone and the
+/// money went to the buyer's balance.
+fn reopen(
+    state: &AppState,
+    order: &SubOrderEntity,
+    provider_trade_no: Option<&str>,
+) -> AppResult<bool> {
+    let user_id = order
+        .user_id
+        .ok_or_else(|| AppError::conflict(BUYER_IS_GONE))?;
+    let plan = state.subscriptions.require_plan(order.plan_id)?;
+    let title = order_title(&plan.name, order.months);
+    let open = state
+        .subscriptions
+        .reopen_or_credit(order, user_id, provider_trade_no, &title)?;
+    if !open {
+        let user = state.iam.require_user(user_id)?;
+        state.notify.order_paid(
+            &order.order_no,
+            &format!(
+                "{}（取消后才付款，打折卡已用在别的订单，没有开通，已退到余额）",
+                user.username
+            ),
+            &title,
+            order.amount_cents,
+            &order.currency,
+        );
+    }
+    Ok(open)
+}
+
 /// Whether the payment is the one the order asked for: same channel, amount and currency.
 fn check_payment(
     channel: &PaymentChannel,
@@ -432,14 +464,14 @@ async fn settle(state: &AppState, channel: &PaymentChannel, event: PaidEvent) ->
     }
     match order.status.as_str() {
         // 平台重复投递
-        "paid" => return Ok(()),
+        "paid" | "refunded" => return Ok(()),
         "pending" => {}
         // 用户取消后又在支付页付了款：钱已经收到，照样开通
         "cancelled" => {
-            tracing::warn!(order = %order.order_no, "cancelled order was paid; reopening it");
-            state
-                .subscriptions
-                .reopen_cancelled_order(&order.order_no)?;
+            tracing::warn!(order = %order.order_no, "cancelled order was paid");
+            if !reopen(state, &order, event.provider_trade_no.as_deref())? {
+                return Ok(());
+            }
         }
         other => {
             tracing::warn!(order = %order.order_no, status = %other, "payment for an order that cannot be settled");
@@ -454,13 +486,16 @@ async fn settle(state: &AppState, channel: &PaymentChannel, event: PaidEvent) ->
             tracing::info!(order = %order.order_no, channel = %channel.code, "order paid via webhook");
             Ok(())
         }
-        // 同一笔付款的两次投递同时到达，另一次已经开通了
+        // 同一笔付款的两次投递同时到达，另一次已经处理好了
         Err(e)
-            if state
-                .subscriptions
-                .require_order_by_no(&order.order_no)?
-                .status
-                == "paid" =>
+            if matches!(
+                state
+                    .subscriptions
+                    .require_order_by_no(&order.order_no)?
+                    .status
+                    .as_str(),
+                "paid" | "refunded"
+            ) =>
         {
             tracing::debug!(order = %order.order_no, error = %e, "order already settled");
             Ok(())

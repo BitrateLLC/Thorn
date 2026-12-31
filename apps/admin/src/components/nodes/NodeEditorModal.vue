@@ -96,6 +96,8 @@ const shadowTlsUsers = ref<{ name: string; password: string }[]>([])
 const tcpProxyProtocol = ref(false)
 const trustedProxies = ref('')
 const trustedXff = ref('')
+/** 打开时就没填可信代理的旧节点，保存时不强制补 */
+const wasOpenTrust = ref(false)
 const xhttpMaxSessions = ref<number | null>(null)
 
 const securityMode = ref<'none' | 'tls' | 'reality'>('none')
@@ -313,6 +315,7 @@ function resetFormForCreate() {
     tcpProxyProtocol.value = false
     trustedProxies.value = ''
     trustedXff.value = ''
+    wasOpenTrust.value = false
     xhttpMaxSessions.value = null
 
     securityMode.value = 'none'
@@ -437,6 +440,9 @@ function hydrateFromEditing(node: NodeView) {
         if (typeof tr.accept_proxy_protocol === 'boolean') tcpProxyProtocol.value = tr.accept_proxy_protocol
         if (Array.isArray(tr.trusted_proxies)) trustedProxies.value = tr.trusted_proxies.join(', ')
         if (Array.isArray(tr.trusted_x_forwarded_for)) trustedXff.value = tr.trusted_x_forwarded_for.join(', ')
+        wasOpenTrust.value =
+            (tcpProxyProtocol.value || splitCsv(trustedXff.value).length > 0) &&
+            splitCsv(trustedProxies.value).length === 0
         if (typeof tr.max_sessions === 'number') xhttpMaxSessions.value = tr.max_sessions
     }
 
@@ -1162,6 +1168,11 @@ const issues = computed<Issue[]>(() => {
             ? splitCsv(trustedProxies.value).find((c) => !/^[0-9a-f:.]+(\/\d{1,3})?$/i.test(c))
             : undefined
         if (badProxy !== undefined) add('transport', 'trustedProxies', `可信代理 "${badProxy}" 不是合法的 IP 或 CIDR`)
+        const takesClientIp =
+            transportType.value === 'tcp' ? tcpProxyProtocol.value : splitCsv(trustedXff.value).length > 0
+        if (trustVisible && takesClientIp && !wasOpenTrust.value && !splitCsv(trustedProxies.value).length) {
+            add('transport', 'trustedProxies', '请填写可信代理，否则客户端可以伪造来源 IP')
+        }
         if (transportType.value === 'mkcp' && mkcpHeader.value === 'dns' && !mkcpDnsDomain.value.trim()) {
             add('transport', 'mkcpDnsDomain', 'mKCP 使用 dns 头部伪装时必须填写 dns_domain')
         }
@@ -2250,7 +2261,7 @@ function submit() {
                                 :class="!HTTP_TRANSPORTS.has(transportType) && 'sm:col-span-2'"
                                 label="可信代理 trusted_proxies"
                                 :error="fe('trustedProxies')"
-                                hint="留空则信任任何来源，客户端可伪造 IP">
+                                hint="只有这些来源带来的 IP 才算数。要信任任何来源，填 0.0.0.0/0, ::/0">
                                 <input
                                     v-model="trustedProxies"
                                     type="text"

@@ -7,6 +7,7 @@ use crate::modules::nodes::contracts::{
 use crate::modules::nodes::features;
 use crate::shared::errors::AppResult;
 use crate::shared::response::Json;
+use crate::shared::rose_schema;
 use axum::Router;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
@@ -31,6 +32,23 @@ fn node_owner_context(state: &AppState, id: u64) -> AppResult<(Option<String>, O
     Ok((region, Some(node.machine_id)))
 }
 
+/// Leaves private keys and user credentials in `view` only for a principal who may edit
+/// that node.
+fn hide_secrets_unless_editor(
+    principal: &AuthPrincipal,
+    region: Option<&str>,
+    mut view: NodeView,
+) -> NodeView {
+    let may_edit = principal
+        .require_admin_with_ctx("nodes:update", "nodes", region, Some(&view.machine_id))
+        .is_ok();
+    if !may_edit {
+        rose_schema::remove_secrets(&mut view.config);
+        view.users.iter_mut().for_each(rose_schema::remove_secrets);
+    }
+    view
+}
+
 async fn list(
     State(state): State<AppState>,
     principal: AuthPrincipal,
@@ -39,7 +57,13 @@ async fn list(
     if let Some(ref mid) = query.machine_id {
         let region = state.machines.get(mid)?.and_then(|m| m.region);
         principal.require_admin_with_ctx("nodes:read", "nodes", region.as_deref(), Some(mid))?;
-        return Ok(Json(features::list_nodes(&state, Some(mid)).await?));
+        let nodes = features::list_nodes(&state, Some(mid)).await?;
+        return Ok(Json(
+            nodes
+                .into_iter()
+                .map(|n| hide_secrets_unless_editor(&principal, region.as_deref(), n))
+                .collect(),
+        ));
     }
 
     principal.require_scoped_admin("nodes:read", "nodes")?;
@@ -52,13 +76,14 @@ async fn list(
     let all = features::list_nodes(&state, None).await?;
     let filtered = all
         .into_iter()
-        .filter(|n| {
+        .filter_map(|n| {
             let region = region_by_machine
                 .get(&n.machine_id)
                 .and_then(|r| r.as_deref());
             principal
                 .require_admin_with_ctx("nodes:read", "nodes", region, Some(&n.machine_id))
                 .is_ok()
+                .then(|| hide_secrets_unless_editor(&principal, region, n))
         })
         .collect();
     Ok(Json(filtered))
@@ -77,7 +102,12 @@ async fn get_one(
         region.as_deref(),
         Some(machine_id.as_deref().unwrap_or(&fallback_id)),
     )?;
-    Ok(Json(features::get_node(&state, id).await?))
+    let node = features::get_node(&state, id).await?;
+    Ok(Json(hide_secrets_unless_editor(
+        &principal,
+        region.as_deref(),
+        node,
+    )))
 }
 
 async fn create(

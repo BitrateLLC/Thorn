@@ -60,6 +60,10 @@ pub fn update_user(
         new_hash.as_deref(),
     )?;
 
+    // A password someone else sets hands the account back to its owner.
+    if new_hash.is_some() && user_id != actor.user.id {
+        state.iam.delete_passkeys_for_user(user_id)?;
+    }
     if !req.enabled || new_hash.is_some() || (was_active_admin && !will_be_active_admin) {
         if user_id == actor.user.id && req.enabled && will_be_active_admin {
             let _ = state

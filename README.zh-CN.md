@@ -107,6 +107,10 @@ docker build -t thorn:local .
 docker run -d --name thorn -p 8080:8080 -v thorn-data:/data thorn:local
 ```
 
+启动后打开面板创建管理员。初始化需要填写令牌，防止面板已经能被访问时被别人抢先注册：令牌是启动日志里的 `setup_token`（`docker logs thorn 2>&1 | grep setup_token`，每次重启会换新的）；设置了 `THORN_SETUP_TOKEN` 时就是它的值。
+
+面板以用户 `10001` 运行。容器启动时会把 `/data` 的属主改成这个用户，旧镜像留下的数据卷可以直接用。数据库或日志目录不在 `/data` 下时，需要事先让用户 `10001` 可写；`THORN_BIND` 可能需要使用 1023 以上的端口。
+
 默认使用 `/data/thorn.db` 里的 SQLite。改用 PostgreSQL 只需两个环境变量，例如 Docker Compose：
 
 ```yaml
@@ -215,6 +219,7 @@ Agent 上线后，在面板中新增、修改、启停或删除节点均会自�
 | `THORN_LOG_FORMAT`      | `compact`                                        | 结构化日志格式：`compact` 或 `json`                   |
 | `THORN_LOG_DIR`         | _(未设置)_                                       | 可选日志目录（开启后异步按天滚动落盘）                |
 | `THORN_LOG_FILE_PREFIX` | `thorn.log`                                      | 滚动日志文件名前缀（仅在设置 `THORN_LOG_DIR` 时生效） |
+| `THORN_SETUP_TOKEN`     | _(随机生成，见日志)_                             | 创建第一个管理员时要填的令牌；多个实例共用一个数据库时请设置 |
 | `THORN_ALLOW_REGISTER`  | `false`                                          | 是否开放注册；在「系统设置」保存过一次后以页面开关为准 |
 | `THORN_TURNSTILE`       | `true`                                           | 设为 `false` 时强制关闭 Cloudflare 人机验证，用于验证出问题、谁都登录不了的时候 |
 | `TZ`                    | _(系统时区，容器里是 UTC)_ | 面板时区，如 `Asia/Shanghai`：按月付费的到期日和每月流量重置按它计算 |
