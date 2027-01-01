@@ -89,15 +89,15 @@ fn has_room(tx: &Tx<'_>, instance: &Instance, more_gb: i64) -> AppResult<bool> {
 /// What a new or bigger disk comes to.
 struct Purchase {
     instance: Instance,
+    /// With the disk.
+    after: Instance,
     end: i64,
     disk: DiskOrder,
-    /// For the whole machine a month, before and after.
-    monthly: (i64, i64),
 }
 
 impl Purchase {
     fn amount(&self) -> i64 {
-        orders::difference(self.monthly.0, self.monthly.1, self.end)
+        orders::cost(&self.instance, &self.after, self.end)
     }
 }
 
@@ -121,30 +121,46 @@ fn purchase(tx: &Tx<'_>, user: &UserEntity, id: &str, choice: &DiskChoice) -> Ap
         }
         None => (new_id(), 0, 0),
     };
-    let more = choice.gb - has;
-    if more <= 0 || more % offer.step_gb != 0 || choice.gb > offer.max_gb {
+    // The range first: it is any number, and some would overflow.
+    let bigger = choice.gb > has && choice.gb <= offer.max_gb;
+    if !bigger || (choice.gb - has) % offer.step_gb != 0 {
         return Err(AppError::bad_request(format!(
             "数据盘只能扩大，每次加 {} GB 的整数倍，单盘最大 {} GB",
             offer.step_gb, offer.max_gb
         )));
     }
+    let more = choice.gb - has;
     if !has_room(tx, &instance, more)? {
         return Err(AppError::conflict("所在节点的硬盘空间不够，暂时不能加购"));
     }
     // What is there keeps its price.
     let price_cents = costs + more / offer.step_gb * offer.price_cents;
-    let before = instance.monthly();
+    let disk = DiskOrder {
+        id: disk_id,
+        had_gb: has,
+        gb: choice.gb,
+        price_cents,
+    };
     Ok(Purchase {
-        monthly: (before, before - costs + price_cents),
-        disk: DiskOrder {
-            id: disk_id,
-            had_gb: has,
-            gb: choice.gb,
-            price_cents,
-        },
+        after: with_disk(&instance, &disk),
+        disk,
         instance,
         end,
     })
+}
+
+/// The instance as it is once it has this disk.
+fn with_disk(instance: &Instance, bought: &DiskOrder) -> Instance {
+    let mut after = instance.clone();
+    let mut disks = after.disks.iter_mut();
+    match disks.find(|d| d.id == bought.id && !d.deleting) {
+        Some(disk) => (disk.gb, disk.price_cents) = (bought.gb, bought.price_cents),
+        None => {
+            let disk = InstanceDisk::new(&bought.id, bought.gb, bought.price_cents);
+            after.disks.push(disk);
+        }
+    }
+    after
 }
 
 fn usable<'a>(instance: &'a Instance, disk_id: &str) -> AppResult<&'a InstanceDisk> {
@@ -170,7 +186,7 @@ pub fn quote(
         Ok(AddOnQuoteView {
             amount_cents: p.amount(),
             price_cents: p.disk.price_cents,
-            monthly_cents: p.monthly.1,
+            monthly_cents: p.after.monthly(),
         })
     })
 }
@@ -195,12 +211,13 @@ pub async fn buy(
             title: format!("数据盘 {} · {what}", p.instance.name),
             months: 0,
             amount_cents: p.amount(),
-            currency: p.instance.currency,
+            currency: p.instance.currency.clone(),
             config: OrderConfig {
                 basis: Some(Basis {
-                    price_cents: p.monthly.0,
+                    price_cents: p.instance.monthly(),
                     expires_at: p.end,
                 }),
+                hourly_cents: p.instance.hourly_cents,
                 disk: Some(p.disk),
                 ..OrderConfig::default()
             },
@@ -220,30 +237,18 @@ pub(super) fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<orders::Done> {
     else {
         return Ok(Err("云主机已删除或正在重装"));
     };
-    let mut disks = instance.disks.clone();
-    let has = disks.iter_mut().find(|d| d.id == bought.id && !d.deleting);
-    let had_gb = has.as_ref().map_or(0, |d| d.gb);
+    let mut disks = instance.disks.iter();
+    let has = disks.find(|d| d.id == bought.id && !d.deleting);
+    let had_gb = has.map_or(0, |d| d.gb);
     if instance.monthly() != basis.price_cents || had_gb != bought.had_gb {
         return Ok(Err("云主机的配置已经变过"));
     }
     if !has_room(tx, &instance, bought.gb - had_gb)? {
         return Ok(Err("节点的硬盘空间不够"));
     }
-    match has {
-        Some(disk) => (disk.gb, disk.price_cents) = (bought.gb, bought.price_cents),
-        None => disks.push(InstanceDisk::new(&bought.id, bought.gb, bought.price_cents)),
-    }
-    save(tx, id, &disks)?;
-    let monthly = Instance {
-        disks,
-        ..instance.clone()
-    }
-    .monthly();
-    let until = orders::end_at_price(&instance, &basis, monthly);
-    tx.run(
-        "UPDATE idc.instances SET expires_at = ?2 WHERE id = ?1",
-        &[id.into(), until.into()],
-    )?;
+    let after = with_disk(&instance, bought);
+    save(tx, id, &after.disks)?;
+    orders::set_end(tx, order, &basis, &instance, &after)?;
     Ok(Ok(instance.id))
 }
 
@@ -287,6 +292,7 @@ pub fn set(state: &AppState, id: &str, req: SetDiskReq) -> AppResult<()> {
 /// Deletes a disk with all that is on it. What was paid for it is not given back.
 pub fn delete(state: &AppState, caller: Caller<'_>, id: &str, disk_id: &str) -> AppResult<()> {
     change(state, caller, id, |tx, instance| {
+        caller.refuse_if_held(instance)?;
         let mut disks = instance.disks.clone();
         let disk = disks.iter_mut().find(|d| d.id == disk_id);
         let disk = disk.ok_or_else(|| AppError::not_found("数据盘不存在"))?;

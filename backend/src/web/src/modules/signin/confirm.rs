@@ -1,5 +1,5 @@
 //! Proof that whoever holds a session is the account's owner, asked for before it adds
-//! another way in: a passkey, a linked account, an authenticator app or a new email. A
+//! another way in: a passkey, a linked account, an authenticator app, a new email or an API key. A
 //! stolen session ends sometime; what it could add would not.
 
 use super::contracts::Proof;

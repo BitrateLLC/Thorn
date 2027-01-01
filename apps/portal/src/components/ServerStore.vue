@@ -1,17 +1,24 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="P extends PublicServerView">
+import { computed } from 'vue'
 import { useI18n } from '@thorn/i18n'
-import type { IdcStoreProduct } from '@thorn/api/models'
+import type { PublicServerView } from '@thorn/api/models'
 import { discountText } from '@thorn/shared/utils/plan'
 import { formatPrice } from '@thorn/shared/utils/price'
 import { diskText, memoryText } from '@thorn/shared/utils/server'
 
-/** 在售的云主机 */
-defineProps<{ products: IdcStoreProduct[] }>()
-const emit = defineEmits<{ (e: 'choose', product: IdcStoreProduct): void }>()
+/** 在售的云主机；centered 时不足三个也居中，不在一侧留空 */
+const props = defineProps<{ products: P[]; centered?: boolean }>()
+const emit = defineEmits<{ (e: 'choose', product: P): void }>()
 
 const { t } = useI18n()
 
-const specs = (p: IdcStoreProduct): { label: string; value: string; title?: string }[] => [
+const columns = computed(() => {
+    if (props.centered && props.products.length === 1) return 'mx-auto max-w-sm'
+    if (props.centered && props.products.length === 2) return 'mx-auto max-w-3xl sm:grid-cols-2'
+    return 'sm:grid-cols-2 lg:grid-cols-3'
+})
+
+const specs = (p: P): { label: string; value: string; title?: string }[] => [
     { label: t('portal.server.cpu'), value: t('server.cores', { n: p.cores }) },
     { label: t('portal.server.memory'), value: memoryText(p.memory_mb) },
     { label: t('portal.server.disk'), value: diskText(p.disk_gb) },
@@ -31,12 +38,12 @@ const specs = (p: IdcStoreProduct): { label: string; value: string; title?: stri
         : []),
     ...(p.ha ? [{ label: t('server.ha'), value: '✓', title: t('server.ha.hint') }] : []),
 ]
-const offers = (p: IdcStoreProduct) =>
+const offers = (p: P) =>
     p.billing.discounts.map((d) => t('portal.term.upTo', { n: d.months, off: discountText(d.percent_off) })).join(' · ')
 </script>
 
 <template>
-    <ul class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+    <ul class="grid grid-cols-1 gap-5" :class="columns">
         <li v-for="p in products" :key="p.id" class="flex flex-col rounded-2xl border border-base-300 bg-base-100 p-5">
             <div class="flex items-center justify-between gap-3">
                 <h2 class="min-w-0 flex-1 truncate text-[16.5px] font-semibold">{{ p.name }}</h2>

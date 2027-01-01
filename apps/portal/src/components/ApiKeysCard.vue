@@ -4,6 +4,8 @@ import { useI18n } from '@thorn/i18n'
 import { errorText } from '@thorn/i18n/server'
 import type { IdcApiKeyView } from '@thorn/api/models'
 import { myIdcApi } from '@thorn/api/idc'
+import { type Proof, signinApi } from '@thorn/api/signin'
+import ProofField from '@thorn/shared/account/ProofField.vue'
 import { formatTimeAgo } from '@thorn/shared/utils/format'
 import { useConfirm } from '@thorn/ui/useConfirm'
 import { useToast } from '@thorn/ui/useToast'
@@ -21,6 +23,9 @@ const open = ref(false)
 const name = ref('')
 const readOnly = ref(false)
 const saving = ref(false)
+/** 密钥比登录活得久，新建前确认是本人 */
+const proofKind = ref<Proof>('none')
+const proof = ref('')
 /** 刚建好的，只显示这一次 */
 const created = ref('')
 const example = (key: string) => `curl -H 'Authorization: Bearer ${key}' ${window.location.origin}/api/v1/open/servers`
@@ -39,8 +44,18 @@ async function run(work: () => Promise<unknown>) {
 const load = async () => void (keys.value = await myIdcApi.keys())
 onMounted(() => run(load))
 
+async function loadProof() {
+    try {
+        proofKind.value = (await signinApi.security()).proof
+    } catch {
+        proofKind.value = 'password'
+    }
+}
+
 function start() {
     name.value = ''
+    proof.value = ''
+    void loadProof()
     readOnly.value = false
     created.value = ''
     open.value = true
@@ -48,7 +63,14 @@ function start() {
 
 const create = () =>
     run(async () => {
-        created.value = await myIdcApi.createKey(name.value.trim(), readOnly.value)
+        try {
+            created.value = await myIdcApi.createKey(name.value.trim(), readOnly.value, proof.value)
+        } catch (err) {
+            // 弹窗开久了，刚才不用确认的现在可能要确认
+            void loadProof()
+            throw err
+        }
+        proof.value = ''
         await load()
     })
 
@@ -151,6 +173,7 @@ async function copy(text: string) {
                     v-model="readOnly"
                     :label="t('portal.keys.readOnly')"
                     :hint="t('portal.keys.readOnlyHint')" />
+                <ProofField id="key-proof" v-model="proof" :kind="proofKind" />
             </form>
             <template #footer>
                 <button
@@ -168,7 +191,7 @@ async function copy(text: string) {
                         type="submit"
                         form="portal-key-form"
                         class="portal-btn-primary !h-10 !shadow-none"
-                        :disabled="saving">
+                        :disabled="saving || (proofKind !== 'none' && !proof.trim())">
                         <span v-if="saving" class="loading loading-spinner loading-xs" />
                         {{ t('portal.keys.new') }}
                     </button>

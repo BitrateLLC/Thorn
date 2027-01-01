@@ -3,7 +3,7 @@
 
 use super::catalog::load_settings;
 use super::entities::*;
-use super::{Idc, addresses, chores, disks, drift, maintenance, now, private, provision};
+use super::{Idc, addresses, chores, disks, drift, maintenance, meters, now, private, provision};
 use crate::AppState;
 use crate::modules::mail::templates::SystemMail;
 use crate::modules::notify::notifier::format_time;
@@ -191,6 +191,9 @@ fn next_step(tx: &Tx<'_>, instance: &Instance) -> AppResult<Option<Action>> {
             "UPDATE idc.instances SET status = 'deleting', updated_at = ?2 WHERE id = ?1",
             &[instance.id.as_str().into(), now.into()],
         )?;
+        if instance.hourly_cents.is_some() {
+            meters::keep(tx, instance)?;
+        }
         return Ok(Some(Action::Destroy));
     }
     // Nothing can be done with one that is not there.
@@ -554,13 +557,23 @@ fn begin_term(tx: &Tx<'_>, instance: &Instance, now: i64) -> AppResult<()> {
     } else {
         0
     };
+    // The month of traffic it goes on from may have ended meanwhile.
+    let anchor = instance.traffic_anchor();
+    let (used, bonus_gb) = if terms::next_month(anchor, instance.created_at) <= now {
+        (0, 0)
+    } else {
+        (instance.traffic_used, instance.bonus_gb)
+    };
     tx.run(
-        "UPDATE idc.instances SET expires_at = expires_at + ?2, traffic_reset_at = ?3
+        "UPDATE idc.instances SET expires_at = expires_at + ?2, free_until = free_until + ?2,
+             traffic_reset_at = ?3, traffic_used = ?4, bonus_gb = ?5
          WHERE id = ?1",
         &[
             instance.id.as_str().into(),
             waited.into(),
-            terms::next_month(instance.created_at, now).into(),
+            terms::next_month(anchor, now).into(),
+            used.into(),
+            bonus_gb.into(),
         ],
     )?;
     Ok(())

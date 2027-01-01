@@ -413,6 +413,65 @@ pub struct StoreProduct {
     pub image_ids: Vec<i64>,
 }
 
+/// What anybody sees of the store on the home page.
+#[derive(Debug, Serialize)]
+pub struct PublicStoreView {
+    pub products: Vec<PublicProduct>,
+    /// Names of the systems there are.
+    pub images: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PublicProduct {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub region: String,
+    #[serde(flatten)]
+    pub size: Size,
+    pub ipv4: bool,
+    pub ipv6: bool,
+    pub container: bool,
+    pub nat_ports: Option<i64>,
+    pub price_cents: i64,
+    pub currency: String,
+    pub billing: PlanBilling,
+    pub hourly_cents: Option<i64>,
+    pub ha: bool,
+    pub sold_out: bool,
+}
+
+impl From<StoreProduct> for PublicProduct {
+    fn from(p: StoreProduct) -> Self {
+        Self {
+            id: p.id,
+            name: p.name,
+            description: p.description,
+            region: p.region,
+            size: p.size,
+            ipv4: p.ipv4,
+            ipv6: p.ipv6,
+            container: p.container,
+            nat_ports: p.nat_ports,
+            price_cents: p.price_cents,
+            currency: p.currency,
+            billing: p.billing,
+            hourly_cents: p.hourly_cents,
+            ha: p.ha,
+            sold_out: p.sold_out,
+        }
+    }
+}
+
+impl From<StoreView> for PublicStoreView {
+    fn from(store: StoreView) -> Self {
+        Self {
+            products: store.products.into_iter().map(Into::into).collect(),
+            images: store.images.into_iter().map(|i| i.name).collect(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct StoreImage {
     pub id: i64,
@@ -476,7 +535,7 @@ pub struct PrivateReq {
 /// What an owner settles about an instance.
 #[derive(Debug, Deserialize)]
 pub struct InstanceOptionsReq {
-    /// Pays the next term from the balance.
+    /// Pays the next term from the balance, or goes on charging by the hour.
     pub auto_renew: bool,
     /// Between automatic backups: 0 (none), 1 or 7.
     pub backup_days: i64,
@@ -873,6 +932,9 @@ pub struct NewKeyReq {
     pub name: String,
     #[serde(default)]
     pub read_only: bool,
+    /// That it is the owner of the account who asks.
+    #[serde(default)]
+    pub proof: String,
 }
 
 #[derive(Debug, Serialize)]

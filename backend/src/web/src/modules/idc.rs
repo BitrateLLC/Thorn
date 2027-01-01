@@ -28,6 +28,7 @@ pub mod hub;
 pub mod instances;
 pub mod jobs;
 mod maintenance;
+mod meters;
 pub mod orders;
 mod private;
 mod provision;
@@ -131,6 +132,7 @@ impl Idc {
                     &[user_id.into(), now().into()],
                 )?;
                 api_keys::forget_user(tx, user_id)?;
+                meters::forget_user(tx, user_id)?;
             }
             Ok(())
         })

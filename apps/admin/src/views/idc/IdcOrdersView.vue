@@ -224,7 +224,7 @@ async function cancel(o: IdcOrderView) {
                         { value: 'elsewhere', label: '已线下退回' },
                     ]" />
             </FormField>
-            <p class="text-[12.5px] text-warning">退款不会停掉云主机，需要的话请另外处理</p>
+            <p class="text-[12.5px] text-warning">退款不会停掉云主机，需要的话请另外处理。按小时的云主机之后删除时，不会再退这笔钱</p>
         </IdcDialog>
     </div>
 </template>

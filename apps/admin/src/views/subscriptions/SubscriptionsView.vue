@@ -63,8 +63,9 @@ function setOrderView(view: OrderView) {
 }
 const giftsPanel = ref<InstanceType<typeof GiftsPanel> | null>(null)
 
-/** 页面标题跟随当前二级页面 */
+/** 页面标题跟随当前二级页面；优惠管理里目前只有礼品卡 */
 const pageTitle = computed(() => {
+    if (activeTab.value === 'gifts') return t('nav.gifts.title')
     const mod = findModule('subscriptions')
     const current = mod?.children.find((c) => c.id === activeTab.value)
     return current ? t(current.label) : t('nav.subscriptions')

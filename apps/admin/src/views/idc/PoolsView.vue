@@ -61,6 +61,12 @@ const bridges = computed(() => {
     return names.map((name) => ({ value: name, label: name }))
 })
 
+/** 和私有网络同一个网桥，又没填 VLAN */
+const exposed = computed(() => {
+    const cluster = clusters.value.find((c) => c.id === form.cluster_id)
+    return form.vlan === null && Boolean(form.bridge) && cluster?.private?.bridge === form.bridge
+})
+
 function open(pool: IdcPoolView | null) {
     Object.assign(form, blank(), { cluster_id: clusters.value[0]?.id })
     if (pool) {
@@ -205,6 +211,9 @@ async function remove(pool: IdcPoolView) {
                 <FormField label="VLAN" for="pool-vlan">
                     <NumberInput id="pool-vlan" v-model="form.vlan" :min="1" :max="4094" optional placeholder="无" />
                 </FormField>
+                <p v-if="exposed" class="text-[12.5px] leading-relaxed text-warning sm:col-span-2">
+                    私有网络也用这个网桥。网桥没开 VLAN aware 时，客户能进入别人的内网：请打开它、填 VLAN，或换一个网桥。
+                </p>
                 <FormField label="网段" for="pool-network" required>
                     <input
                         id="pool-network"

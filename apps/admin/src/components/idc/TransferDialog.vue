@@ -36,7 +36,7 @@ watch(
         <ul class="list-disc space-y-1 pl-4 text-[12.5px] leading-relaxed text-base-content/65">
             <li>现在属于 {{ server?.username }}，剩余时间一起转走，自动续费会关闭，没付款的订单会取消。</li>
             <li>原用户可能还记得密码或留有 SSH 公钥，过户后请让新用户改掉。</li>
-            <li v-if="server?.hourly_cents != null">按小时计费，以后从新用户的余额里扣。</li>
+            <li v-if="server?.hourly_cents != null">按小时计费，新用户自己开启自动扣费后才会继续，否则已付的时间用完就停机。</li>
             <li v-if="server?.private_ip" class="text-error">还在私有网络里，要先退出才能过户。</li>
         </ul>
     </IdcDialog>

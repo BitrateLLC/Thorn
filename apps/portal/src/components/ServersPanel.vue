@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { useLiveEvents } from '@thorn/shared/useLiveEvents'
 import { useServerActions } from '@thorn/shared/useServerActions'
 import { useI18n } from '@thorn/i18n'
@@ -78,6 +79,15 @@ type Dialog =
     | 'rescue'
 const dialog = ref<{ kind: Dialog; id: string } | null>(null)
 const buying = ref<IdcStoreProduct | null>(null)
+
+/** 从首页点了某一款过来（?tab=servers&product=3），直接打开下单 */
+const route = useRoute()
+if (route.query.product) {
+    const chosen = props.store.products.find((p) => String(p.id) === route.query.product && !p.sold_out)
+    browsing.value = true
+    buying.value = chosen ?? null
+    void useRouter().replace({ query: { tab: 'servers' } })
+}
 const target = (kind: Dialog) =>
     dialog.value?.kind === kind ? (props.servers.find((s) => s.id === dialog.value?.id) ?? null) : null
 

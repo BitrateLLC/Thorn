@@ -208,7 +208,8 @@ fn exchange(tx: &Tx<'_>, old: &Ip, id: &str, picked: Option<i64>) -> AppResult<(
 
 /// Takes a further address away. What was paid for it is not given back.
 pub fn drop_one(state: &AppState, caller: Caller<'_>, id: &str, ip_id: i64) -> AppResult<()> {
-    change(state, caller, id, |tx, _, ips| {
+    change(state, caller, id, |tx, instance, ips| {
+        caller.refuse_if_held(instance)?;
         if !held(&ips, ip_id)?.extra {
             return Err(AppError::conflict("主地址只能更换，不能移除"));
         }
@@ -268,12 +269,20 @@ struct Purchase {
 }
 
 impl Purchase {
-    fn monthly(&self) -> i64 {
-        self.instance.monthly() + self.address.price_cents
+    fn after(&self) -> Instance {
+        with_address(&self.instance, &self.address)
     }
 
     fn amount(&self) -> i64 {
-        orders::difference(self.instance.monthly(), self.monthly(), self.end)
+        orders::cost(&self.instance, &self.after(), self.end)
+    }
+}
+
+/// The instance as it is once it has this address.
+fn with_address(instance: &Instance, bought: &AddressOrder) -> Instance {
+    Instance {
+        addresses_cents: instance.addresses_cents + bought.price_cents,
+        ..instance.clone()
     }
 }
 
@@ -307,7 +316,7 @@ pub fn quote(state: &AppState, user: &UserEntity, id: &str) -> AppResult<AddOnQu
         Ok(AddOnQuoteView {
             amount_cents: p.amount(),
             price_cents: p.address.price_cents,
-            monthly_cents: p.monthly(),
+            monthly_cents: p.after().monthly(),
         })
     })
 }
@@ -333,6 +342,7 @@ pub async fn buy(
                     price_cents: p.instance.monthly(),
                     expires_at: p.end,
                 }),
+                hourly_cents: p.instance.hourly_cents,
                 address: Some(p.address),
                 ..OrderConfig::default()
             },
@@ -362,12 +372,8 @@ pub(super) fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<orders::Done> {
     if !take(tx, &pool, &instance.id, Some(bought.price_cents))? {
         return Ok(Err("没有空闲的 IP 地址"));
     }
-    let monthly = instance.monthly() + bought.price_cents;
-    let until = orders::end_at_price(&instance, &basis, monthly);
-    tx.run(
-        "UPDATE idc.instances SET expires_at = ?2 WHERE id = ?1",
-        &[instance.id.as_str().into(), until.into()],
-    )?;
+    let after = with_address(&instance, bought);
+    orders::set_end(tx, order, &basis, &instance, &after)?;
     touch(tx, &instance.id)?;
     Ok(Ok(instance.id))
 }

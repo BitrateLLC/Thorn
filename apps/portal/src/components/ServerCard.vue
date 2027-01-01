@@ -57,8 +57,8 @@ const notice = computed(() => {
     if (s.status === 'waiting' || s.status === 'creating')
         return { tone: 'text-base-content/60', key: 'portal.server.waitingHint' }
     if (s.status === 'failed') return { tone: 'text-error', key: 'portal.server.failedHint' }
-    if (s.suspended && expired.value && s.hourly_cents !== null)
-        return { tone: 'text-error', key: 'portal.hourly.ended' }
+    if (s.suspended && !s.held && expired.value && s.hourly_cents !== null)
+        return { tone: 'text-error', key: `portal.hourly.${s.auto_renew ? 'ended' : 'stopped'}` }
     if (s.suspended) return { tone: 'text-error', key: `portal.server.${expired.value ? 'expiredHint' : 'heldHint'}` }
     return null
 })
@@ -83,10 +83,10 @@ const more = computed<RowAction[]>(() => {
         onSelect: () => emit('command', command),
     })
     const { running, snapshot_limit, snapshots, can, container, rescue, disks, disk_offer } = props.server
-    const { isos, address_offer, addresses, private_ip, hourly_cents, status, job } = props.server
+    const { isos, address_offer, addresses, private_ip, hourly_cents, held, status, job } = props.server
     const leave: RowAction = {
-        ...item('delete', t('portal.hourly.delete'), hourly_cents === null || status === 'deleting', true),
-        // 停用了也能删
+        ...item('delete', t('portal.hourly.delete'), hourly_cents === null || held || status === 'deleting', true),
+        // 余额不够停机了也能删
         disabled: props.sending || job?.state === 'open',
     }
     if (!usable.value) return leave.hidden ? [] : [leave]
@@ -140,6 +140,11 @@ const partitions = computed(() =>
               .slice(0, 4)
         : [],
 )
+/** 过户来的按小时云主机，要新主人自己开启才继续扣费 */
+const unpaid = computed(() => {
+    const { hourly_cents, auto_renew, held, status } = props.server
+    return hourly_cents !== null && !auto_renew && !held && status === 'active'
+})
 /** 能取消或者知道进度的操作才单独占一行，其他的看状态就够了 */
 const progress = computed(() => {
     const { job } = props.server
@@ -203,7 +208,20 @@ async function copy(text: string) {
             class="border-t border-base-300/60 px-6 py-3"
             :server="server"
             :cancel="myIdcApi.cancel" />
-        <p v-if="notice" class="border-t border-base-300/60 px-6 py-4 text-[14px]" :class="notice.tone">
+        <div
+            v-if="unpaid"
+            class="flex flex-wrap items-center gap-3 border-t border-base-300/60 px-6 py-4 text-[14px]"
+            :class="notice?.tone ?? 'text-warning'">
+            {{ t(notice?.key ?? 'portal.hourly.unpaid') }}
+            <button
+                type="button"
+                class="portal-btn-outline ml-auto"
+                :disabled="sending"
+                @click="emit('command', 'autoRenew')">
+                {{ t('portal.hourly.keep') }}
+            </button>
+        </div>
+        <p v-else-if="notice" class="border-t border-base-300/60 px-6 py-4 text-[14px]" :class="notice.tone">
             {{ t(notice.key) }}
         </p>
         <div

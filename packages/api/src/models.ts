@@ -1530,7 +1530,8 @@ export interface IdcProductView extends SaveIdcProductReq {
     full: boolean
 }
 
-export interface IdcStoreProduct extends IdcSize {
+/** 首页上的在售云主机，不需要登录 */
+export interface PublicServerView extends IdcSize {
     id: number
     name: string
     description: string
@@ -1543,14 +1544,23 @@ export interface IdcStoreProduct extends IdcSize {
     price_cents: number
     currency: string
     billing: PlanBilling
-    /** 买了以后可以加购的数据盘 */
-    disks: IdcDiskOffer | null
-    addresses: IdcAddressOffer | null
     /** 也能按小时买，从余额扣 */
     hourly_cents: number | null
     /** 节点故障时在其他节点上自动启动 */
     ha: boolean
     sold_out: boolean
+}
+
+export interface PublicStoreView {
+    products: PublicServerView[]
+    /** 可选系统的名称 */
+    images: string[]
+}
+
+export interface IdcStoreProduct extends PublicServerView {
+    /** 买了以后可以加购的数据盘 */
+    disks: IdcDiskOffer | null
+    addresses: IdcAddressOffer | null
     image_ids: number[]
 }
 

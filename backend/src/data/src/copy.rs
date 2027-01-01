@@ -61,6 +61,7 @@ pub const TABLES: &[&str] = &[
     "idc.private_networks",
     "idc.api_keys",
     "idc.chores",
+    "idc.traffic_meters",
 ];
 
 /// Filled by the PostgreSQL migrations themselves; the source's own rows replace them.

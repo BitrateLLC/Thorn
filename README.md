@@ -28,8 +28,8 @@ Thorn communicates with `rose` agents over persistent WebSocket connections (`ws
     - Progress: slow work such as backups and moves shows how far it is. Customers can cancel a backup, administrators also a move.
     - Disk usage: shows how full each partition is if `qemu-guest-agent` runs in the system.
     - Further addresses: set prices for adding and changing IPv4 addresses in the product, and customers order them on their own. An added address has to be set up inside the system by hand; a server can change one address a day.
-    - Paying by the hour: set an hourly price in the product. Customers prepay 24 hours at a time from their balance, also while the server is off. It stops when the balance runs out and starts again after a top-up. Deleting it refunds the whole hours left, and it can be turned into a monthly one. Servers that stay expired are deleted after the days set for that, like all others.
-    - Private networks: pick a bridge and a range of VLANs in the cluster, and the virtual machines of one customer in that cluster reach each other on a VLAN of their own. With several nodes the switch has to let these VLANs through.
+    - Paying by the hour: set an hourly price in the product. Customers prepay 24 hours at a time from their balance, also while the server is off. It stops when the balance runs out and starts again after a top-up. Deleting it refunds the whole hours left, and it can be turned into a monthly one. Traffic used that month counts for the next server of the same product, and one an administrator suspended cannot be deleted by its owner. Servers that stay expired are deleted after the days set for that, like all others.
+    - Private networks: pick a bridge and a range of VLANs in the cluster, and the virtual machines of one customer in that cluster reach each other on a VLAN of their own. With several nodes the switch has to let these VLANs through. Make the bridge VLAN aware; otherwise no IP pool without a VLAN may share it, or customers could get into the networks of others.
     - Boot discs: pick from the ISOs that are on PVE, and customers can start their servers from them.
     - Node maintenance: stop setting up servers on a node, or move the ones on it away one by one. Those that cannot move are listed with the reason.
     - Automatic recovery: if a node fails, its servers start on another one. Takes shared storage and an Orris installed with `--ha`; switch it on in the product or for a single server.
@@ -37,7 +37,7 @@ Thorn communicates with `rose` agents over persistent WebSocket connections (`ws
     - Comparing: every 6 hours the servers are compared with PVE. What was changed by hand is listed and can be changed back with one click, but for things like a disk that grew.
     - Taking over and clearing up: turns machines made by hand in PVE into servers of a user without stopping them, and deletes machines and backups of servers that are no longer in the panel.
     - Busy servers: tells administrators when CPU or outgoing traffic stays above a limit, and can slow the server down until an administrator lifts it. Off by default.
-    - New owners: administrators can hand a server to another user. The old owner may still know the password, so the new one should change it.
+    - New owners: administrators can hand a server to another user. The old owner may still know the password, so the new one should change it. A server paid by the hour is only charged to the new owner once they agree, and stops when the time that is paid is over if they do not.
     - API for customers: they create keys on the account page and send `Authorization: Bearer thorn_…`. A key may make 120 requests a minute, and changing the login password ends all of them.
 
         | Request | What it does |
@@ -71,8 +71,8 @@ Thorn/
 │   ├── shared/                    # Shared by both apps: sign-in, security, servers, prices
 │   └── vite-config/               # Shared build setup: small fonts, precompression
 ├── scripts/
-│   ├── dev.mjs                    # Starts both apps
-│   └── build.mjs                  # Builds both apps into one dist/
+│   ├── dev.js                     # Starts both apps
+│   └── build.js                   # Builds both apps into one dist/
 ├── backend/                          # Rust Cargo Workspace (Data + Web modular monolith)
 │   ├── Cargo.toml                    # members = ["src/data", "src/idc-protocol", "src/web"]
 │   ├── migrations/                   # Versioned SQLite SQL migrations (PostgreSQL ones in postgres/)

@@ -9,6 +9,7 @@ use super::{
 };
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
+use crate::modules::signin::confirm;
 use crate::shared::errors::AppResult;
 use crate::shared::response::Json;
 use axum::Router;
@@ -146,6 +147,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/idc/orders/{order_no}/cancel", post(admin_cancel))
         .route("/api/v1/idc/orders/{order_no}/refund", post(refund_order))
         .route("/api/v1/idc/orders/{order_no}/retry", post(retry_order))
+        .route("/api/v1/public/servers", get(public_store))
         .route("/api/v1/portal/idc/store", get(store))
         .route("/api/v1/portal/idc/events", get(events))
         .route("/api/v1/portal/idc/instances", get(my_instances))
@@ -952,6 +954,12 @@ async fn retry_order(
     Ok(Json(orders::retry(&state, &order_no)?))
 }
 
+// ---- Home page ----
+
+async fn public_store(State(state): State<AppState>) -> AppResult<impl IntoResponse> {
+    Ok(Json(PublicStoreView::from(state.idc.store()?)))
+}
+
 // ---- Portal ----
 
 async fn store(
@@ -1261,9 +1269,11 @@ async fn my_keys(
 async fn create_key(
     State(state): State<AppState>,
     principal: AuthPrincipal,
-    Json(req): Json<NewKeyReq>,
+    Json(mut req): Json<NewKeyReq>,
 ) -> AppResult<impl IntoResponse> {
     may_buy(&principal)?;
+    // It outlives the session.
+    confirm::require(&state, &principal, std::mem::take(&mut req.proof)).await?;
     let key = state.idc.create_api_key(&principal.user, &req)?;
     Ok((StatusCode::CREATED, Json(key)))
 }

@@ -609,3 +609,356 @@ async fn programs_get_keys() {
     let (status, _) = p.call("GET", servers, &his, Value::Null).await;
     assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
 }
+
+/// A machine by the hour that runs, and its id.
+async fn rent(p: &Panel) -> String {
+    let (status, order) = alice(p, "POST", "orders", hourly(p)).await;
+    assert_eq!(status, CREATED, "{order}");
+    p.active().await;
+    p.mine().await["id"].as_str().unwrap().to_string()
+}
+
+async fn end_of(p: &Panel, id: &str) -> i64 {
+    instance(p, id).await["expires_at"].as_i64().unwrap()
+}
+
+#[tokio::test]
+async fn orders_of_the_old_owner_do_nothing_to_the_machine() {
+    let mut p = Panel::new().await;
+    let more = json!({ "addresses": { "price_cents": 600, "max": 1, "replace_cents": 100 },
+                       "packs": [{ "gb": 100, "price_cents": 500 }] });
+    p.product = another(&p, more).await;
+    let id = p.buy().await;
+    p.active().await;
+    let bigger = another(
+        &p,
+        json!({ "name": "大型", "cores": 4, "price_cents": 6000 }),
+    )
+    .await;
+    let ip = instance(&p, &id).await["addresses"][0]["id"].clone();
+    let pay = |key: &str, value: Value| json!({ key: value, "payment_provider": "manual" });
+    let mut orders = Vec::new();
+    for (path, body) in [
+        ("upgrades".to_string(), pay("product_id", bigger)),
+        ("renew".to_string(), pay("months", json!(1))),
+        ("addresses".to_string(), pay("x", json!(1))),
+        (format!("addresses/{ip}/replace"), pay("x", json!(1))),
+        ("traffic".to_string(), pay("gb", json!(100))),
+    ] {
+        let (status, order) = alice(&p, "POST", &format!("instances/{id}/{path}"), body).await;
+        assert_eq!(status, CREATED, "{path}: {order}");
+        let no = order["order_no"].as_str().unwrap().to_string();
+        alice(&p, "POST", &format!("orders/{no}/cancel"), Value::Null).await;
+        orders.push(no);
+    }
+    p.register("bob").await;
+    let owner = format!("instances/{id}/owner");
+    let (status, v) = p.admin("PUT", &owner, json!({ "username": "bob" })).await;
+    assert_eq!(status, OK, "{v}");
+    let before = instance(&p, &id).await;
+    for no in &orders {
+        let (status, paid) = p
+            .admin("POST", &format!("orders/{no}/confirm"), json!({}))
+            .await;
+        assert_eq!(status, OK, "{paid}");
+        assert_eq!(paid["status"], "paid");
+        assert_eq!(paid["problem"], "云主机已过户给别的用户");
+        let (status, _) = p
+            .admin("POST", &format!("orders/{no}/retry"), Value::Null)
+            .await;
+        assert_eq!(status, CONFLICT);
+    }
+    let after = instance(&p, &id).await;
+    for what in [
+        "monthly_cents",
+        "expires_at",
+        "addresses",
+        "bonus_gb",
+        "cores",
+    ] {
+        assert_eq!(before[what], after[what], "{what}");
+    }
+}
+
+#[tokio::test]
+async fn upgrading_by_the_hour_earns_nothing() {
+    let p = hourly_panel(10_000).await;
+    let id = rent(&p).await;
+    // The price of an hour goes up by more than that of a month.
+    let bigger = json!({ "name": "大型", "cores": 4, "price_cents": 6000, "hourly_cents": 30 });
+    let product = another(&p, bigger).await;
+    let soon = now() + 1800;
+    p.sql(&format!("UPDATE idc.instances SET expires_at = {soon}"));
+    let up = json!({ "product_id": product, "payment_provider": "manual" });
+    let (status, order) = alice(&p, "POST", &format!("instances/{id}/upgrades"), up).await;
+    assert_eq!(status, CREATED, "{order}");
+    assert_eq!(order["amount_cents"], 20, "one hour was left");
+    // The next day is charged at the old price before the order is paid.
+    worker::pass(&p.state).unwrap();
+    let before = p.balance().await;
+    assert_eq!(before, 10_000 - 480);
+    p.confirm(&order).await;
+    settled(&p, &id).await;
+    assert_eq!(p.mine().await["hourly_cents"], 30);
+    // Half an hour and a day at 10, and the 20 of the order, buy this at 30.
+    let worth = (1800 + DAY) * 10 + 20 * 3600;
+    let lasts = end_of(&p, &id).await - now();
+    assert!((lasts - worth / 30).abs() < 60, "{lasts}");
+    let (status, _) = alice(&p, "DELETE", &format!("instances/{id}"), Value::Null).await;
+    assert_eq!(status, OK);
+    let back = p.balance().await - before;
+    assert!((210..=265).contains(&back), "no more than was paid: {back}");
+}
+
+#[tokio::test]
+async fn data_disks_by_the_hour_earn_nothing() {
+    let mut p = hourly_panel(10_000).await;
+    let disks = json!({ "step_gb": 10, "price_cents": 7200, "max_gb": 100, "max_disks": 2,
+                        "in_backups": false });
+    let change = json!({ "price_cents": 30_000, "hourly_cents": 10, "disks": disks });
+    p.product = another(&p, change).await;
+    let id = rent(&p).await;
+    let path = format!("instances/{id}/disks");
+    for gb in [
+        i64::MIN,
+        i64::MIN + 10,
+        -9_223_372_036_854_775_800,
+        -10,
+        0,
+        i64::MAX,
+    ] {
+        let buy = json!({ "gb": gb, "payment_provider": "balance" });
+        let (status, v) = alice(&p, "POST", &path, buy).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{gb}: {v}");
+        let (status, _) = alice(&p, "POST", &format!("{path}/quote"), json!({ "gb": gb })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{gb}");
+    }
+    let end = end_of(&p, &id).await;
+    let buy = json!({ "gb": 10, "payment_provider": "balance" });
+    let (status, order) = alice(&p, "POST", &path, buy).await;
+    assert_eq!(status, CREATED, "{order}");
+    assert_eq!(order["amount_cents"], 240, "10 more an hour");
+    settled(&p, &id).await;
+    assert_eq!(p.mine().await["hourly_cents"], 20);
+    assert!(
+        (end_of(&p, &id).await - end).abs() < 60,
+        "as long as before"
+    );
+    // One that is there cannot get a size that is none either.
+    let disk = p.mine().await["disks"][0]["id"].clone();
+    for gb in [i64::MIN, -9_223_372_036_854_775_798, 10, 5] {
+        let grow = json!({ "disk": disk, "gb": gb, "payment_provider": "balance" });
+        let (status, v) = alice(&p, "POST", &path, grow).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{gb}: {v}");
+    }
+}
+
+#[tokio::test]
+async fn money_goes_back_only_once() {
+    let p = hourly_panel(600).await;
+    let id = rent(&p).await;
+    assert_eq!(p.balance().await, 360);
+    let (_, orders) = alice(&p, "GET", "orders", Value::Null).await;
+    let first = orders[0]["order_no"].as_str().unwrap().to_string();
+    let refund = async |no: &str| {
+        let back = json!({ "to_balance": true });
+        p.admin("POST", &format!("orders/{no}/refund"), back).await
+    };
+    let end = end_of(&p, &id).await;
+    let (status, v) = refund(&first).await;
+    assert_eq!(status, OK, "{v}");
+    assert_eq!(p.balance().await, 600);
+    assert_eq!(end_of(&p, &id).await, end, "it goes on");
+    // What is paid on top goes back, and no more than that.
+    let bigger = json!({ "name": "大型", "cores": 4, "price_cents": 6000, "hourly_cents": 12 });
+    let product = another(&p, bigger).await;
+    let up = json!({ "product_id": product, "payment_provider": "balance" });
+    let (status, v) = alice(&p, "POST", &format!("instances/{id}/upgrades"), up).await;
+    assert_eq!(status, CREATED, "{v}");
+    assert_eq!(p.balance().await, 552);
+    settled(&p, &id).await;
+    let (status, _) = alice(&p, "DELETE", &format!("instances/{id}"), Value::Null).await;
+    assert_eq!(status, OK);
+    let now_has = p.balance().await;
+    assert!((588..=600).contains(&now_has), "{now_has}");
+    p.until("it is gone", async || p.mine().await.is_null())
+        .await;
+
+    // The other way round.
+    let id = rent(&p).await;
+    let (_, orders) = alice(&p, "GET", "orders", Value::Null).await;
+    let second = orders[0]["order_no"].as_str().unwrap().to_string();
+    assert_ne!(first, second);
+    alice(&p, "DELETE", &format!("instances/{id}"), Value::Null).await;
+    let has = p.balance().await;
+    let (status, _) = refund(&second).await;
+    assert_eq!(status, CONFLICT, "it went back with the machine");
+    assert_eq!(p.balance().await, has);
+}
+
+#[tokio::test]
+async fn an_old_order_is_refunded_without_touching_what_was_paid_since() {
+    let p = hourly_panel(1000).await;
+    let id = rent(&p).await;
+    let (_, orders) = alice(&p, "GET", "orders", Value::Null).await;
+    let no = orders[0]["order_no"].as_str().unwrap().to_string();
+    // A day later.
+    p.sql("UPDATE idc.orders SET updated_at = updated_at - 86400");
+    let soon = now() + 600;
+    p.sql(&format!("UPDATE idc.instances SET expires_at = {soon}"));
+    worker::pass(&p.state).unwrap();
+    assert_eq!(p.balance().await, 520);
+    let back = json!({ "to_balance": true });
+    let (status, v) = p.admin("POST", &format!("orders/{no}/refund"), back).await;
+    assert_eq!(status, OK, "{v}");
+    assert_eq!(p.balance().await, 760);
+    alice(&p, "DELETE", &format!("instances/{id}"), Value::Null).await;
+    assert_eq!(p.balance().await, 1000, "24 whole hours");
+}
+
+#[tokio::test]
+async fn deleting_a_machine_does_not_bring_new_traffic() {
+    let p = hourly_panel(10_000).await;
+    let id = rent(&p).await;
+    let used = (1i64 << 30) + 5;
+    p.sql(&format!(
+        "UPDATE idc.instances SET traffic_used = {used}, bonus_gb = 2"
+    ));
+    let reset = p.mine().await["traffic_reset_at"].clone();
+    let gone = async |id: &str| {
+        let (status, v) = alice(&p, "DELETE", &format!("instances/{id}"), Value::Null).await;
+        assert_eq!(status, OK, "{v}");
+        p.until("it is gone", async || p.mine().await.is_null())
+            .await;
+        // Addresses rest for a while, and there are only three.
+        p.sql("UPDATE idc.ips SET released_at = NULL");
+    };
+    // Upgrading it first is no way around that.
+    let bigger = json!({ "name": "大型", "cores": 4, "price_cents": 6000, "hourly_cents": 12 });
+    let product = another(&p, bigger).await;
+    let up = json!({ "product_id": product, "payment_provider": "balance" });
+    let (status, v) = alice(&p, "POST", &format!("instances/{id}/upgrades"), up).await;
+    assert_eq!(status, CREATED, "{v}");
+    settled(&p, &id).await;
+    gone(&id).await;
+
+    let id = rent(&p).await;
+    let mine = p.mine().await;
+    assert!(mine["traffic_used"].as_i64().unwrap() >= used, "{mine}");
+    assert_eq!(mine["bonus_gb"], 2, "what was bought is not lost");
+    assert_eq!(mine["traffic_reset_at"], reset);
+    p.sql("UPDATE idc.instances SET bonus_gb = 0");
+    assert_eq!(p.mine().await["throttled"], true);
+    gone(&id).await;
+
+    // Again and again, until the month is over.
+    rent(&p).await;
+    assert_eq!(p.mine().await["throttled"], true);
+
+    // Nor does letting it end and waiting until the panel deletes it.
+    p.settings(json!({ "delete_after_days": 7, "throttle_mbps": 2 }))
+        .await;
+    let (ended, told) = (now() - 9 * DAY, now() - 8 * DAY);
+    p.sql(&format!(
+        "UPDATE idc.instances SET auto_renew = 0, expires_at = {ended}, warned_at = {told}"
+    ));
+    worker::pass(&p.state).unwrap();
+    p.until("it is gone", async || p.mine().await.is_null())
+        .await;
+    p.sql("UPDATE idc.ips SET released_at = NULL");
+    let id = rent(&p).await;
+    assert_eq!(p.mine().await["throttled"], true);
+    gone(&id).await;
+    p.sql("UPDATE idc.traffic_meters SET reset_at = 1");
+    worker::slow_pass(&p.state).await.unwrap();
+    rent(&p).await;
+    let mine = p.mine().await;
+    assert!(mine["traffic_used"].as_i64().unwrap() < used, "{mine}");
+}
+
+#[tokio::test]
+async fn owners_cannot_delete_what_was_suspended() {
+    let p = hourly_panel(600).await;
+    let id = rent(&p).await;
+    let (status, v) = p.edit(&id, json!({ "held": true })).await;
+    assert_eq!(status, OK, "{v}");
+    settled(&p, &id).await;
+    p.sql(
+        "UPDATE idc.instances SET disks_json =
+         '[{\"id\":\"abc\",\"gb\":10,\"price_cents\":0,\"applied_gb\":10}]'",
+    );
+    let before = p.balance().await;
+    for path in [
+        format!("instances/{id}"),
+        format!("instances/{id}/disks/abc"),
+    ] {
+        let (status, v) = alice(&p, "DELETE", &path, Value::Null).await;
+        assert_eq!(status, CONFLICT, "{path}: {v}");
+        assert!(v.to_string().contains("停用"), "{v}");
+    }
+    assert_eq!(p.balance().await, before);
+    p.sql("UPDATE idc.instances SET disks_json = '[]'");
+    let (status, v) = p
+        .admin("DELETE", &format!("instances/{id}"), Value::Null)
+        .await;
+    assert_eq!(status, OK, "administrators can: {v}");
+}
+
+#[tokio::test]
+async fn a_new_owner_is_asked_before_paying_by_the_hour() {
+    let p = hourly_panel(600).await;
+    let id = rent(&p).await;
+    let bob = p.register("bob").await;
+    let owner = format!("instances/{id}/owner");
+    let (status, v) = p.admin("PUT", &owner, json!({ "username": "bob" })).await;
+    assert_eq!(status, OK, "{v}");
+    p.give(1000).await;
+    let bobs = async || {
+        let uri = "/api/v1/portal/balance";
+        let (_, v) = p.call("GET", uri, &bob, Value::Null).await;
+        v["balances"][0]["cents"].as_i64().unwrap_or(0)
+    };
+    assert_eq!(bobs().await, 1000);
+    let over = now() - 60;
+    p.sql(&format!("UPDATE idc.instances SET expires_at = {over}"));
+    worker::pass(&p.state).unwrap();
+    p.until("it stops", async || !p.runs()).await;
+    settled(&p, &id).await;
+    assert_eq!(bobs().await, 1000, "nobody asked");
+
+    let yes = json!({ "auto_renew": true, "backup_days": 0 });
+    let (status, v) = p
+        .portal(&bob, "PUT", &format!("instances/{id}/options"), yes)
+        .await;
+    assert_eq!(status, OK, "{v}");
+    worker::pass(&p.state).unwrap();
+    assert_eq!(bobs().await, 760);
+    p.until("it goes on", async || p.runs()).await;
+    settled(&p, &id).await;
+
+    // With a term the next one is not paid without asking either.
+    let renew = json!({ "months": 1, "payment_provider": "manual" });
+    let (status, order) = p
+        .portal(&bob, "POST", &format!("instances/{id}/renew"), renew)
+        .await;
+    assert_eq!(status, CREATED, "{order}");
+    p.confirm(&order).await;
+    let machine = instance(&p, &id).await;
+    assert_eq!(machine["hourly_cents"], Value::Null);
+    assert_eq!(machine["auto_renew"], false);
+}
+
+#[tokio::test]
+async fn an_old_session_has_to_prove_itself_for_a_key() {
+    let p = Panel::new().await;
+    p.sql("UPDATE user_sessions SET created_at = created_at - 3600");
+    let new = |proof: &str| json!({ "name": "script", "proof": proof });
+    for proof in ["", "wrong-password"] {
+        let (status, _) = alice(&p, "POST", "keys", new(proof)).await;
+        assert!(status.is_client_error(), "{proof}");
+    }
+    let (_, list) = alice(&p, "GET", "keys", Value::Null).await;
+    assert_eq!(list, json!([]));
+    let (status, v) = alice(&p, "POST", "keys", new("password123")).await;
+    assert_eq!(status, CREATED, "{v}");
+}

@@ -2,7 +2,7 @@
 
 use super::catalog::load_settings;
 use super::entities::{Instance, MISSING_AFTER_SECS};
-use super::{drift, hourly, jobs, maintenance, now, orders, rdns};
+use super::{drift, hourly, jobs, maintenance, meters, now, orders, rdns};
 use crate::AppState;
 use crate::modules::balance::topups;
 use crate::modules::mail::templates::SystemMail;
@@ -93,7 +93,7 @@ pub fn pass(state: &AppState) -> AppResult<()> {
                  WHERE id = ?1",
                 &[
                     instance.id.as_str().into(),
-                    terms::next_month(instance.created_at, now).into(),
+                    terms::next_month(instance.traffic_anchor(), now).into(),
                 ],
             )?;
         }
@@ -149,6 +149,7 @@ pub async fn slow_pass(state: &AppState) -> AppResult<()> {
             "DELETE FROM idc.jobs WHERE state <> 'open' AND finished_at < ?1",
             &[(now - KEEP_JOBS_DAYS * DAY).into()],
         )?;
+        meters::clean_up(tx)?;
         tx.run(
             "DELETE FROM idc.chores WHERE state <> 'open' AND finished_at < ?1",
             &[(now - KEEP_JOBS_DAYS * DAY).into()],
@@ -269,7 +270,8 @@ async fn remind(state: &AppState, now: i64) -> AppResult<()> {
     };
     let ending: Vec<Instance> = state.idc.tx(|tx| {
         tx.list(
-            "WHERE i.status = 'active' AND i.hourly_cents IS NULL AND i.expires_at > ?1 AND i.expires_at <= ?2
+            "WHERE i.status = 'active' AND (i.hourly_cents IS NULL OR i.auto_renew = 0)
+               AND i.expires_at > ?1 AND i.expires_at <= ?2
                AND (i.reminded_for IS NULL OR i.reminded_for <> i.expires_at)",
             &[now.into(), (now + days * DAY).into()],
         )

@@ -296,9 +296,12 @@ export const portalZh: Record<string, string> = {
     'portal.hourly.convert': '转包月',
     'portal.hourly.convertHint': '付款后从已付到的时间起按月计费，不再每小时扣费。',
     'portal.hourly.ended': '余额不够，已停机。充值后会自动开机。',
+    'portal.hourly.stopped': '已付的时间用完了，已停机。',
+    'portal.hourly.unpaid': '已付的时间用完后会停机。',
+    'portal.hourly.keep': '开启自动扣费',
     'portal.hourly.delete': '删除云主机',
     'portal.hourly.deleteConfirm': '删除「{name}」？',
-    'portal.hourly.deleteBody': '硬盘上的数据、快照和备份会全部删除，无法恢复。没用完的整小时会退回余额。',
+    'portal.hourly.deleteBody': '硬盘上的数据、快照和备份会全部删除，无法恢复。没用完的整小时会退回余额，本月已用的流量会算到下次买的同款上。',
     'portal.server.slowed': '占用过高的时间太久，已被限速。处理好后请提交工单联系我们解除。',
     'portal.keys': 'API 密钥',
     'portal.keys.hint': '让你的程序查看云主机、开关机和重启。不能付款、重装或删除，也看不到密码。修改登录密码后全部失效。',
@@ -630,10 +633,13 @@ export const portalEn: Record<string, string> = {
     'portal.hourly.convertHint':
         'Once paid, your server is billed by the month from the time it is paid until. Hourly charges stop.',
     'portal.hourly.ended': 'Your balance ran out and the server stopped. It starts again once you top up.',
+    'portal.hourly.stopped': 'The time that was paid is over and the server stopped.',
+    'portal.hourly.unpaid': 'The server stops when the time that is paid is over.',
+    'portal.hourly.keep': 'Keep paying by the hour',
     'portal.hourly.delete': 'Delete server',
     'portal.hourly.deleteConfirm': 'Delete “{name}”?',
     'portal.hourly.deleteBody':
-        'All data, snapshots and backups are deleted for good. Whole hours left go back to your balance.',
+        'All data, snapshots and backups are deleted for good. Whole hours left go back to your balance. Traffic used this month counts for the next server of this kind.',
     'portal.server.slowed':
         'This server was too busy for too long and has been slowed down. Open a ticket once you have looked into it.',
     'portal.keys': 'API keys',

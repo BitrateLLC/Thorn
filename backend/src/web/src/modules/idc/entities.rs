@@ -541,6 +541,7 @@ pub struct Instance {
     pub rescue: bool,
     /// Traffic bought on top for this month.
     pub bonus_gb: i64,
+    /// By the hour: whether to go on charging.
     pub auto_renew: bool,
     pub renew_failed_for: Option<i64>,
     /// Since when Proxmox VE does not list it any more.
@@ -552,6 +553,12 @@ pub struct Instance {
     pub addresses_cents: i64,
     /// Without a term: an hour costs this, and `expires_at` is how far it is paid.
     pub hourly_cents: Option<i64>,
+    /// When the balance was last charged for it, by the hour.
+    pub charged_at: Option<i64>,
+    /// The time until then was paid by an order that was refunded.
+    pub free_until: Option<i64>,
+    /// What the months of its traffic count from, if not its creation.
+    pub traffic_anchor: Option<i64>,
     pub address_changed_at: Option<i64>,
     /// Its address in the private network of its owner.
     pub private_ip: Option<String>,
@@ -592,7 +599,8 @@ impl Entity for Instance {
         (SELECT CAST(COALESCE(SUM(a.price_cents), 0) AS BIGINT) FROM idc.ips a
          WHERE a.instance_id = i.id),
         i.hourly_cents, i.address_changed_at, i.private_ip, i.abuse_json, i.abuse_exempt,
-        i.ha, i.drift_json, i.checked_at, i.filesystems_json
+        i.ha, i.drift_json, i.checked_at, i.filesystems_json, i.charged_at, i.free_until,
+        i.traffic_anchor
         FROM idc.instances i LEFT JOIN users u ON u.id = i.user_id";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
@@ -665,6 +673,9 @@ impl Entity for Instance {
             drift: loose(c)?,
             checked_at: c.opt_int()?,
             filesystems: loose(c)?,
+            charged_at: c.opt_int()?,
+            free_until: c.opt_int()?,
+            traffic_anchor: c.opt_int()?,
         })
     }
 }
@@ -699,6 +710,10 @@ impl Instance {
 
     pub fn expired(&self, now: i64) -> bool {
         self.expires_at.is_some_and(|at| at <= now)
+    }
+
+    pub fn traffic_anchor(&self) -> i64 {
+        self.traffic_anchor.unwrap_or(self.created_at)
     }
 
     /// Whether it is over the traffic of this month.
@@ -799,7 +814,7 @@ pub struct OrderConfig {
     pub address: Option<AddressOrder>,
     /// Row of the address that is to be another one.
     pub replace: Option<i64>,
-    /// Price of an hour for a new instance without a term.
+    /// Price of an hour, if it is for an instance without a term.
     pub hourly_cents: Option<i64>,
 }
 

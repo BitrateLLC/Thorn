@@ -250,6 +250,11 @@ const IDC_MIGRATIONS: &[Migration] = &[
         name: "0007_upkeep",
         sql: include_str!("../../../migrations/idc/0007_upkeep.sql"),
     },
+    Migration {
+        version: 8,
+        name: "0008_hourly_rules",
+        sql: include_str!("../../../migrations/idc/0008_hourly_rules.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -375,6 +380,11 @@ const IDC_POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 7,
         name: "0007_upkeep",
         sql: include_str!("../../../migrations/idc/postgres/0007_upkeep.sql"),
+    },
+    Migration {
+        version: 8,
+        name: "0008_hourly_rules",
+        sql: include_str!("../../../migrations/idc/postgres/0008_hourly_rules.sql"),
     },
 ];
 

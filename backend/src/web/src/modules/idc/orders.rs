@@ -5,7 +5,7 @@ use super::catalog::is_available;
 use super::contracts::*;
 use super::entities::*;
 use super::instances::{Caller, NewInstance, checked_keys, insert, instance_name, usable_image};
-use super::{Idc, addresses, disks, hourly, jobs, now, provision};
+use super::{Idc, addresses, disks, hourly, jobs, meters, now, provision};
 use crate::AppState;
 use crate::modules::balance::{self, ledger};
 use crate::modules::gifts::contracts::{QuoteView, Shop};
@@ -327,7 +327,7 @@ pub fn upgrades(state: &AppState, user: &UserEntity, id: &str) -> AppResult<Vec<
         )? {
             if obstacle(tx, &instance, &product)?.is_none() {
                 list.push(UpgradeView {
-                    amount_cents: upgrade_cost(&instance, &product, end),
+                    amount_cents: cost(&instance, &upgraded(&instance, &product), end),
                     hourly_cents: instance.hourly_cents.and(product.hourly_cents),
                     product_id: product.id,
                     name: product.name,
@@ -359,9 +359,10 @@ pub async fn upgrade(
             instance_id: Some(instance_id),
             title: format!("升级 {} · {}", instance.name, product.name),
             months: 0,
-            amount_cents: upgrade_cost(&instance, &product, end),
+            amount_cents: cost(&instance, &upgraded(&instance, &product), end),
             currency: product.currency,
             config: OrderConfig {
+                hourly_cents: instance.hourly_cents,
                 basis: Some(Basis {
                     price_cents: instance.monthly(),
                     expires_at: end,
@@ -424,14 +425,23 @@ pub(super) fn upgradable(tx: &Tx<'_>, user: &UserEntity, id: &str) -> AppResult<
     Ok((instance, end))
 }
 
-/// What becoming this product costs for the time that is paid already.
-fn upgrade_cost(instance: &Instance, product: &Product, end: i64) -> i64 {
-    match (instance.hourly_cents, product.hourly_cents) {
+/// What an instance costs as this product.
+fn upgraded(instance: &Instance, product: &Product) -> Instance {
+    Instance {
+        price_cents: product.price_cents,
+        hourly_cents: instance.hourly_cents.and(product.hourly_cents),
+        ..instance.clone()
+    }
+}
+
+/// What it costs to make `before` into `after` for the time that is paid already.
+pub(super) fn cost(before: &Instance, after: &Instance, end: i64) -> i64 {
+    match (before.hour(), after.hour()) {
         (Some(old), Some(new)) => {
             let hours = ((end - now()).max(0) + hourly::HOUR - 1) / hourly::HOUR;
-            (new - old).max(0) * hours
+            (new - old).max(0).saturating_mul(hours)
         }
-        _ => difference(instance.price_cents, product.price_cents, end),
+        _ => difference(before.monthly(), after.monthly(), end),
     }
 }
 
@@ -471,7 +481,7 @@ fn obstacle(
 }
 
 /// What the time until `end` costs more at the new price, rounded up.
-pub(super) fn difference(old_cents: i64, new_cents: i64, end: i64) -> i64 {
+fn difference(old_cents: i64, new_cents: i64, end: i64) -> i64 {
     let left = i128::from((end - now()).max(0));
     let more = i128::from((new_cents - old_cents).max(0));
     let cents = (left * more + i128::from(MONTH) - 1) / i128::from(MONTH);
@@ -770,6 +780,21 @@ pub fn refund(
         if order.status != "paid" {
             return Err(AppError::conflict("只有已支付的订单才能退款"));
         }
+        let by_the_hour = order.kind != "renew" && order.config.hourly_cents.is_some();
+        if req.to_balance && by_the_hour && order.problem.is_empty() {
+            let id = order.instance_id.as_deref().unwrap_or_default();
+            let there = tx.count(
+                "SELECT COUNT(*) FROM idc.instances WHERE id = ?1 AND status <> 'deleting'",
+                &[id.into()],
+            )?;
+            // What was not used went back with the machine.
+            if there == 0 {
+                return Err(AppError::conflict(
+                    "按小时的云主机删除时已经结算过，要多退请直接调整用户余额",
+                ));
+            }
+        }
+        hourly::refunded(tx, &order)?;
         if req.to_balance && order.amount_cents > 0 {
             let buyer = tx.count(
                 "SELECT COUNT(*) FROM users WHERE id = ?1",
@@ -805,6 +830,13 @@ pub fn refund(
 /// The instance bought or renewed, or why there is none.
 fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<Done> {
     let now = now();
+    if let Some(id) = order.instance_id.as_deref().filter(|_| order.kind != "new") {
+        let instance: Option<Instance> = tx.one("WHERE i.id = ?1", &[id.into()])?;
+        // The new owner did not ask for it.
+        if instance.is_some_and(|i| i.user_id != order.user_id) {
+            return Ok(Err("云主机已过户给别的用户"));
+        }
+    }
     if order.kind == "renew" {
         let id = order.instance_id.as_deref().unwrap_or_default();
         let instance: Option<Instance> =
@@ -820,10 +852,13 @@ fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<Done> {
             if let Some(basis) = order.config.basis {
                 until = from + at_price(until - from, basis.price_cents, instance.monthly());
             }
-            // With a term it is not paid by the hour any more.
+            // With a term it is not paid by the hour any more, and its owner has not said that
+            // the next one is to be paid as well.
             tx.run(
                 "UPDATE idc.instances SET expires_at = ?2, retry_at = NULL, updated_at = ?3,
-                     warned_at = NULL, hourly_cents = NULL WHERE id = ?1",
+                     warned_at = NULL, free_until = NULL, hourly_cents = NULL,
+                     auto_renew = CASE WHEN hourly_cents IS NULL THEN auto_renew ELSE 0 END
+                 WHERE id = ?1",
                 &[id.into(), until.into(), now.into()],
             )?;
         }
@@ -881,6 +916,9 @@ fn hand_over(tx: &Tx<'_>, order: &Order) -> AppResult<Done> {
         "UPDATE idc.orders SET instance_id = ?2 WHERE id = ?1",
         &[order.id.into(), id.as_str().into()],
     )?;
+    if order.config.hourly_cents.is_some() {
+        meters::take(tx, order.user_id, product.id, &id)?;
+    }
     Ok(Ok(id))
 }
 
@@ -902,14 +940,12 @@ fn hand_over_upgrade(tx: &Tx<'_>, order: &Order, product: &Product) -> AppResult
     if !provision::has_room(tx, &instance, product)? {
         return Ok(Err("节点的资源不够"));
     }
-    let monthly = instance.monthly() - instance.price_cents + product.price_cents;
-    let until = end_at_price(&instance, &basis, monthly);
+    let after = upgraded(&instance, product);
     tx.run(
         "UPDATE idc.instances SET product_id = ?2, cores = ?3, memory_mb = ?4, disk_gb = ?5,
              rate_mbps = ?6, traffic_gb = ?7, snapshot_limit = ?8, price_cents = ?9,
-             billing_json = ?10, expires_at = ?11, retry_at = NULL, updated_at = ?12,
-             cpu_percent = ?13, disk_iops = ?14, disk_mbps = ?15, backup_limit = ?16,
-             hourly_cents = ?17, ha = ?18
+             billing_json = ?10, retry_at = NULL, updated_at = ?11, cpu_percent = ?12,
+             disk_iops = ?13, disk_mbps = ?14, backup_limit = ?15, hourly_cents = ?16, ha = ?17
          WHERE id = ?1",
         &[
             id.into(),
@@ -922,26 +958,40 @@ fn hand_over_upgrade(tx: &Tx<'_>, order: &Order, product: &Product) -> AppResult
             gets.snapshot_limit.into(),
             product.price_cents.into(),
             json(&product.billing),
-            until.into(),
             now().into(),
             gets.cpu_percent.into(),
             gets.disk_iops.into(),
             gets.disk_mbps.into(),
             gets.backup_limit.into(),
-            instance.hourly_cents.and(product.hourly_cents).into(),
+            after.hourly_cents.into(),
             product.ha.into(),
         ],
     )?;
+    set_end(tx, order, &basis, &instance, &after)?;
     Ok(Ok(instance.id))
 }
 
-/// Until when an instance runs once it costs more than when that was ordered. Renewed since the
-/// order: that time was paid at the old price.
-pub(super) fn end_at_price(instance: &Instance, basis: &Basis, new_cents: i64) -> Option<i64> {
-    instance.expires_at.map(|end| {
+/// Writes down until when an instance runs now that an order made it cost more.
+pub(super) fn set_end(
+    tx: &Tx<'_>,
+    order: &Order,
+    basis: &Basis,
+    before: &Instance,
+    after: &Instance,
+) -> AppResult<()> {
+    if let (Some(old), Some(new)) = (before.hour(), after.hour()) {
+        return hourly::spend(tx, order, (before, old), new);
+    }
+    // Renewed since the order: that time was paid at the old price.
+    let until = before.expires_at.map(|end| {
         let extra = (end - basis.expires_at).max(0);
-        end - extra + at_price(extra, basis.price_cents, new_cents)
-    })
+        end - extra + at_price(extra, basis.price_cents, after.monthly())
+    });
+    tx.run(
+        "UPDATE idc.instances SET expires_at = ?2 WHERE id = ?1",
+        &[before.id.as_str().into(), until.into()],
+    )?;
+    Ok(())
 }
 
 /// How long `time`, paid at the old price, lasts at the new one if that is higher.

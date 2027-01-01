@@ -5,7 +5,7 @@ use super::catalog::fits;
 use super::contracts::*;
 use super::entities::*;
 use super::{
-    Idc, addresses, disks, drift, hourly, jobs, maintenance, now, private, provision, rdns,
+    Idc, addresses, disks, drift, hourly, jobs, maintenance, meters, now, private, provision, rdns,
 };
 use crate::AppState;
 use crate::shared::errors::{AppError, AppResult};
@@ -42,6 +42,16 @@ impl Caller<'_> {
             }
             _ => Ok(instance),
         }
+    }
+
+    /// Whoever was stopped by an administrator is not to do away with what it was for.
+    pub(super) fn refuse_if_held(&self, instance: &Instance) -> AppResult<()> {
+        if matches!(self, Self::Owner(..)) && instance.held {
+            return Err(AppError::conflict(
+                "云主机已被管理员停用，不能删除，请联系客服",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -321,10 +331,10 @@ pub(super) fn insert(tx: &Tx<'_>, new: &NewInstance<'_>) -> AppResult<String> {
              image_name, name, status, cores, memory_mb, disk_gb, rate_mbps, traffic_gb,
              snapshot_limit, price_cents, currency, billing_json, expires_at, login,
              ssh_keys_json, created_at, updated_at, cpu_percent, disk_iops, disk_mbps,
-             backup_limit, container, windows, hourly_cents, ha)
+             backup_limit, container, windows, hourly_cents, ha, auto_renew)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting', ?9, ?10, ?11, ?12, ?13, ?14, ?15,
                  ?16, ?17, ?18, ?19, ?20, ?21, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
-                 ?29)",
+                 ?29, ?30)",
         &[
             id.as_str().into(),
             new.user_id.into(),
@@ -355,6 +365,7 @@ pub(super) fn insert(tx: &Tx<'_>, new: &NewInstance<'_>) -> AppResult<String> {
             new.image.windows.into(),
             new.hourly_cents.into(),
             product.ha.into(),
+            new.hourly_cents.is_some().into(),
         ],
     )?;
     Ok(id)
@@ -952,7 +963,7 @@ pub fn transfer(state: &AppState, id: &str, username: &str) -> AppResult<()> {
              WHERE instance_id = ?1 AND status = 'pending'",
             &[id.into(), now().into()],
         )?;
-        // The new owner has not agreed to pay for more.
+        // The new owner has not agreed to pay for more, by the hour neither.
         tx.run(
             "UPDATE idc.instances SET user_id = ?2, username = ?3, auto_renew = 0,
                  updated_at = ?4 WHERE id = ?1",
@@ -1037,7 +1048,9 @@ pub fn resettable(tx: &Tx<'_>, user_id: i64) -> AppResult<Result<Vec<Metered>, &
 pub fn delete(state: &AppState, caller: Caller<'_>, id: &str, forget: bool) -> AppResult<()> {
     let owner = state.idc.tx(|tx| {
         let instance = caller.instance(tx, id)?;
-        if matches!(caller, Caller::Owner(..)) {
+        caller.refuse_if_held(&instance)?;
+        let owner = matches!(caller, Caller::Owner(..));
+        if owner {
             if instance.hourly_cents.is_none() {
                 return Err(AppError::conflict(
                     "包月的云主机到期后自动停用，不能自己删除",
@@ -1048,6 +1061,9 @@ pub fn delete(state: &AppState, caller: Caller<'_>, id: &str, forget: bool) -> A
             }
         }
         hourly::give_back(tx, &instance)?;
+        if owner && instance.status != Status::Deleting {
+            meters::keep(tx, &instance)?;
+        }
         if forget {
             jobs::remove(tx, id)?;
         } else {

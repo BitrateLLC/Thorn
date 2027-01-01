@@ -35,6 +35,7 @@ import type {
     SaveIdcPoolReq,
     SaveIdcProductReq,
     UpdateIdcInstanceReq,
+    PublicStoreView,
 } from './models'
 
 const ADMIN = '/api/v1/idc'
@@ -151,6 +152,9 @@ export const idcApi = {
     retryOrder: (no: string) => send<IdcOrderView>('POST', `${ADMIN}/orders/${no}/retry`),
 }
 
+/** 首页的在售云主机，不需要登录 */
+export const listPublicServers = () => httpRequest<PublicStoreView>('/api/v1/public/servers', { skipAuth: true })
+
 /** 用户中心 */
 export const myIdcApi = {
     eventsUrl: `${PORTAL}/events`,
@@ -194,8 +198,8 @@ export const myIdcApi = {
     removeInstance: (id: string) => send('DELETE', `${PORTAL}/instances/${id}`),
 
     keys: () => get<IdcApiKeyView[]>(`${PORTAL}/keys`),
-    createKey: async (name: string, readOnly: boolean) =>
-        (await send<{ key: string }>('POST', `${PORTAL}/keys`, { name, read_only: readOnly })).key,
+    createKey: async (name: string, readOnly: boolean, proof: string) =>
+        (await send<{ key: string }>('POST', `${PORTAL}/keys`, { name, read_only: readOnly, proof })).key,
     removeKey: (id: number) => send('DELETE', `${PORTAL}/keys/${id}`),
     metrics: metricsOf(PORTAL),
     console: consoleOf(PORTAL),

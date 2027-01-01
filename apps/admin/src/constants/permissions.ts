@@ -95,7 +95,7 @@ export const RESOURCE_LABELS: Record<string, string> = {
     endpoints: '线路管理',
     plans: '订阅套餐',
     orders: '订单',
-    coupons: '礼品卡',
+    coupons: '优惠管理',
     gifts: '余额卡、流量重置卡',
     tickets: '工单管理',
     dashboard: '仪表盘',

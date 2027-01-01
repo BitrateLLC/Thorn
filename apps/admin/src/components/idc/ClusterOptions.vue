@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import type { IdcClusterView, IdcIso, IdcPrivateRange } from '@thorn/api/models'
+import { computed, onMounted, ref } from 'vue'
+import { idcApi } from '@thorn/api/idc'
+import type { IdcClusterView, IdcIso, IdcPoolView, IdcPrivateRange } from '@thorn/api/models'
 import FormField from '@thorn/ui/FormField.vue'
 import NumberInput from '@thorn/ui/NumberInput.vue'
 import Select from '@thorn/ui/Select.vue'
@@ -22,6 +23,16 @@ const bridges = computed(() => [
         (name) => ({ value: name, label: name }),
     ),
 ])
+
+/** 和私有网络同一个网桥、又没填 VLAN 的 IP 池 */
+const pools = ref<IdcPoolView[]>([])
+onMounted(async () => (pools.value = await idcApi.pools.list().catch(() => [])))
+const untagged = computed(() =>
+    pools.value
+        .filter((p) => p.cluster_id === props.cluster.id && p.bridge === range.value?.bridge && p.vlan === null)
+        .map((p) => `「${p.name}」`)
+        .join('、'),
+)
 
 function pickBridge(bridge: string) {
     const { first_vlan = 2000, last_vlan = 2999 } = range.value ?? {}
@@ -90,5 +101,8 @@ const add = (id: string) =>
                     aria-label="最后一个 VLAN" />
             </template>
         </div>
+        <p v-if="untagged" class="mt-2 text-[12.5px] leading-relaxed text-warning">
+            IP 池{{ untagged }}没填 VLAN，也用这个网桥。网桥没开 VLAN aware 时，客户能进入别人的内网：请打开它，或换一个网桥。
+        </p>
     </FormField>
 </template>

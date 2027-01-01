@@ -128,6 +128,8 @@ const EXACT: Record<string, string> = {
     云主机还没有就绪: 'This server is not ready yet',
     云主机已停用: 'This server is suspended',
     云主机正在删除: 'This server is being deleted',
+    '云主机已被管理员停用，不能删除，请联系客服':
+        'This server was suspended by the administrator and cannot be deleted. Please contact support',
     上一个操作还没有完成: 'The previous action is still running',
     该产品当前不可购买: 'This product is not available right now',
     该产品已售罄: 'This product is sold out',

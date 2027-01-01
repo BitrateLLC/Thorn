@@ -906,3 +906,31 @@ async fn administrators_look_after_data_disks() {
     assert_eq!(status, StatusCode::OK, "{v}");
     settled(&p, &[]).await;
 }
+
+#[tokio::test]
+async fn the_home_page_shows_the_servers_on_sale() {
+    let p = Panel::new().await;
+    another(&p, json!({ "name": "下架", "enabled": false })).await;
+    let uri = "/api/v1/public/servers";
+    let (status, v) = p.call("GET", uri, "", Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["images"], json!(["Debian 12"]));
+    let products = v["products"].as_array().unwrap();
+    assert_eq!(products.len(), 1, "{v}");
+    let product = &products[0];
+    assert_eq!(product["name"], "小型");
+    assert_eq!(product["region"], "香港");
+    assert_eq!(product["cores"], 2);
+    assert_eq!(product["price_cents"], 3000);
+    // Nothing of how it is set up.
+    for hidden in [
+        "cluster_id",
+        "ipv4_pool_id",
+        "storage",
+        "nodes",
+        "stock",
+        "image_ids",
+    ] {
+        assert!(product.get(hidden).is_none(), "{hidden}");
+    }
+}
