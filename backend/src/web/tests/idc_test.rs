@@ -680,3 +680,229 @@ async fn a_card_used_elsewhere_does_not_discount_a_cancelled_order() {
     assert_eq!((status, &v["status"]), (StatusCode::OK, &json!("refunded")));
     assert_eq!(p.balance().await, 2000);
 }
+
+fn disk_offer() -> Value {
+    json!({ "step_gb": 10, "price_cents": 200, "max_gb": 100, "max_disks": 2,
+            "in_backups": false })
+}
+
+/// What the machine has, by size.
+fn data(p: &Panel) -> Vec<u32> {
+    let world = p.agent.world();
+    let disks = world.vms.get(&1000).map(|vm| &vm.disks);
+    disks.into_iter().flatten().map(|d| d.gb).collect()
+}
+
+async fn settled(p: &Panel, sizes: &[u32]) {
+    p.until("the data disks are there", async || {
+        let mine = p.mine().await;
+        let disks = mine["disks"].as_array().unwrap().clone();
+        let there = |d: &Value| d["applied_gb"] == d["gb"] && d["deleting"] == false;
+        data(p) == sizes && disks.len() == sizes.len() && disks.iter().all(there)
+    })
+    .await;
+    p.active().await;
+}
+
+#[tokio::test]
+async fn data_disks_are_bought_grow_and_go() {
+    let p = Panel::new().await;
+    let id = p.buy().await;
+    p.active().await;
+    let path = format!("instances/{id}/disks");
+    let ask =
+        |disk: &Value, gb: i64| json!({ "disk": disk, "gb": gb, "payment_provider": "manual" });
+    let new = |gb| ask(&Value::Null, gb);
+    // Not on sale yet.
+    assert_eq!(p.mine().await["disk_offer"], Value::Null);
+    let (status, _) = p.portal(&p.alice, "POST", &path, new(10)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let product = format!("products/{}", p.product);
+    let mut req = p.product_req();
+    for wrong in [
+        json!({ "step_gb": 0, "price_cents": 200, "max_gb": 100, "max_disks": 2 }),
+        json!({ "step_gb": 10, "price_cents": 200, "max_gb": 5, "max_disks": 2 }),
+        json!({ "step_gb": 10, "price_cents": 200, "max_gb": 100, "max_disks": 9 }),
+    ] {
+        req["disks"] = wrong;
+        let (status, _) = p.admin("PUT", &product, req.clone()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    req["disks"] = disk_offer();
+    let (status, v) = p.admin("PUT", &product, req).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(p.mine().await["disk_offer"], disk_offer());
+    let (_, store) = p.portal(&p.alice, "GET", "store", Value::Null).await;
+    assert_eq!(store["products"][0]["disks"], disk_offer());
+
+    // Half a month is left, so half the price.
+    p.edit(&id, json!({ "expires_at": now() + 15 * DAY })).await;
+    for gb in [0, 5, 15, 110] {
+        let (status, _) = p.portal(&p.alice, "POST", &path, new(gb)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{gb}");
+    }
+    let bob = p.register("bob").await;
+    let (status, _) = p.portal(&bob, "POST", &path, new(50)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let quote = format!("{path}/quote");
+    let (_, cost) = p.portal(&p.alice, "POST", &quote, new(50)).await;
+    assert_eq!(
+        (&cost["price_cents"], &cost["monthly_cents"]),
+        (&json!(1000), &json!(4000))
+    );
+    assert!(
+        (499..=500).contains(&cost["amount_cents"].as_i64().unwrap()),
+        "{cost}"
+    );
+    let (status, order) = p.portal(&p.alice, "POST", &path, new(50)).await;
+    assert_eq!(status, StatusCode::CREATED, "{order}");
+    assert_eq!(order["kind"], "disk");
+    assert!(data(&p).is_empty());
+    // Everything that depends on the price waits.
+    let renew = format!("instances/{id}/renew");
+    let month = json!({ "months": 1, "payment_provider": "manual" });
+    for (path, req) in [(&renew, month.clone()), (&path, new(10))] {
+        let (status, _) = p.portal(&p.alice, "POST", path, req).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+    p.confirm(&order).await;
+    settled(&p, &[50]).await;
+    let mine = p.mine().await;
+    assert_eq!(
+        (&mine["price_cents"], &mine["monthly_cents"]),
+        (&json!(3000), &json!(4000))
+    );
+    let disk = mine["disks"][0]["id"].clone();
+
+    // It costs more by now: only what is added does.
+    let mut req = p.product_req();
+    req["disks"] = disk_offer();
+    req["disks"]["price_cents"] = json!(300);
+    p.admin("PUT", &product, req).await;
+    let (_, order) = p.portal(&p.alice, "POST", &path, ask(&disk, 60)).await;
+    assert!(
+        (149..=150).contains(&order["amount_cents"].as_i64().unwrap()),
+        "{order}"
+    );
+    p.confirm(&order).await;
+    settled(&p, &[60]).await;
+    assert_eq!(p.mine().await["disks"][0]["price_cents"], 1300);
+    let (status, _) = p.portal(&p.alice, "POST", &path, ask(&disk, 50)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Renewals are for all of it.
+    let (_, order) = p.portal(&p.alice, "POST", &renew, month.clone()).await;
+    assert_eq!(order["amount_cents"], 4300);
+    let one = format!("{path}/{}", disk.as_str().unwrap());
+    let (status, _) = p.portal(&p.alice, "DELETE", &one, Value::Null).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    p.confirm(&order).await;
+
+    // A new system leaves them where they are.
+    let image = &p.image;
+    p.acted(&id, json!({ "kind": "reinstall", "image_id": image }))
+        .await;
+    p.active().await;
+    settled(&p, &[60]).await;
+
+    p.acted(&id, json!({ "kind": "create_snapshot", "name": "before" }))
+        .await;
+    let (status, _) = p.portal(&p.alice, "DELETE", &one, Value::Null).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    p.acted(&id, json!({ "kind": "delete_snapshot", "name": "before" }))
+        .await;
+    let (status, _) = p.portal(&bob, "DELETE", &one, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, v) = p.portal(&p.alice, "DELETE", &one, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    settled(&p, &[]).await;
+    let (_, order) = p.portal(&p.alice, "POST", &renew, month).await;
+    assert_eq!(order["amount_cents"], 3000);
+}
+
+#[tokio::test]
+async fn a_disk_order_that_comes_late_does_no_harm() {
+    let p = Panel::new().await;
+    let mut req = p.product_req();
+    req["disks"] = disk_offer();
+    let product = format!("products/{}", p.product);
+    p.admin("PUT", &product, req).await;
+    let id = p.buy().await;
+    p.active().await;
+    let path = format!("instances/{id}/disks");
+    let new = json!({ "gb": 50, "payment_provider": "manual" });
+    let (_, late) = p.portal(&p.alice, "POST", &path, new).await;
+    let no = late["order_no"].as_str().unwrap();
+    let cancel = format!("orders/{no}/cancel");
+    p.portal(&p.alice, "POST", &cancel, Value::Null).await;
+
+    // Renewed meanwhile at the lower price: that time gets shorter.
+    let renew = format!("instances/{id}/renew");
+    let month = json!({ "months": 1, "payment_provider": "manual" });
+    let (_, order) = p.portal(&p.alice, "POST", &renew, month).await;
+    let first = p.mine().await["expires_at"].as_i64().unwrap();
+    p.confirm(&order).await;
+    let bought = p.mine().await["expires_at"].as_i64().unwrap() - first;
+    thorn_web::modules::idc::orders::settle(&p.state, no, None).unwrap();
+    settled(&p, &[50]).await;
+    let left = p.mine().await["expires_at"].as_i64().unwrap() - first;
+    assert_eq!(left, bought * 3000 / 4000);
+
+    // One ordered at a price that is no more goes to an administrator.
+    let small = json!({ "gb": 10, "payment_provider": "manual" });
+    let (_, order) = p.portal(&p.alice, "POST", &path, small).await;
+    let disk = p.mine().await["disks"][0]["id"].clone();
+    let set = json!({ "disk": disk, "gb": 50, "price_cents": 1 });
+    let (status, v) = p.admin("POST", &path, set).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    p.confirm(&order).await;
+    let orders = p.admin_get("orders").await;
+    assert_ne!(orders[0]["problem"], "", "{}", orders[0]);
+    assert_eq!(data(&p), [50]);
+}
+
+#[tokio::test]
+async fn administrators_look_after_data_disks() {
+    let p = Panel::new().await;
+    let id = p.buy().await;
+    p.active().await;
+    let path = format!("instances/{id}/disks");
+    let set = |disk: &Value, gb: i64| json!({ "disk": disk, "gb": gb, "price_cents": 500 });
+    // There are 100 GB, 20 of them for the system.
+    let (status, _) = p.admin("POST", &path, set(&Value::Null, 90)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, v) = p.admin("POST", &path, set(&Value::Null, 30)).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    settled(&p, &[30]).await;
+    let disk = p.mine().await["disks"][0]["id"].clone();
+    for (gb, expected) in [(20, StatusCode::BAD_REQUEST), (40, StatusCode::OK)] {
+        let (status, _) = p.admin("POST", &path, set(&disk, gb)).await;
+        assert_eq!(status, expected);
+    }
+    settled(&p, &[40]).await;
+    // The space is taken: another 50 GB machine does not fit next to it.
+    another(&p, json!({ "name": "大盘", "disk_gb": 50 })).await;
+    let products = p.admin_get("products").await;
+    assert_eq!(products[1]["full"], true, "{products}");
+
+    // Somebody took it out by hand: it is not made anew, and somebody hears of it.
+    p.agent.world().vms.get_mut(&1000).unwrap().disks.clear();
+    p.acted(&id, json!({ "kind": "reboot" })).await;
+    assert_eq!(p.mine().await["disks"][0]["lost"], true);
+    worker::pass(&p.state).unwrap();
+    assert!(data(&p).is_empty());
+    let (status, _) = p.admin("POST", &path, set(&disk, 50)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // The whole machine is gone: it is made anew with an empty one.
+    p.agent.world().vms.clear();
+    p.sql("UPDATE idc.instances SET missing_since = 1");
+    let retry = format!("instances/{id}/retry");
+    let (status, v) = p.admin("POST", &retry, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    settled(&p, &[40]).await;
+    let one = format!("{path}/{}", disk.as_str().unwrap());
+    let (status, v) = p.admin("DELETE", &one, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    settled(&p, &[]).await;
+}

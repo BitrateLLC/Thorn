@@ -8,19 +8,28 @@
 //!
 //! All tables are in the `idc` schema (`migrations/idc`).
 
+mod abuse;
 mod addresses;
+mod adopt;
 pub mod agent;
 mod alarms;
+pub mod api_keys;
 mod capacity;
 pub mod catalog;
+mod chores;
 mod console;
 pub mod contracts;
 pub mod controller;
+mod disks;
+pub mod drift;
 mod entities;
+mod hourly;
 pub mod hub;
 pub mod instances;
 pub mod jobs;
+mod maintenance;
 pub mod orders;
+mod private;
 mod provision;
 mod rdns;
 mod upgrade;
@@ -30,6 +39,7 @@ use crate::shared::errors::{AppError, AppResult};
 use crate::shared::live::{Live, Topic};
 use crate::shared::security::AttemptLimiter;
 use crate::shared::tx::{Tx, transaction};
+use abuse::Meters;
 use alarms::Alarms;
 use hub::Hub;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,8 +59,11 @@ pub struct Idc {
     worker_claimed: Arc<AtomicBool>,
     pub agents: AgentReleases,
     alarms: Arc<Mutex<Alarms>>,
+    meters: Arc<Mutex<Meters>>,
     /// Names given to addresses, per user.
     rdns_limiter: AttemptLimiter,
+    /// Requests of programs, per key.
+    api_limiter: AttemptLimiter,
 }
 
 impl Idc {
@@ -63,7 +76,9 @@ impl Idc {
             worker_claimed: Arc::default(),
             agents: AgentReleases::default(),
             alarms: Arc::default(),
+            meters: Arc::default(),
             rdns_limiter: AttemptLimiter::new(Duration::from_secs(3600), 30),
+            api_limiter: AttemptLimiter::new(Duration::from_secs(60), 120),
         }
     }
 
@@ -74,6 +89,10 @@ impl Idc {
 
     fn alarms(&self) -> MutexGuard<'_, Alarms> {
         self.alarms.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn meters(&self) -> MutexGuard<'_, Meters> {
+        self.meters.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Tells open pages that something changed; `owner` if it is one of their instances.
@@ -111,6 +130,7 @@ impl Idc {
                      WHERE user_id = ?1 AND status = 'pending'",
                     &[user_id.into(), now().into()],
                 )?;
+                api_keys::forget_user(tx, user_id)?;
             }
             Ok(())
         })

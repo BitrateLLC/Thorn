@@ -21,6 +21,11 @@ const form = reactive({
     cancelAfter: 24 as number | null,
     ipRest: 24 as number | null,
     blockSmtp: true,
+    abuseMinutes: 60 as number | null,
+    abuseCpu: null as number | null,
+    abuseMbps: null as number | null,
+    abuseSlow: false,
+    abuseSlowCpu: 20 as number | null,
     rdnsUrl: '',
     rdnsKey: '',
 })
@@ -38,6 +43,11 @@ watch(
                 cancelAfter: s.cancel_after_hours || null,
                 ipRest: s.ip_rest_hours,
                 blockSmtp: s.block_smtp,
+                abuseMinutes: s.abuse_minutes,
+                abuseCpu: s.abuse_cpu_percent || null,
+                abuseMbps: s.abuse_mbps || null,
+                abuseSlow: s.abuse_slow,
+                abuseSlowCpu: s.abuse_slow_cpu_percent,
                 rdnsUrl: rdns.url,
                 rdnsKey: '',
             })
@@ -58,6 +68,11 @@ function submit() {
             cancel_after_hours: form.cancelAfter ?? 0,
             ip_rest_hours: form.ipRest ?? 0,
             block_smtp: form.blockSmtp,
+            abuse_minutes: form.abuseMinutes ?? 60,
+            abuse_cpu_percent: form.abuseCpu ?? 0,
+            abuse_mbps: form.abuseMbps ?? 0,
+            abuse_slow: form.abuseSlow,
+            abuse_slow_cpu_percent: form.abuseSlowCpu ?? 20,
         },
         { url: form.rdnsUrl.trim(), key: form.rdnsKey.trim() },
     )
@@ -96,6 +111,51 @@ function submit() {
             <Switch v-model="form.blockSmtp" size="xs" label="拦截对外的 25 端口" />
             拦截对外的 25 端口（防止发垃圾邮件）
         </label>
+        <section class="border-t border-base-300/60 pt-4">
+            <h3 class="mb-3 text-[13px] font-semibold">占用过高时提醒</h3>
+            <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                <FormField label="CPU 平均超过" for="idc-abuse-cpu">
+                    <NumberInput
+                        id="idc-abuse-cpu"
+                        v-model="form.abuseCpu"
+                        optional
+                        placeholder="不检测"
+                        :min="1"
+                        :max="100"
+                        unit="%" />
+                </FormField>
+                <FormField label="上行平均超过" for="idc-abuse-mbps">
+                    <NumberInput
+                        id="idc-abuse-mbps"
+                        v-model="form.abuseMbps"
+                        optional
+                        placeholder="不检测"
+                        :min="1"
+                        :max="1000000"
+                        unit="Mbps" />
+                </FormField>
+                <FormField label="持续" for="idc-abuse-minutes" required>
+                    <NumberInput id="idc-abuse-minutes" v-model="form.abuseMinutes" :min="5" :max="1440" unit="分钟" />
+                </FormField>
+            </div>
+            <div class="mt-3 flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2 text-[12.5px]">
+                <label class="flex cursor-pointer items-center gap-2">
+                    <Switch v-model="form.abuseSlow" size="xs" label="自动限速" />
+                    自动限速，直到管理员解除
+                </label>
+                <template v-if="form.abuseSlow">
+                    <span class="text-base-content/55">CPU 限到</span>
+                    <NumberInput
+                        v-model="form.abuseSlowCpu"
+                        class="!w-24"
+                        :min="1"
+                        :max="100"
+                        unit="%"
+                        aria-label="CPU 限到" />
+                </template>
+            </div>
+            <p v-if="form.abuseSlow" class="mt-1 text-[12px] text-base-content/50">带宽按「流量用完后限速」的数值限制</p>
+        </section>
         <section class="border-t border-base-300/60 pt-4">
             <h3 class="mb-3 text-[13px] font-semibold">反向解析（PowerDNS）</h3>
             <div class="grid grid-cols-1 gap-3.5 sm:grid-cols-2">

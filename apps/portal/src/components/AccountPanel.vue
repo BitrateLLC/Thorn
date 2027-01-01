@@ -11,8 +11,12 @@ import { authApi } from '@thorn/api/auth'
 import { type Proof, signinApi } from '@thorn/api/signin'
 import ProofField from '@thorn/shared/account/ProofField.vue'
 import SecurityPanel from '@thorn/shared/account/SecurityPanel.vue'
+import ApiKeysCard from './ApiKeysCard.vue'
 import ModalShell from '@thorn/ui/ModalShell.vue'
 import FormField from '@thorn/ui/FormField.vue'
+
+/** 没有云主机的站点不用显示 API 密钥 */
+defineProps<{ servers: boolean }>()
 
 const MIN_PASSWORD = 6
 
@@ -188,6 +192,8 @@ function savePassword() {
             </div>
             <SecurityPanel />
         </section>
+
+        <ApiKeysCard v-if="servers" />
 
         <ModalShell
             :open="dialog === 'profile'"

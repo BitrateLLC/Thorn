@@ -7,7 +7,9 @@ import IdcSettingsDialog from '../../components/idc/IdcSettingsDialog.vue'
 import IdcTable from '../../components/idc/IdcTable.vue'
 import InstanceCreateDialog from '../../components/idc/InstanceCreateDialog.vue'
 import InstanceDetailDialog from '../../components/idc/InstanceDetailDialog.vue'
+import InstanceDisksDialog from '../../components/idc/InstanceDisksDialog.vue'
 import InstanceEditDialog from '../../components/idc/InstanceEditDialog.vue'
+import TransferDialog from '../../components/idc/TransferDialog.vue'
 import ModuleHeader from '../../layout/ModuleHeader.vue'
 import SubPageTabs from '../../layout/SubPageTabs.vue'
 import BackupsDialog from '@thorn/shared/servers/BackupsDialog.vue'
@@ -16,6 +18,7 @@ import RdnsDialog from '@thorn/shared/servers/RdnsDialog.vue'
 import MetricsDialog from '@thorn/shared/servers/MetricsDialog.vue'
 import PasswordDialog from '@thorn/shared/servers/PasswordDialog.vue'
 import ReinstallDialog from '@thorn/shared/servers/ReinstallDialog.vue'
+import RescueDialog from '@thorn/shared/servers/RescueDialog.vue'
 import StateTag from '@thorn/shared/servers/StateTag.vue'
 import FormField from '@thorn/ui/FormField.vue'
 import RowActions, { type RowAction } from '@thorn/ui/RowActions.vue'
@@ -76,7 +79,9 @@ const STATES: { value: string; label: string; match: (s: IdcAdminInstanceView) =
     { value: 'suspended', label: '到期或停用', match: (s) => s.suspended },
     { value: 'waiting', label: '开通中', match: (s) => s.status === 'waiting' || s.status === 'creating' },
     { value: 'failed', label: '开通失败', match: (s) => s.status === 'failed' },
+    { value: 'abuse', label: '占用过高', match: (s) => s.abuse !== null },
     { value: 'missing', label: 'PVE 上找不到', match: (s) => s.missing },
+    { value: 'drift', label: '和 PVE 不一致', match: (s) => s.drift.length > 0 },
 ]
 const clusterOptions = computed(() => [
     { value: 0, label: '全部集群' },
@@ -103,7 +108,7 @@ const detailId = ref('')
 const detail = computed(() => servers.value.find((s) => s.id === detailId.value) ?? null)
 const watchingId = ref('')
 const watching = computed(() => servers.value.find((s) => s.id === watchingId.value) ?? null)
-const openId = ref<{ kind: 'addresses' | 'backups' | 'firewall' | 'rdns' | 'migrate'; id: string } | null>(null)
+const openId = ref<{ kind: 'addresses' | 'disks' | 'backups' | 'firewall' | 'rdns' | 'migrate' | 'rescue' | 'transfer'; id: string } | null>(null)
 const opened = (kind: NonNullable<typeof openId.value>['kind']) =>
     openId.value?.kind === kind ? (servers.value.find((s) => s.id === openId.value?.id) ?? null) : null
 const editing = ref<IdcAdminInstanceView | null>(null)
@@ -144,7 +149,7 @@ async function remove(s: IdcAdminInstanceView, forget: boolean) {
         title: forget ? `只从面板移除「${s.name}」？` : `删除云主机「${s.name}」？`,
         body: forget
             ? 'PVE 上的虚拟机不会动，要自己去删；它占用的 IP 会马上放回池里。'
-            : '虚拟机和硬盘上的数据会一起删除，无法恢复。',
+            : '虚拟机和硬盘上的数据（包括数据盘）会一起删除，无法恢复。',
         details: [
             { label: '用户', value: s.username },
             { label: 'IP', value: s.ips.join('、') || '—' },
@@ -162,6 +167,27 @@ async function saveSettings(req: IdcSettings, rdns: { url: string; key: string }
         await idcApi.saveSettings(req)
     }
     if (await run(save, '已保存')) settingsOpen.value = false
+}
+
+/** 手动限速，或者解除 */
+async function slow(s: IdcAdminInstanceView, slowed: boolean) {
+    const ok = await confirm({
+        title: slowed ? `给「${s.name}」限速？` : `解除「${s.name}」的限速？`,
+        body: slowed ? 'CPU 和带宽按设置里的数值限制，用户能看到已被限速。' : '恢复到产品的配置。还是占用过高的话会再次提醒。',
+        details: [{ label: '用户', value: s.username }],
+        action: slowed ? '限速' : '解除',
+    })
+    if (ok) await run(() => idcApi.slow(s.id, slowed), slowed ? '正在限速' : '正在解除')
+}
+
+async function startRescue(action: IdcAction) {
+    const s = opened('rescue')
+    if (s && (await act(s, action))) openId.value = null
+}
+
+async function transfer(username: string) {
+    const s = opened('transfer')
+    if (s && (await run(() => idcApi.transfer(s.id, username), '已过户'))) openId.value = null
 }
 
 async function resetTraffic(s: IdcAdminInstanceView) {
@@ -203,7 +229,7 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
     const idle = canAct(s)
     const active = s.status === 'active'
     const stuck = s.status === 'failed' || s.missing
-    const show = (kind: 'addresses' | 'backups' | 'firewall' | 'rdns') => () => {
+    const show = (kind: 'addresses' | 'disks' | 'backups' | 'firewall' | 'rdns') => () => {
         openId.value = { kind, id: s.id }
     }
     return [
@@ -223,20 +249,36 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
         { label: '强制重启', hidden: locked || !active || !s.running, disabled: !idle, onSelect: () => void force(s, 'reset') },
         { label: '重置流量', hidden: locked || !active || !s.traffic_used, onSelect: () => void resetTraffic(s) },
         { label: '管理 IP', hidden: locked || !active, onSelect: show('addresses') },
+        { label: '数据盘', hidden: locked || !active || s.container, onSelect: show('disks') },
         { label: '反向解析', hidden: locked || !active || !s.can.includes('rdns'), onSelect: show('rdns') },
         { label: '防火墙', hidden: locked || !active || !s.can.includes('firewall'), onSelect: show('firewall') },
         { label: '备份', hidden: locked || !active || !s.can.includes('backups'), onSelect: show('backups') },
         {
             label: s.rescue ? '退出救援模式' : '救援模式',
-            hidden: locked || !active || !(s.rescue || s.can.includes('rescue')),
+            hidden: locked || !active || !(s.rescue || s.isos.length || s.can.includes('rescue')),
             disabled: !idle,
-            onSelect: () => void rescue(s),
+            // 有光盘可选时先选一张
+            onSelect: () => {
+                if (!s.rescue && s.isos.length) openId.value = { kind: 'rescue', id: s.id }
+                else void rescue(s)
+            },
         },
         {
             label: '迁移到其他节点',
             hidden: locked || !active || s.missing || !otherNodes(s).length,
             disabled: s.job?.state === 'open',
             onSelect: () => openMigrate(s),
+        },
+        {
+            label: s.slowed ? '解除限速' : '限速',
+            hidden: locked || !active,
+            onSelect: () => void slow(s, !s.slowed),
+        },
+        {
+            label: '过户',
+            hidden: locked || s.status === 'deleting',
+            disabled: s.job?.state === 'open',
+            onSelect: () => (openId.value = { kind: 'transfer', id: s.id }),
         },
         { label: '修改密码', hidden: locked || !active || s.container, disabled: !idle, onSelect: () => (changingPassword.value = s) },
         { label: '重装系统', hidden: locked || !active, disabled: !idle, onSelect: () => (reinstalling.value = s) },
@@ -315,8 +357,16 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
                         <div v-else-if="s.note" class="mt-1 max-w-56 truncate text-[12px] text-error" :title="s.note">
                             {{ s.note }}
                         </div>
+                        <div v-if="s.abuse" class="mt-1 text-[12px] whitespace-nowrap text-warning">
+                            占用过高{{ s.slowed ? '，已限速' : '' }}
+                        </div>
+                        <div v-if="s.drift.length" class="mt-1 text-[12px] whitespace-nowrap text-warning">
+                            和 PVE 不一致
+                        </div>
                     </td>
-                    <td class="whitespace-nowrap">{{ s.expires_at === null ? '永久' : formatDay(s.expires_at) }}</td>
+                    <td class="whitespace-nowrap">
+                        {{ s.hourly_cents !== null ? '按小时' : s.expires_at === null ? '永久' : formatDay(s.expires_at) }}
+                    </td>
                     <td class="text-right"><RowActions :items="actionsFor(s)" /></td>
                 </tr>
                 <template #footer>
@@ -335,10 +385,12 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
         </main>
 
         <AddressesDialog :server="opened('addresses')" :pools="pools" :busy="busy" :run="run" @close="openId = null" />
+        <InstanceDisksDialog :server="opened('disks')" :busy="busy" :run="run" @close="openId = null" />
         <BackupsDialog
             :server="opened('backups')"
             :sending="sending || busy"
             :act="(s, action) => act(s, action)"
+            :cancel="idcApi.cancel"
             @close="openId = null"
             @options="(options) => void run(() => idcApi.setOptions(openId!.id, options), '已保存')" />
         <FirewallDialog :server="opened('firewall')" :sending="busy" @close="openId = null" @submit="saveFirewall" />
@@ -367,7 +419,9 @@ function actionsFor(s: IdcAdminInstanceView): RowAction[] {
             </FormField>
             <p v-if="opened('migrate')?.container" class="text-[12.5px] text-warning">容器迁移时会重启</p>
         </IdcDialog>
-        <InstanceDetailDialog :server="detail" @close="detailId = ''" />
+        <RescueDialog :server="opened('rescue')" :sending="sending" @close="openId = null" @submit="startRescue" />
+        <TransferDialog :server="opened('transfer')" :busy="busy" @close="openId = null" @submit="transfer" />
+        <InstanceDetailDialog :server="detail" :busy="busy" :run="run" @close="detailId = ''" />
         <MetricsDialog :server="watching" :load="idcApi.metrics" @close="watchingId = ''" />
         <InstanceEditDialog
             :server="editing"

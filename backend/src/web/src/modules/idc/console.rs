@@ -23,6 +23,8 @@ use thorn_idc_protocol::{Ask, ErrorCode, PanelMessage, Question, Reply, Span};
 use tokio::time::{Instant, interval, sleep_until, timeout};
 
 const ANSWER_LIMIT: Duration = Duration::from_secs(20);
+/// The agent looks through the whole cluster.
+const CLUSTER_ANSWER_LIMIT: Duration = Duration::from_secs(60);
 /// How long a browser may take to come for a screen.
 const TICKET_LIMIT: Duration = Duration::from_secs(30);
 const LONGEST: Duration = Duration::from_secs(4 * 3600);
@@ -86,26 +88,56 @@ impl Viewer {
     }
 }
 
-/// Asks the agent of a cluster and waits for what it says.
-async fn ask(idc: &Idc, instance: &Instance, id: String, question: Question) -> AppResult<Reply> {
+/// Asks the agent about a machine and waits for what it says.
+pub(super) async fn ask(idc: &Idc, instance: &Instance, question: Question) -> AppResult<Reply> {
+    ask_as(idc, instance, random_hex(16), question).await
+}
+
+/// With an id the caller needs to know.
+async fn ask_as(
+    idc: &Idc,
+    instance: &Instance,
+    id: String,
+    question: Question,
+) -> AppResult<Reply> {
     let vmid = instance
         .vmid
         .ok_or_else(|| AppError::conflict("云主机还没有就绪"))?;
-    let message = PanelMessage::Ask(Ask {
-        id: id.clone(),
+    let ask = Ask {
+        id,
         instance: instance.id.clone(),
         vmid: vmid as u32,
         question,
-    });
+    };
+    send(idc, instance.cluster_id, ask, ANSWER_LIMIT).await
+}
+
+/// Asks about the cluster as a whole.
+pub(super) async fn ask_cluster(
+    idc: &Idc,
+    cluster_id: i64,
+    question: Question,
+) -> AppResult<Reply> {
+    let ask = Ask {
+        id: random_hex(16),
+        instance: String::new(),
+        vmid: 0,
+        question,
+    };
+    send(idc, cluster_id, ask, CLUSTER_ANSWER_LIMIT).await
+}
+
+async fn send(idc: &Idc, cluster_id: i64, ask: Ask, limit: Duration) -> AppResult<Reply> {
     let away = || AppError::conflict("机房暂时连不上，请稍后再试");
-    if !idc.hub.is_online(instance.cluster_id) {
+    if !idc.hub.is_online(cluster_id) {
         return Err(away());
     }
-    let answer = idc.hub.ask(instance.cluster_id, id, message);
-    match timeout(ANSWER_LIMIT, answer).await {
+    let (id, instance) = (ask.id.clone(), ask.instance.clone());
+    let answer = idc.hub.ask(cluster_id, id, PanelMessage::Ask(ask));
+    match timeout(limit, answer).await {
         Ok(Some(Ok(reply))) => Ok(reply),
         Ok(Some(Err(error))) => {
-            tracing::warn!(event = "idc.question_failed", instance = %instance.id, code = ?error.code, error = %error.message, "an IDC agent could not answer");
+            tracing::warn!(event = "idc.question_failed", cluster = cluster_id, %instance, code = ?error.code, error = %error.message, "an IDC agent could not answer");
             Err(match error.code {
                 ErrorCode::NotFound => AppError::conflict("机房里找不到这台云主机"),
                 _ => AppError::conflict("机房没能完成这个请求，请稍后再试"),
@@ -126,13 +158,13 @@ pub async fn metrics(
     if let Some(points) = idc.hub.recent_metrics(id, span, METRICS_FRESH) {
         return Ok(MetricsView { points });
     }
-    match ask(idc, &instance, random_hex(16), Question::Metrics { span }).await? {
+    match ask(idc, &instance, Question::Metrics { span }).await? {
         Reply::Metrics { points } => {
             idc.hub
                 .keep_metrics(id, span, points.clone(), METRICS_FRESH);
             Ok(MetricsView { points })
         }
-        Reply::Console { .. } => Err(AppError::internal("the agent answered something else")),
+        _ => Err(AppError::internal("the agent answered something else")),
     }
 }
 
@@ -148,7 +180,7 @@ pub async fn open(state: &AppState, viewer: Viewer, id: &str) -> AppResult<Conso
         })?;
     let question = random_hex(32);
     let screen = idc.hub.expect_screen(instance.cluster_id, &question);
-    let reply = ask(idc, &instance, question, Question::Console).await?;
+    let reply = ask_as(idc, &instance, question, Question::Console).await?;
     let Reply::Console { password } = reply else {
         return Err(AppError::internal("the agent answered something else"));
     };

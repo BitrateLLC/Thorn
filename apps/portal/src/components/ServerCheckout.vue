@@ -5,9 +5,11 @@ import { useI18n } from '@thorn/i18n'
 import { errorText } from '@thorn/i18n/server'
 import type { IdcInstanceView, IdcStoreProduct, IdcStoreView, PaymentProviderInfo } from '@thorn/api/models'
 import { myIdcApi } from '@thorn/api/idc'
+import { formatPrice } from '@thorn/shared/utils/price'
 import { addMonths, termPrice } from '@thorn/shared/utils/plan'
 import { diskText, memoryText } from '@thorn/shared/utils/server'
 import FormField from '@thorn/ui/FormField.vue'
+import Segmented from '@thorn/ui/Segmented.vue'
 import Select from '@thorn/ui/Select.vue'
 import CheckoutFrame from './CheckoutFrame.vue'
 import DiscountField from './DiscountField.vue'
@@ -15,7 +17,7 @@ import PriceLines from './PriceLines.vue'
 import ProviderPicker from './ProviderPicker.vue'
 import TermPicker from './TermPicker.vue'
 import { useDiscount } from './useDiscount'
-import { usePayment } from '../usePayment'
+import { balance, usePayment } from '../usePayment'
 
 /** 买一台云主机，或者给已有的续费 */
 const props = defineProps<{
@@ -30,7 +32,13 @@ const { t, locale } = useI18n()
 const { pushToast } = useToast()
 
 const target = computed(() => props.product ?? props.server)
+/** 月价；续费连同数据盘 */
+const unit = computed(() => props.product?.price_cents ?? props.server?.monthly_cents ?? 0)
 const months = ref(1)
+const HOURS_AHEAD = 24
+/** 按小时买：没有期限，从余额先付一天 */
+const term = ref<'monthly' | 'hourly'>('monthly')
+const hourly = computed(() => (term.value === 'hourly' ? (props.product?.hourly_cents ?? null) : null))
 const imageId = ref<number>()
 const name = ref('')
 const keys = ref('')
@@ -42,6 +50,7 @@ watch(
     () => target.value?.id,
     () => {
         months.value = target.value?.billing.month_options[0] ?? 1
+        term.value = 'monthly'
         imageId.value = usable.value[0]?.id
         name.value = ''
         keys.value = ''
@@ -50,7 +59,7 @@ watch(
 
 const price = computed(() => {
     const it = target.value
-    return it ? termPrice(it.price_cents, it.billing, months.value) : { full: 0, off: 0, saved: 0, amount: 0 }
+    return it ? termPrice(unit.value, it.billing, months.value) : { full: 0, off: 0, saved: 0, amount: 0 }
 })
 const day = (at: Date) =>
     at.toLocaleDateString(locale.value === 'zh' ? 'zh-CN' : 'en-US', {
@@ -67,7 +76,12 @@ const facts = computed(() => {
         { label: t('portal.server.region'), value: it.region },
         { label: t('portal.server.cpu'), value: t('server.cores', { n: it.cores }) },
         { label: t('portal.server.memory'), value: memoryText(it.memory_mb) },
-        { label: t('portal.server.disk'), value: diskText(it.disk_gb) },
+        {
+            label: t('portal.server.disk'),
+            value: [it.disk_gb, ...(props.server?.disks ?? []).filter((d) => !d.deleting).map((d) => d.gb)]
+                .map(diskText)
+                .join(' + '),
+        },
         {
             label: t('portal.server.rate'),
             value: it.rate_mbps ? `${it.rate_mbps} Mbps` : t('common.unlimited'),
@@ -76,7 +90,12 @@ const facts = computed(() => {
             label: t('portal.server.traffic'),
             value: it.traffic_gb ? diskText(it.traffic_gb) : t('common.unlimited'),
         },
-        { label: t('portal.checkout.until'), value: day(addMonths(from, months.value)) },
+        hourly.value === null
+            ? { label: t('portal.checkout.until'), value: day(addMonths(from, months.value)) }
+            : {
+                  label: t('portal.server.price'),
+                  value: `${formatPrice(hourly.value, it.currency)} / ${t('portal.hourly.per')}`,
+              },
     ]
 })
 
@@ -93,7 +112,20 @@ const card = useDiscount({
         ),
 })
 const { applied, applying, choice } = card
-const total = computed(() => applied.value?.amount_cents ?? price.value.amount)
+const total = computed(() =>
+    hourly.value === null ? (applied.value?.amount_cents ?? price.value.amount) : hourly.value * HOURS_AHEAD,
+)
+/** 余额不够先付一天 */
+const short = computed(() => {
+    if (hourly.value === null) return false
+    const mine = balance.value.balances.find((b) => b.currency === target.value?.currency)
+    return (mine?.cents ?? 0) < total.value
+})
+const notice = computed(() => {
+    if (hourly.value !== null)
+        return { warn: short.value, text: t(short.value ? 'portal.hourly.short' : 'portal.hourly.hint') }
+    return props.server?.hourly_cents != null ? { warn: false, text: t('portal.hourly.convertHint') } : null
+})
 
 const { provider, choices, selected, submitLabel, settle } = usePayment({
     providers: () => props.providers,
@@ -105,16 +137,15 @@ const canSubmit = computed(
     () =>
         !submitting.value &&
         !applying.value &&
-        (total.value <= 0 || Boolean(selected.value)) &&
+        (hourly.value === null ? total.value <= 0 || Boolean(selected.value) : !short.value) &&
         (!props.product || Boolean(imageId.value)),
 )
 async function submit() {
     if (!canSubmit.value || card.pending()) return
-    const paying = {
-        months: months.value,
-        payment_provider: provider.value,
-        ...choice.value,
-    }
+    const paying =
+        hourly.value === null
+            ? { months: months.value, payment_provider: provider.value, ...choice.value }
+            : { months: 0, hourly: true, payment_provider: 'balance' }
     submitting.value = true
     try {
         const order = props.product
@@ -144,12 +175,13 @@ async function submit() {
         :name="target?.name ?? ''"
         :description="product?.description"
         :facts="facts"
+        :notice="notice"
         :total="total"
-        :full="price.full"
+        :full="hourly === null ? price.full : total"
         :currency="target?.currency ?? ''"
         :can-submit="canSubmit"
         :submitting="submitting"
-        :submit-label="submitLabel"
+        :submit-label="hourly === null ? submitLabel : t('portal.checkout.pay')"
         @close="emit('close')"
         @submit="submit">
         <template v-if="target">
@@ -182,21 +214,39 @@ async function submit() {
                 </FormField>
             </div>
 
-            <TermPicker
-                :key="target.id"
-                v-model="months"
-                :billing="target.billing"
-                :price-cents="target.price_cents"
-                :currency="target.currency" />
-            <ProviderPicker v-if="total > 0" v-model="provider" :providers="choices" />
-            <DiscountField :card="card" :currency="target.currency" :submitting="submitting" />
-            <PriceLines
-                :label="t('portal.server.price')"
-                :price="price"
-                :unit-cents="target.price_cents"
-                :months="months"
-                :currency="target.currency"
-                :card="applied" />
+            <div v-if="product && product.hourly_cents !== null">
+                <span class="portal-label mb-2.5 block">{{ t('portal.hourly.term') }}</span>
+                <Segmented
+                    v-model="term"
+                    size="md"
+                    block
+                    :label="t('portal.hourly.term')"
+                    :options="[
+                        { value: 'monthly', label: t('portal.hourly.monthly') },
+                        { value: 'hourly', label: t('portal.hourly') },
+                    ]" />
+            </div>
+            <template v-if="hourly === null">
+                <TermPicker
+                    :key="target.id"
+                    v-model="months"
+                    :billing="target.billing"
+                    :price-cents="unit"
+                    :currency="target.currency" />
+                <ProviderPicker v-if="total > 0" v-model="provider" :providers="choices" />
+                <DiscountField :card="card" :currency="target.currency" :submitting="submitting" />
+                <PriceLines
+                    :label="t('portal.server.price')"
+                    :price="price"
+                    :unit-cents="unit"
+                    :months="months"
+                    :currency="target.currency"
+                    :card="applied" />
+            </template>
+            <dl v-else class="flex items-baseline justify-between border-t border-base-300/70 pt-4 text-[13.5px]">
+                <dt class="text-base-content/60">{{ t('portal.hourly.prepay') }}</dt>
+                <dd class="num font-medium">{{ formatPrice(total, target.currency) }}</dd>
+            </dl>
         </template>
     </CheckoutFrame>
 </template>

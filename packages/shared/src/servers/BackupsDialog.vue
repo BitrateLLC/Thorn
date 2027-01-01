@@ -6,13 +6,15 @@ import type { IdcAction, IdcInstanceView, IdcOptions } from '@thorn/api/models'
 import ModalShell from '@thorn/ui/ModalShell.vue'
 import Segmented from '@thorn/ui/Segmented.vue'
 import { formatBytes, formatClock, formatDay } from '../utils/format'
-import { busyText, canAct, optionsOf } from '../utils/server'
+import JobProgress from './JobProgress.vue'
+import { canAct, optionsOf } from '../utils/server'
 
 /** 一台云主机的备份：自动备份的间隔，手动创建、恢复、删除 */
 const props = defineProps<{
     server: IdcInstanceView | null
     sending: boolean
     act: (server: IdcInstanceView, action: IdcAction) => Promise<boolean>
+    cancel: (id: string) => Promise<unknown>
 }>()
 const emit = defineEmits<{ (e: 'close'): void; (e: 'options', options: IdcOptions): void }>()
 
@@ -27,7 +29,13 @@ const days = computed({
 const backups = computed(() => [...(props.server?.backups ?? [])].sort((a, b) => b.created_at - a.created_at))
 const when = (secs: number) => `${formatDay(secs)} ${formatClock(secs)}`
 
-async function change(backup: { id: string; created_at: number }, kind: 'restore_backup' | 'delete_backup') {
+/** 数据盘跟不跟着恢复，要说清楚 */
+function restoreText(server: IdcInstanceView, data: boolean) {
+    if (data) return 'server.backup.restoreBodyAll'
+    return server.disks.length ? 'server.backup.restoreBodyDisks' : 'server.backup.restoreBody'
+}
+
+async function change(backup: IdcInstanceView['backups'][number], kind: 'restore_backup' | 'delete_backup') {
     const { server } = props
     if (!server) return
     const restore = kind === 'restore_backup'
@@ -35,7 +43,7 @@ async function change(backup: { id: string; created_at: number }, kind: 'restore
         title: t(restore ? 'server.backup.restoreConfirm' : 'server.backup.deleteConfirm', {
             date: when(backup.created_at),
         }),
-        body: restore ? t('server.backup.restoreBody') : undefined,
+        body: restore ? t(restoreText(server, backup.data)) : undefined,
         action: t(restore ? 'server.backup.restore' : 'server.backup.delete'),
         cancel: t('common.cancel'),
         danger: true,
@@ -76,10 +84,7 @@ async function change(backup: { id: string; created_at: number }, kind: 'restore
                     {{ t('server.job.create_backup') }}
                 </button>
             </div>
-            <p v-if="busyText(server)" class="mb-3 flex items-center gap-2 text-[13.5px] text-warning">
-                <span class="loading loading-spinner loading-xs" />
-                {{ busyText(server) }}
-            </p>
+            <JobProgress class="mb-3" :server="server" :cancel="cancel" />
             <p v-if="backups.length === 0" class="py-8 text-center text-[14px] text-base-content/55">
                 {{ t('server.backup.none') }}
             </p>
@@ -87,7 +92,9 @@ async function change(backup: { id: string; created_at: number }, kind: 'restore
                 <li v-for="b in backups" :key="b.id" class="flex items-center gap-1 py-3">
                     <div class="min-w-0 flex-1">
                         <div class="num text-[14px] font-medium">{{ when(b.created_at) }}</div>
-                        <div class="num text-[12.5px] text-base-content/50">{{ formatBytes(b.bytes) }}</div>
+                        <div class="num text-[12.5px] text-base-content/50">
+                            {{ formatBytes(b.bytes) }}{{ b.data ? ` · ${t('server.backup.withDisks')}` : '' }}
+                        </div>
                     </div>
                     <button
                         type="button"

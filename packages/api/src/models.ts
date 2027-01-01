@@ -1205,6 +1205,15 @@ export interface IdcSettings {
     ip_rest_hours: number
     /** 拦截对外的 25 端口，单台可以放行 */
     block_smtp: boolean
+    /** 连续忙多久才算滥用，按平均值 */
+    abuse_minutes: number
+    /** 用到自己 CPU 的百分之几，0 为不看 */
+    abuse_cpu_percent: number
+    /** 上行带宽，0 为不看 */
+    abuse_mbps: number
+    /** 发现后自动限速 */
+    abuse_slow: boolean
+    abuse_slow_cpu_percent: number
 }
 
 /** 反向解析用的 PowerDNS；地址为空就是没开 */
@@ -1225,6 +1234,10 @@ export interface IdcClusterView {
     disk_percent: number
     backup_storage: string | null
     rescue_iso: string | null
+    isos: IdcIso[]
+    private: IdcPrivateRange | null
+    /** 维护中的节点 */
+    resting: IdcRest[]
     /** Orris 会的本事，旧版本没有 */
     features: string[]
     /** Orris 有新版本时是版本号 */
@@ -1248,14 +1261,121 @@ export interface IdcClusterView {
     }[]
     storages: { name: string; node: string; used: number; total: number }[]
     inventory: {
-        templates: { name: string; node: string; vmid: number; disk_gb: number }[]
+        templates: {
+            name: string
+            node: string
+            vmid: number
+            disk_gb: number
+            storage: string | null
+            /** Orris 自己做的 */
+            ours: boolean
+        }[]
         storages: { name: string; node: string; kind: string; shared: boolean }[]
         bridges: { name: string; node: string }[]
         backup_storages: { name: string; node: string; kind: string; shared: boolean }[]
         isos: IdcFile[]
         container_templates: IdcFile[]
+        /** Orris 会做模板的系统 */
+        systems: string[]
+        /** Orris 装在哪个节点，旧版本没有 */
+        home: string | null
     }
     instances: number
+}
+
+/** 集群里不属于某台云主机的任务：做模板、清理残留 */
+export interface IdcChoreView {
+    id: number
+    kind: string
+    title: string
+    state: 'open' | 'succeeded' | 'failed'
+    step: string
+    percent: number | null
+    error: string
+    actor: string
+    created_at: number
+    finished_at: number | null
+}
+
+/** PVE 里有、面板里没有的机器 */
+export interface IdcFoundMachine {
+    vmid: number
+    node: string
+    name: string
+    container: boolean
+    running: boolean
+    /** 有 Orris 的记号，但面板不认识：云主机已从面板移除 */
+    instance: string | null
+    /** 没装完就停下了 */
+    unfinished: boolean
+    cores: number
+    memory_mb: number
+    disk_gb: number
+    more_disks_gb: number[]
+    bridge: string | null
+    vlan: number | null
+    /** 不能接管的原因 */
+    obstacle: 'locked' | 'no_disk' | 'no_card' | 'many_cards' | 'disks' | 'privileged' | 'unknown' | null
+    /** 机器上的 IP，id 为 null 表示不在任何 IP 池里 */
+    known_addresses: { address: string; id: number | null; free: boolean }[]
+}
+
+/** 已经没有云主机的备份 */
+export interface IdcLeftBackups {
+    instance: string
+    vmid: number
+    count: number
+    bytes: number
+    latest: number
+}
+
+export interface IdcFoundView {
+    machines: IdcFoundMachine[]
+    backups: IdcLeftBackups[]
+    /** 没有应答的存储 */
+    unseen: string[]
+}
+
+export interface AdoptIdcMachineReq {
+    vmid: number
+    username: string
+    product_id: number
+    /** null 为不指定，之后不能重装 */
+    image_id: number | null
+    windows: boolean
+    name: string
+    address_ids: number[]
+    expires_at: number | null
+}
+
+/** 和面板设置不一样的地方 */
+export interface IdcDrift {
+    part: 'cores' | 'memory' | 'disk' | 'network' | 'addresses' | 'private' | 'limits' | 'firewall' | 'data_disks'
+    wanted: string
+    found: string
+    /** 面板能不能改回来 */
+    repairable: boolean
+}
+
+/** 用户可以用来启动的光盘 */
+export interface IdcIso {
+    id: string
+    name: string
+}
+
+/** 私有网络：每个用户分到其中一个 VLAN */
+export interface IdcPrivateRange {
+    bridge: string
+    first_vlan: number
+    last_vlan: number
+}
+
+export interface IdcRest {
+    node: string
+    /** 正在把上面的云主机迁走 */
+    emptying: boolean
+    left: number
+    stuck: { id: string; name: string; why: string }[]
 }
 
 /** PVE 存储里的文件 */
@@ -1273,6 +1393,8 @@ export interface SaveIdcClusterReq {
     disk_percent: number
     backup_storage: string | null
     rescue_iso: string | null
+    isos: IdcIso[]
+    private: IdcPrivateRange | null
 }
 
 /** 多台共享一个公网 IP，每台分到一段端口 */
@@ -1340,6 +1462,41 @@ export interface IdcPack {
     price_cents: number
 }
 
+/** 在售的数据盘：按步长卖 */
+export interface IdcDiskOffer {
+    step_gb: number
+    /** 每个步长的月价 */
+    price_cents: number
+    /** 单盘上限 */
+    max_gb: number
+    max_disks: number
+    /** 备份时连数据盘一起备份 */
+    in_backups: boolean
+}
+
+/** 用户能自己对 IPv4 做什么；null 的那项不提供 */
+export interface IdcAddressOffer {
+    /** 加购一个的月价 */
+    price_cents: number | null
+    /** 最多加几个 */
+    max: number
+    /** 换一次的价格，0 为免费 */
+    replace_cents: number | null
+}
+
+/** 云主机上的一块数据盘 */
+export interface IdcInstanceDisk {
+    id: string
+    gb: number
+    /** 月价 */
+    price_cents: number
+    /** 机器里现在有多大，还没加上时为 0 */
+    applied_gb: number
+    deleting: boolean
+    /** 机器上找不到了 */
+    lost: boolean
+}
+
 export interface SaveIdcProductReq extends IdcSize {
     cluster_id: number
     name: string
@@ -1357,6 +1514,13 @@ export interface SaveIdcProductReq extends IdcSize {
     enabled: boolean
     container: boolean
     packs: IdcPack[]
+    /** null 为不卖 */
+    disks: IdcDiskOffer | null
+    addresses: IdcAddressOffer | null
+    /** 每小时的价格，null 为只能包月 */
+    hourly_cents: number | null
+    /** 节点故障时在其他节点上自动启动 */
+    ha: boolean
 }
 
 export interface IdcProductView extends SaveIdcProductReq {
@@ -1379,6 +1543,13 @@ export interface IdcStoreProduct extends IdcSize {
     price_cents: number
     currency: string
     billing: PlanBilling
+    /** 买了以后可以加购的数据盘 */
+    disks: IdcDiskOffer | null
+    addresses: IdcAddressOffer | null
+    /** 也能按小时买，从余额扣 */
+    hourly_cents: number | null
+    /** 节点故障时在其他节点上自动启动 */
+    ha: boolean
     sold_out: boolean
     image_ids: number[]
 }
@@ -1393,6 +1564,11 @@ export interface IdcJobView {
     kind: string
     state: 'open' | 'succeeded' | 'failed'
     step: string
+    /** 0~100，PVE 没说时为 null */
+    percent: number | null
+    can_cancel: boolean
+    /** 被取消的，state 为 failed */
+    cancelled: boolean
     /** 只有管理员看得到 */
     error?: string
     /** 空为系统自动执行 */
@@ -1406,6 +1582,8 @@ export interface IdcInstanceAddress {
     address: string
     /** 附加的地址 */
     extra: boolean
+    /** 附加地址的月价 */
+    price_cents: number
     rdns: string | null
     /** 共享的公网 IP：first 通向 SSH，下一个通向远程桌面，其余端口号不变 */
     nat: { ip: string; first: number; last: number } | null
@@ -1437,8 +1615,13 @@ export interface IdcInstanceView extends IdcSize {
     addresses: IdcInstanceAddress[]
     container: boolean
     windows: boolean
-    can: ('firewall' | 'backups' | 'rescue' | 'rdns')[]
+    can: ('firewall' | 'backups' | 'rescue' | 'private' | 'rdns')[]
+    /** 月价，不含数据盘和附加 IP */
     price_cents: number
+    /** 连同数据盘和附加 IP 的月价，续费按它算 */
+    monthly_cents: number
+    /** 按小时计费时，全部加起来每小时多少；到期时间是已经付到什么时候 */
+    hourly_cents: number | null
     currency: string
     billing: PlanBilling
     /** null 为永久 */
@@ -1457,8 +1640,21 @@ export interface IdcInstanceView extends IdcSize {
     /** 这个月另买的流量 */
     bonus_gb: number
     packs: IdcPack[]
+    disks: IdcInstanceDisk[]
+    /** 系统里的分区用了多少，系统没有上报时为空 */
+    filesystems: { mount: string; used: number; total: number }[]
+    /** 现在能加购什么，null 为不能 */
+    disk_offer: IdcDiskOffer | null
+    address_offer: IdcAddressOffer | null
+    /** 可以用来启动的光盘 */
+    isos: IdcIso[]
+    /** 在私有网络里的地址 */
+    private_ip: string | null
+    /** 占用过高，被限速了 */
+    slowed: boolean
     snapshots: { name: string; description: string; created_at: number }[]
-    backups: { id: string; created_at: number; bytes: number }[]
+    /** data 为连同数据盘一起备份的 */
+    backups: { id: string; created_at: number; bytes: number; data: boolean }[]
     /** 隔几天自动备份，0 为关闭 */
     backup_days: number
     backup_at: number | null
@@ -1484,8 +1680,21 @@ export interface IdcAdminInstanceView extends IdcInstanceView {
     note: string
     seen_at: number | null
     allow_smtp: boolean
+    /** 占用过高 */
+    abuse: { cpu: boolean; traffic: boolean; since: number; slowed: boolean } | null
+    /** 不做滥用检测 */
+    abuse_exempt: boolean
     /** PVE 上已经没有这台 */
     missing: boolean
+    /** 在 PVE 里被改过的地方 */
+    drift: IdcDrift[]
+    /** 上次核对的时间 */
+    checked_at: number | null
+    can_compare: boolean
+    /** 节点故障时在其他节点上自动启动 */
+    ha: boolean
+    /** 硬盘在共享存储上，Orris 也有权限 */
+    can_ha: boolean
 }
 
 export interface CreateIdcInstanceReq {
@@ -1501,6 +1710,10 @@ export interface UpdateIdcInstanceReq extends IdcSize {
     expires_at: number | null
     held: boolean
     allow_smtp: boolean
+    abuse_exempt: boolean
+    /** 按小时计费的才有，不含数据盘和附加 IP；null 为不改 */
+    hourly_cents: number | null
+    ha: boolean
 }
 
 export interface IdcOptions {
@@ -1510,7 +1723,9 @@ export interface IdcOptions {
 
 export type IdcAction =
     | { kind: 'start' | 'shutdown' | 'stop' | 'reboot' | 'reset' }
-    | { kind: 'create_backup' | 'start_rescue' | 'end_rescue' }
+    | { kind: 'create_backup' | 'end_rescue' }
+    /** iso 不填为救援系统 */
+    | { kind: 'start_rescue'; iso?: string }
     | { kind: 'restore_backup' | 'delete_backup'; id: string }
     | { kind: 'reinstall'; image_id: number; password: string; ssh_keys: string[] }
     | { kind: 'set_password'; password: string }
@@ -1521,7 +1736,7 @@ export interface IdcOrderView {
     order_no: string
     user_id: number
     username: string
-    kind: 'new' | 'renew' | 'upgrade' | 'traffic'
+    kind: 'new' | 'renew' | 'upgrade' | 'traffic' | 'disk' | 'address' | 'replace_address'
     instance_id: string | null
     title: string
     months: number
@@ -1548,10 +1763,29 @@ export interface BuyIdcReq {
     image_id: number
     name: string
     ssh_keys: string[]
+    /** 按小时时填 0 */
     months: number
+    /** 按小时计费，从余额扣 */
+    hourly?: boolean
     payment_provider: string
     coupon_code?: string
     card_id?: number
+}
+
+/** 要买的数据盘；disk 是要扩容的那块，不填为新的一块 */
+export interface IdcDiskChoice {
+    disk?: string
+    gb: number
+}
+
+/** 加购一块盘或一个 IP 的价格 */
+export interface IdcAddOnQuoteView {
+    /** 现在要付的，到期日为止 */
+    amount_cents: number
+    /** 这一项的月价 */
+    price_cents: number
+    /** 整台云主机的月价 */
+    monthly_cents: number
 }
 
 /** 可以升级到的产品 */
@@ -1560,8 +1794,21 @@ export interface IdcUpgradeView extends IdcSize {
     name: string
     /** 下次续费起的月价 */
     price_cents: number
+    /** 按小时计费的才有 */
+    hourly_cents: number | null
     /** 现在要补的差价 */
     amount_cents: number
+}
+
+/** 给程序用的 API 密钥 */
+export interface IdcApiKeyView {
+    id: number
+    name: string
+    /** 开头几位 */
+    hint: string
+    read_only: boolean
+    created_at: number
+    last_used_at: number | null
 }
 
 export type MetricSpan = 'hour' | 'day' | 'week' | 'month'

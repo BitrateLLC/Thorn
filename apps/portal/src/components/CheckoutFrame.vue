@@ -12,7 +12,8 @@ const props = defineProps<{
     description?: string
     facts: { label: string; value: string }[]
     notice?: { warn: boolean; text: string } | null
-    total: number
+    /** null 为还没算出来 */
+    total: number | null
     /** 优惠前的价格 */
     full: number
     currency: string
@@ -63,9 +64,9 @@ function close() {
             <div class="mr-auto flex min-w-0 flex-wrap items-baseline gap-x-2.5 py-1 pl-2" aria-live="polite">
                 <span class="text-[13.5px] text-base-content/60">{{ t('portal.checkout.total') }}</span>
                 <span class="num text-[24px] leading-tight font-semibold tracking-tight">
-                    {{ formatPrice(total, currency) }}
+                    {{ total === null ? '—' : formatPrice(total, currency) }}
                 </span>
-                <span v-if="total < full" class="num text-[13.5px] text-base-content/45 line-through">
+                <span v-if="total !== null && total < full" class="num text-[13.5px] text-base-content/45 line-through">
                     {{ formatPrice(full, currency) }}
                 </span>
             </div>

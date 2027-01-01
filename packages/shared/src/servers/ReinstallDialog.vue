@@ -48,7 +48,9 @@ function submit() {
         body-class="p-5"
         @close="emit('close')">
         <form id="reinstall-form" class="flex flex-col gap-4" @submit.prevent="submit">
-            <p class="rounded-lg bg-error/10 px-3.5 py-2.5 text-[13px] text-error">{{ t('server.reinstallWarn') }}</p>
+            <p class="rounded-lg bg-error/10 px-3.5 py-2.5 text-[13px] text-error">
+                {{ t(server?.disks.length ? 'server.reinstallWarnDisks' : 'server.reinstallWarn') }}
+            </p>
             <FormField size="md" :label="t('server.image')">
                 <Select
                     v-model="imageId"

@@ -339,7 +339,7 @@ onMounted(async () => {
             <h1 class="text-[24px] font-semibold tracking-tight sm:text-[28px]">{{ t(`portal.title.${tab}`) }}</h1>
 
             <div class="mt-6">
-                <AccountPanel v-if="tab === 'account'" />
+                <AccountPanel v-if="tab === 'account'" :servers="tabs.includes('servers')" />
                 <div v-else-if="!ready" class="flex flex-col gap-5" aria-busy="true">
                     <div class="portal-card h-[180px] animate-pulse" />
                     <div class="portal-card h-[260px] animate-pulse" />

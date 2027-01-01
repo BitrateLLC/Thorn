@@ -38,6 +38,22 @@ pub const RESCUE: &str = "rescue";
 pub const MIGRATE: &str = "migrate";
 pub const CONTAINERS: &str = "containers";
 pub const UPGRADE: &str = "upgrade";
+pub const DISKS: &str = "disks";
+/// [`Network::private`].
+pub const PRIVATE: &str = "private";
+/// Says how far a job is, and [`PanelMessage::CancelJob`].
+pub const TASKS: &str = "tasks";
+/// [`Question::Compare`].
+pub const COMPARE: &str = "compare";
+/// Machines that were there before, and what is left of those that are gone:
+/// [`Question::Machines`], [`Question::Backups`], [`Action::Adopt`], [`Action::ClearBackups`].
+pub const ADOPT: &str = "adopt";
+/// [`Action::BuildTemplate`] and [`Action::DeleteTemplate`].
+pub const TEMPLATES: &str = "templates";
+/// Backups that hold the data disks as well.
+pub const FULL_BACKUPS: &str = "full_backups";
+/// [`Action::SetHa`]; only if the agent may do that.
+pub const HA: &str = "ha";
 
 // ---- Panel to agent ----
 
@@ -47,6 +63,11 @@ pub enum PanelMessage {
     Job(Box<Job>),
     /// The outcome of this job is stored; the agent need not repeat it.
     JobAck {
+        id: String,
+    },
+    /// Nobody wants this job any more. One that has not begun does not begin; a backup or a
+    /// move that is under way stops. The outcome is then [`ErrorCode::Cancelled`]. Others go on.
+    CancelJob {
         id: String,
     },
     Ask(Ask),
@@ -61,12 +82,13 @@ pub enum PanelMessage {
 pub struct Ask {
     /// Letters and digits; whoever knows the id of a console can use it.
     pub id: String,
+    /// Empty, as `vmid` is 0, if it is about the whole cluster.
     pub instance: String,
     pub vmid: u32,
     pub question: Question,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Question {
     /// How busy the machine was.
@@ -74,6 +96,24 @@ pub enum Question {
     /// The screen: the agent opens another WebSocket to [`CONSOLE_PATH`], proves who it is
     /// as on the first one, and passes the VNC connection through in binary frames.
     Console,
+    /// Whether the machine is as it should be. Changes nothing.
+    Compare(Box<Wanted>),
+    /// All machines of the cluster, those of others included. About the whole cluster.
+    Machines,
+    /// All backups the agent ever made. About the whole cluster.
+    Backups,
+}
+
+/// How a machine should be.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Wanted {
+    pub cores: u32,
+    pub memory_mb: u32,
+    pub disk_gb: u32,
+    pub network: Network,
+    pub limits: Limits,
+    pub firewall: Firewall,
+    pub disks: Vec<DataDisk>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -91,7 +131,7 @@ pub struct Job {
     /// Unique; letters, digits and `-`, at most 64 of them.
     pub id: String,
     /// The panel's id of the instance, which the agent also notes on the virtual machine. It
-    /// refuses to touch a machine that carries another id or none.
+    /// refuses to touch a machine that carries another id or none. For a template any id.
     pub instance: String,
     pub vmid: u32,
     pub action: Action,
@@ -101,7 +141,8 @@ pub struct Job {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Create(CreateSpec),
-    /// Deletes the machine and its disks, then creates it anew under the same id.
+    /// Deletes the machine and its disks, then creates it anew under the same id. One with data
+    /// disks keeps those and stays on its node.
     Reinstall(CreateSpec),
     /// Stops the machine if needed and deletes it with its disks.
     Destroy,
@@ -148,8 +189,12 @@ pub enum Action {
         /// Afterwards only so many are kept, the oldest go.
         #[serde(default)]
         keep: Option<u32>,
+        /// With the data disks.
+        #[serde(default)]
+        data: bool,
     },
-    /// Puts the disks back as they were; size, network and owner stay as they are.
+    /// Puts the disk back as it was; size, network and owner stay as they are. So do the data
+    /// disks, but those the backup holds.
     RestoreBackup {
         id: String,
     },
@@ -163,10 +208,47 @@ pub enum Action {
     },
     EndRescue,
 
+    /// Adds an empty data disk on the storage of the main one. Does nothing if it is there.
+    CreateDisk(DataDisk),
+    /// Disks only grow.
+    GrowDisk(DataDisk),
+    /// Deletes a data disk and all that is on it. Not while the machine has snapshots.
+    DeleteDisk {
+        id: String,
+    },
+
     /// Moves the machine to another node, without stopping it if that is possible.
     Migrate {
         node: String,
     },
+
+    /// Lets Proxmox VE start the machine on another node if its own one fails, or no more.
+    /// Needs a disk on a shared storage.
+    SetHa {
+        on: bool,
+    },
+
+    /// Takes on a machine that somebody made by hand, as it is. Further disks become data disks.
+    Adopt {
+        /// Whose it is so far, if it is one of the agent's that the panel does not know.
+        #[serde(default)]
+        from: Option<String>,
+        /// Who logs in, unless the machine says so itself.
+        #[serde(default)]
+        username: Option<String>,
+    },
+    /// Deletes the backups of an instance that is gone.
+    ClearBackups,
+
+    /// Makes a template with the id `vmid` on the node the agent is on.
+    BuildTemplate {
+        /// One of [`Inventory::systems`], which is then also the name of the template. One of
+        /// that name the agent made before goes.
+        system: String,
+        storage: String,
+    },
+    /// Deletes a template the agent made.
+    DeleteTemplate,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -194,6 +276,16 @@ pub struct CreateSpec {
     /// [`File`] in [`Inventory::container_templates`], and `storage` is needed.
     #[serde(default)]
     pub container: bool,
+}
+
+/// A disk besides the one with the system. Backups leave it out unless told otherwise,
+/// snapshots do not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataDisk {
+    /// 1 to 14 letters and digits, and never used again. The system sees it as the serial
+    /// number `thorn-<id>`.
+    pub id: String,
+    pub gb: u32,
 }
 
 /// What is absent is not limited.
@@ -273,6 +365,19 @@ pub struct Network {
     pub extra_ips: Vec<Cidr>,
     #[serde(default)]
     pub nameservers: Vec<IpAddr>,
+    /// A second card, in the private network of the owner. Not for containers.
+    #[serde(default)]
+    pub private: Option<PrivateCard>,
+}
+
+/// What goes through this card does not count as traffic.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PrivateCard {
+    pub bridge: String,
+    /// Keeps the networks of different owners apart.
+    pub vlan: u16,
+    /// With the size of the network, such as `10.66.0.2/24`.
+    pub address: Cidr,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -331,9 +436,100 @@ pub enum AgentMessage {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Reply {
     /// Oldest first.
-    Metrics { points: Vec<Point> },
+    Metrics {
+        points: Vec<Point>,
+    },
     /// The screen is on its way; this is the VNC password.
-    Console { password: Secret },
+    Console {
+        password: Secret,
+    },
+    /// None if all is as it should be.
+    Differences {
+        differences: Vec<Difference>,
+    },
+    Machines {
+        machines: Vec<FoundMachine>,
+    },
+    Backups {
+        backups: Vec<FoundBackup>,
+        /// Storages that did not answer.
+        unseen: Vec<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Difference {
+    pub part: Part,
+    /// In the words of Proxmox VE.
+    pub wanted: String,
+    pub found: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    Cores,
+    Memory,
+    Disk,
+    /// The card, or how the system is told to set it up.
+    Network,
+    /// What the machine may send from.
+    Addresses,
+    Private,
+    Limits,
+    Firewall,
+    DataDisks,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundMachine {
+    pub vmid: u32,
+    pub node: String,
+    pub name: String,
+    pub container: bool,
+    pub running: bool,
+    /// Whose it is; absent if it is none of the agent's.
+    pub instance: Option<String>,
+    /// The agent never finished it, so nobody had access to it.
+    pub unfinished: bool,
+    pub cores: u32,
+    pub memory_mb: u32,
+    pub disk_gb: u32,
+    /// Where that disk is.
+    #[serde(default)]
+    pub storage: Option<String>,
+    /// Sizes of the further ones.
+    pub more_disks_gb: Vec<u32>,
+    pub bridge: Option<String>,
+    pub vlan: Option<u16>,
+    /// As far as anybody knows: from cloud-init, or from the system itself.
+    pub addresses: Vec<IpAddr>,
+    /// Why it cannot be taken on.
+    pub obstacle: Option<Obstacle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Obstacle {
+    /// Proxmox VE is working on it.
+    Locked,
+    NoDisk,
+    NoCard,
+    /// Nothing would keep the other cards to their addresses.
+    ManyCards,
+    /// More or other disks than can be data disks.
+    Disks,
+    /// Its root is that of the node.
+    Privileged,
+    /// It could not be looked at.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundBackup {
+    pub instance: String,
+    pub vmid: u32,
+    pub backup: Backup,
 }
 
 /// Averages of a stretch of time; what is absent was not measured, as while it was off.
@@ -367,9 +563,18 @@ pub struct Hello {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum JobState {
-    Running { step: Step },
-    Succeeded { result: JobResult },
-    Failed { error: JobError },
+    Running {
+        step: Step,
+        /// How much of this step is done, where that is known.
+        #[serde(default)]
+        percent: Option<u8>,
+    },
+    Succeeded {
+        result: JobResult,
+    },
+    Failed {
+        error: JobError,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,6 +621,9 @@ pub struct Machine {
     pub mac: Option<String>,
     #[serde(default)]
     pub rescue: bool,
+    /// Absent from an agent that does not know of [`DISKS`].
+    #[serde(default)]
+    pub disks: Option<Vec<DataDisk>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -430,6 +638,9 @@ pub struct Backup {
     pub id: String,
     pub created_at: i64,
     pub bytes: u64,
+    /// It holds the data disks as well.
+    #[serde(default)]
+    pub data: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -455,6 +666,8 @@ pub enum ErrorCode {
     /// Proxmox VE refused or failed; the message is its own.
     Pve,
     Timeout,
+    /// By [`PanelMessage::CancelJob`].
+    Cancelled,
     /// The agent itself is in trouble, for example out of disk space.
     Agent,
 }
@@ -479,6 +692,12 @@ pub struct Inventory {
     pub isos: Vec<File>,
     #[serde(default)]
     pub container_templates: Vec<File>,
+    /// What templates the agent can make.
+    #[serde(default)]
+    pub systems: Vec<String>,
+    /// The node the agent is on, where it makes them.
+    #[serde(default)]
+    pub home: Option<String>,
 }
 
 /// A file on a storage.
@@ -501,6 +720,9 @@ pub struct Template {
     /// Where its disk is, and with it that of a copy for which no storage is named.
     #[serde(default)]
     pub storage: Option<String>,
+    /// The agent made it, so it can delete it again.
+    #[serde(default)]
+    pub ours: bool,
 }
 
 /// A storage that can hold disks of virtual machines.
@@ -561,6 +783,17 @@ pub struct InstanceUsage {
     pub tx_bytes: u64,
     #[serde(default)]
     pub rescue: bool,
+    /// How full its disks are, if the system in it says so.
+    #[serde(default)]
+    pub filesystems: Option<Vec<Filesystem>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filesystem {
+    /// Where it is in the system, such as `/` or `C:\`.
+    pub mount: String,
+    pub used: u64,
+    pub total: u64,
 }
 
 #[cfg(test)]
@@ -608,11 +841,12 @@ mod tests {
             id: "j1".into(),
             state: JobState::Running {
                 step: Step::Cloning,
+                percent: Some(40),
             },
         };
         assert_eq!(
             serde_json::to_value(&msg).unwrap(),
-            serde_json::json!({ "type": "job_update", "id": "j1", "state": "running", "step": "cloning" })
+            serde_json::json!({ "type": "job_update", "id": "j1", "state": "running", "step": "cloning", "percent": 40 })
         );
     }
 }

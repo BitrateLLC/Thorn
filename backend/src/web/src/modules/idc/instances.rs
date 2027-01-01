@@ -1,17 +1,19 @@
 //! Instances as their owners and administrators see them, and what they can do with them.
 
-use super::capacity::{Room, Want};
+use super::capacity::Room;
 use super::catalog::fits;
 use super::contracts::*;
 use super::entities::*;
-use super::{Idc, jobs, now, provision, rdns};
+use super::{
+    Idc, addresses, disks, drift, hourly, jobs, maintenance, now, private, provision, rdns,
+};
 use crate::AppState;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::generate_uuid_v4;
 use crate::shared::text::required_text;
 use crate::shared::tx::{Tx, json};
 use std::collections::HashMap;
-use thorn_idc_protocol::{self as protocol, Action, Proto, Rule, Secret};
+use thorn_idc_protocol::{self as protocol, Action, PanelMessage, Proto, Rule, Secret};
 
 const NAME_MAX: usize = 60;
 const MOST_KEYS: usize = 10;
@@ -73,6 +75,7 @@ impl Idc {
                     id: ip.id,
                     address: ip.address,
                     extra: ip.extra,
+                    price_cents: ip.price_cents,
                     rdns: ip.rdns,
                     nat,
                 };
@@ -103,15 +106,29 @@ impl Idc {
                         note: i.note.clone(),
                         seen_at: i.seen_at,
                         allow_smtp: i.allow_smtp,
+                        abuse: i.abuse.clone(),
+                        abuse_exempt: i.abuse_exempt,
                         missing: i.missing(now()),
+                        drift: drift::view(&i.drift),
+                        checked_at: i.checked_at,
+                        can_compare: cluster.is_some_and(|c| c.can(protocol::COMPARE)),
+                        ha: i.ha,
+                        can_ha: cluster.is_some_and(|c| jobs::can_ha(c, &i)),
                     });
                     let mut can = cluster.map(|c| abilities(c, &i)).unwrap_or_default();
                     if has_rdns {
                         can.push("rdns");
                     }
                     let product = products.get(&i.product_id);
+                    let pool = product.and_then(|p| pools.get(&p.ipv4_pool_id?));
                     let addresses = ips.remove(&i.id).unwrap_or_default();
                     InstanceView {
+                        monthly_cents: i.monthly(),
+                        disk_offer: disks::offer_for(&i, product, cluster),
+                        address_offer: addresses::offer_for(product, pool),
+                        isos: cluster.map(|c| own_isos(c, &i)).unwrap_or_default(),
+                        hourly_cents: i.hour(),
+                        slowed: i.is_slowed(),
                         suspended: i.suspended || i.held || i.expired(now()),
                         throttled: i.out_of_traffic(),
                         region: cluster.map(|c| c.region.clone()).unwrap_or_default(),
@@ -131,9 +148,14 @@ impl Idc {
                         backup_at: i.backup_at,
                         firewall: i.firewall,
                         rescue: i.rescue,
+                        private_ip: i.private_ip,
+                        disks: i.disks,
+                        filesystems: i.filesystems,
                         auto_renew: i.auto_renew,
                         password: i.password.clone().filter(|_| owner.is_some()),
-                        job: latest.remove(&i.id).map(|j| job_view(j, owner.is_none())),
+                        job: latest
+                            .remove(&i.id)
+                            .map(|j| job_view(j, cluster, owner.is_none())),
                         admin,
                         id: i.id,
                         name: i.name,
@@ -165,12 +187,16 @@ impl Idc {
     /// The latest work on an instance, newest first.
     pub fn instance_jobs(&self, id: &str) -> AppResult<Vec<JobView>> {
         self.tx(|tx| {
-            require_instance(tx, id)?;
+            let instance = require_instance(tx, id)?;
+            let cluster = require_cluster(tx, instance.cluster_id)?;
             let jobs = tx.list::<JobRow>(
                 "WHERE instance_id = ?1 ORDER BY id DESC LIMIT ?2",
                 &[id.into(), JOBS_SHOWN.into()],
             )?;
-            Ok(jobs.into_iter().map(|j| job_view(j, true)).collect())
+            Ok(jobs
+                .into_iter()
+                .map(|j| job_view(j, Some(&cluster), true))
+                .collect())
         })
     }
 }
@@ -188,29 +214,82 @@ fn abilities(cluster: &Cluster, instance: &Instance) -> Vec<&'static str> {
     if rescue_iso(cluster, instance).is_some() {
         can.push("rescue");
     }
+    if private::is_offered(cluster, instance) {
+        can.push("private");
+    }
     can
 }
 
 /// The disc image this machine can be rescued with.
 fn rescue_iso(cluster: &Cluster, instance: &Instance) -> Option<String> {
     let iso = cluster.rescue_iso.clone()?;
-    let node = instance.node.as_ref()?;
+    can_start_from(cluster, instance, &iso).then_some(iso)
+}
+
+/// The discs its owner may choose from.
+fn own_isos(cluster: &Cluster, instance: &Instance) -> Vec<IsoChoice> {
+    let mut isos = cluster.isos.clone();
+    isos.retain(|iso| can_start_from(cluster, instance, &iso.id));
+    isos
+}
+
+fn can_start_from(cluster: &Cluster, instance: &Instance, iso: &str) -> bool {
+    let Some(node) = &instance.node else {
+        return false;
+    };
     let mut isos = cluster.inventory.isos.iter();
     let there = isos.any(|f| f.id == iso && (f.shared || f.node == *node));
-    (there && !instance.container && cluster.can(protocol::RESCUE)).then_some(iso)
+    there && !instance.container && cluster.can(protocol::RESCUE)
 }
 
 fn by_id<T>(list: Vec<T>, id: impl Fn(&T) -> i64) -> HashMap<i64, T> {
     list.into_iter().map(|x| (id(&x), x)).collect()
 }
 
-fn job_view(job: JobRow, with_error: bool) -> JobView {
+/// Work that can be called off: copying at any time, as nothing is lost by that, and some other
+/// things as long as the agent has not begun.
+fn can_cancel(cluster: &Cluster, job: &JobRow, admin: bool) -> bool {
+    let begun = !matches!(job.step.as_str(), "" | "accepted");
+    let fine = match job.kind.as_str() {
+        "create_backup" => true,
+        "migrate" => admin,
+        "create_snapshot" | "rollback_snapshot" | "delete_snapshot" | "restore_backup"
+        | "delete_backup" => !begun,
+        _ => false,
+    };
+    job.state == "open" && fine && cluster.can(protocol::TASKS)
+}
+
+/// Calls off what is being done to a machine. The agent then says how that went.
+pub fn cancel(state: &AppState, caller: Caller<'_>, id: &str) -> AppResult<()> {
+    let (cluster_id, uid) = state.idc.tx(|tx| {
+        let instance = caller.instance(tx, id)?;
+        let job = open_job(tx, id)?.ok_or_else(|| AppError::conflict("没有正在进行的操作"))?;
+        let cluster = require_cluster(tx, instance.cluster_id)?;
+        if !can_cancel(&cluster, &job, matches!(caller, Caller::Admin(_))) {
+            return Err(AppError::conflict("这个操作现在不能取消"));
+        }
+        Ok((cluster.id, job.uid))
+    })?;
+    if !state.idc.hub.is_online(cluster_id) {
+        return Err(AppError::conflict("机房暂时连不上，请稍后再试"));
+    }
+    let message = PanelMessage::CancelJob { id: uid };
+    state.idc.hub.send(cluster_id, message);
+    Ok(())
+}
+
+fn job_view(job: JobRow, cluster: Option<&Cluster>, admin: bool) -> JobView {
+    let cancelled = job.state == "failed" && job.step == jobs::CANCELLED;
     JobView {
+        can_cancel: cluster.is_some_and(|c| can_cancel(c, &job, admin)),
+        cancelled,
+        percent: job.percent,
         id: job.id,
         kind: job.kind,
         state: job.state,
-        step: job.step,
-        error: with_error.then_some(job.error),
+        step: if cancelled { String::new() } else { job.step },
+        error: admin.then_some(job.error),
         actor: job.actor,
         created_at: job.created_at,
         finished_at: job.finished_at,
@@ -226,6 +305,7 @@ pub(super) struct NewInstance<'a> {
     pub name: &'a str,
     pub ssh_keys: &'a [String],
     pub expires_at: Option<i64>,
+    pub hourly_cents: Option<i64>,
 }
 
 /// Writes an instance down; [`jobs::reconcile`] then builds it. Returns its id.
@@ -241,16 +321,17 @@ pub(super) fn insert(tx: &Tx<'_>, new: &NewInstance<'_>) -> AppResult<String> {
              image_name, name, status, cores, memory_mb, disk_gb, rate_mbps, traffic_gb,
              snapshot_limit, price_cents, currency, billing_json, expires_at, login,
              ssh_keys_json, created_at, updated_at, cpu_percent, disk_iops, disk_mbps,
-             backup_limit, container, windows)
+             backup_limit, container, windows, hourly_cents, ha)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'waiting', ?9, ?10, ?11, ?12, ?13, ?14, ?15,
-                 ?16, ?17, ?18, ?19, ?20, ?21, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                 ?16, ?17, ?18, ?19, ?20, ?21, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28,
+                 ?29)",
         &[
             id.as_str().into(),
             new.user_id.into(),
             new.username.into(),
             product.cluster_id.into(),
             product.id.into(),
-            new.image.id.into(),
+            (new.image.id > 0).then_some(new.image.id).into(),
             new.image.name.as_str().into(),
             name.into(),
             size.cores.into(),
@@ -272,6 +353,8 @@ pub(super) fn insert(tx: &Tx<'_>, new: &NewInstance<'_>) -> AppResult<String> {
             size.backup_limit.into(),
             product.container.into(),
             new.image.windows.into(),
+            new.hourly_cents.into(),
+            product.ha.into(),
         ],
     )?;
     Ok(id)
@@ -301,6 +384,7 @@ pub fn create(state: &AppState, req: CreateInstanceReq) -> AppResult<String> {
                 name: &name,
                 ssh_keys: &ssh_keys,
                 expires_at: req.expires_at,
+                hourly_cents: None,
             },
         )
     })?;
@@ -446,7 +530,7 @@ pub fn act(
                     )));
                 }
                 let cluster = require_cluster(tx, instance.cluster_id)?;
-                jobs::backup(&cluster, &instance)
+                jobs::backup(tx, &cluster, &instance)?
                     .ok_or_else(|| AppError::conflict("这台云主机没有开通备份"))?
             }
             InstanceAction::RestoreBackup { id } => Action::RestoreBackup {
@@ -455,16 +539,26 @@ pub fn act(
             InstanceAction::DeleteBackup { id } => Action::DeleteBackup {
                 id: known_backup(&instance, id)?,
             },
-            InstanceAction::StartRescue => {
+            InstanceAction::StartRescue { iso } => {
                 let cluster = require_cluster(tx, instance.cluster_id)?;
-                let iso = rescue_iso(&cluster, &instance)
-                    .ok_or_else(|| AppError::conflict("这台云主机没有救援模式"))?;
+                let iso = match iso {
+                    Some(id) => own_isos(&cluster, &instance)
+                        .into_iter()
+                        .find(|iso| iso.id == id)
+                        .map(|iso| iso.id)
+                        .ok_or_else(|| AppError::conflict("这台云主机不能用这张光盘"))?,
+                    None => rescue_iso(&cluster, &instance)
+                        .ok_or_else(|| AppError::conflict("这台云主机没有救援模式"))?,
+                };
                 Action::StartRescue { iso }
             }
             InstanceAction::EndRescue if !instance.rescue => {
                 return Err(AppError::conflict("没有在救援模式"));
             }
             InstanceAction::EndRescue => Action::EndRescue,
+            InstanceAction::CreateSnapshot { .. } if instance.disks.iter().any(|d| d.deleting) => {
+                return Err(AppError::conflict("有数据盘正在删除，请稍后再试"));
+            }
             InstanceAction::CreateSnapshot { name } => {
                 if instance.snapshots.len() as i64 >= instance.size.snapshot_limit {
                     return Err(AppError::conflict(format!(
@@ -537,7 +631,7 @@ fn needs_own_disk(action: &InstanceAction) -> bool {
             | DeleteSnapshot { .. }
             | CreateBackup
             | RestoreBackup { .. }
-            | StartRescue
+            | StartRescue { .. }
     )
 }
 
@@ -602,11 +696,17 @@ pub fn retry(state: &AppState, id: &str, image_id: Option<i64>, actor: &str) -> 
             return Err(AppError::conflict("只有没开通成功的云主机才能重试"));
         }
         if missing {
-            // There is nothing left to take the place of, nor anything saved.
+            // There is nothing left to take the place of, nor anything saved. Data disks come
+            // back empty.
+            let mut disks = instance.disks.clone();
+            disks.retain(|d| !d.deleting);
+            for disk in &mut disks {
+                (disk.applied_gb, disk.lost) = (0, false);
+            }
             tx.run(
                 "UPDATE idc.instances SET applied_json = NULL, missing_since = NULL,
-                     snapshots_json = '[]' WHERE id = ?1",
-                &[id.into()],
+                     snapshots_json = '[]', disks_json = ?2 WHERE id = ?1",
+                &[id.into(), json(&disks)],
             )?;
         }
         let Some(image_id) = image_id.or(instance.image_id) else {
@@ -627,16 +727,40 @@ pub fn update(state: &AppState, id: &str, req: UpdateInstanceReq) -> AppResult<(
     if !(0..=10_000_000_000).contains(&req.price_cents) {
         return Err(AppError::bad_request("价格超出允许范围"));
     }
+    if req
+        .hourly_cents
+        .is_some_and(|c| !(1..=100_000_000).contains(&c))
+    {
+        return Err(AppError::bad_request("每小时的价格超出允许范围"));
+    }
     state.idc.tx(|tx| {
         let instance = require_instance(tx, id)?;
         if size.disk_gb < instance.size.disk_gb && instance.applied.is_some() {
             return Err(AppError::bad_request("硬盘只能扩大，不能缩小"));
         }
+        let ha = req.ha.unwrap_or(instance.ha);
+        if ha && !instance.ha {
+            let cluster = require_cluster(tx, instance.cluster_id)?;
+            if !jobs::can_ha(&cluster, &instance) {
+                return Err(AppError::conflict(
+                    "故障自动恢复要求硬盘在共享存储上，并且 Orris 装的时候开了 --ha",
+                ));
+            }
+        }
+        // How far one is paid by the hour may have changed since the page was opened.
+        let by_the_hour = instance.hourly_cents.is_some();
+        let expires_at = if by_the_hour {
+            instance.expires_at
+        } else {
+            req.expires_at
+        };
+        let hourly_cents = req.hourly_cents.filter(|_| by_the_hour);
         tx.run(
             "UPDATE idc.instances SET cores = ?2, memory_mb = ?3, disk_gb = ?4, rate_mbps = ?5,
                  traffic_gb = ?6, snapshot_limit = ?7, price_cents = ?8, expires_at = ?9,
                  held = ?10, retry_at = NULL, updated_at = ?11, cpu_percent = ?12,
                  disk_iops = ?13, disk_mbps = ?14, backup_limit = ?15, allow_smtp = ?16,
+                 abuse_exempt = ?17, hourly_cents = ?18, ha = ?19,
                  warned_at = CASE WHEN expires_at = ?9 THEN warned_at ELSE NULL END
              WHERE id = ?1",
             &[
@@ -648,7 +772,7 @@ pub fn update(state: &AppState, id: &str, req: UpdateInstanceReq) -> AppResult<(
                 size.traffic_gb.into(),
                 size.snapshot_limit.into(),
                 req.price_cents.into(),
-                req.expires_at.into(),
+                expires_at.into(),
                 req.held.into(),
                 now().into(),
                 size.cpu_percent.into(),
@@ -656,6 +780,9 @@ pub fn update(state: &AppState, id: &str, req: UpdateInstanceReq) -> AppResult<(
                 size.disk_mbps.into(),
                 size.backup_limit.into(),
                 req.allow_smtp.into(),
+                req.abuse_exempt.into(),
+                hourly_cents.or(instance.hourly_cents).into(),
+                ha.into(),
             ],
         )?;
         state.idc.changed(Some(instance.user_id));
@@ -782,21 +909,10 @@ pub fn migrate(state: &AppState, id: &str, node: &str, actor: &str) -> AppResult
         if !idc.hub.is_online(cluster.id) {
             return Err(AppError::conflict("Orris 不在线"));
         }
-        let mut bridges = Vec::new();
-        for ip in addresses_of(tx, id)? {
-            bridges.push(require_pool(tx, ip.pool_id)?.bridge);
+        if cluster.resting.contains_key(node) {
+            return Err(AppError::conflict("目标节点正在维护"));
         }
-        let shared = instance.storage.as_deref();
-        let shared = shared.is_some_and(|s| cluster.is_shared(s));
-        let want = Want {
-            memory_mb: instance.size.memory_mb,
-            disk_gb: instance.size.disk_gb,
-            growth_gb: if shared { 0 } else { instance.size.disk_gb },
-            storage: instance.storage.as_deref(),
-            nodes: &[],
-            bridges,
-            image: None,
-        };
+        let want = maintenance::moving(tx, &cluster, &instance)?;
         let room = Room::of(tx, &cluster, id)?;
         room.fits_on(&want, node).map_err(AppError::conflict)?;
         let action = Action::Migrate { node: node.into() };
@@ -805,6 +921,53 @@ pub fn migrate(state: &AppState, id: &str, node: &str, actor: &str) -> AppResult
     })?;
     idc.push(id)?;
     idc.changed(Some(owner));
+    Ok(())
+}
+
+/// Gives a machine to another user, with all that is on it and the time that is paid.
+pub fn transfer(state: &AppState, id: &str, username: &str) -> AppResult<()> {
+    let to = state
+        .iam
+        .get_user_by_username(username.trim())?
+        .ok_or_else(|| AppError::bad_request("没有这个用户"))?;
+    let from = state.idc.tx(|tx| {
+        let instance = require_instance(tx, id)?;
+        if instance.user_id == to.id {
+            return Err(AppError::bad_request("云主机已经属于这个用户"));
+        }
+        if instance.status == Status::Deleting {
+            return Err(AppError::conflict("云主机正在删除"));
+        }
+        if open_job(tx, id)?.is_some() {
+            return Err(AppError::conflict("上一个操作还没有完成"));
+        }
+        // It would bring its new owner into the network of the old one.
+        let applied = instance.applied.as_ref();
+        let inside = applied.is_some_and(|a| a.network.private.is_some());
+        if inside || instance.private_ip.is_some() {
+            return Err(AppError::conflict("请先让这台云主机退出私有网络"));
+        }
+        tx.run(
+            "UPDATE idc.orders SET status = 'cancelled', updated_at = ?2
+             WHERE instance_id = ?1 AND status = 'pending'",
+            &[id.into(), now().into()],
+        )?;
+        // The new owner has not agreed to pay for more.
+        tx.run(
+            "UPDATE idc.instances SET user_id = ?2, username = ?3, auto_renew = 0,
+                 updated_at = ?4 WHERE id = ?1",
+            &[
+                id.into(),
+                to.id.into(),
+                to.username.as_str().into(),
+                now().into(),
+            ],
+        )?;
+        private::tidy(tx, instance.cluster_id, instance.user_id)?;
+        Ok(instance.user_id)
+    })?;
+    state.idc.changed(Some(from));
+    state.idc.changed(Some(to.id));
     Ok(())
 }
 
@@ -869,10 +1032,22 @@ pub fn resettable(tx: &Tx<'_>, user_id: i64) -> AppResult<Result<Vec<Metered>, &
 }
 
 /// Deletes the machine and then the instance. With `forget` only the panel's side, for a
-/// cluster that will not come back.
-pub fn delete(state: &AppState, id: &str, forget: bool) -> AppResult<()> {
+/// cluster that will not come back. Owners delete those they pay by the hour: that is how
+/// paying ends.
+pub fn delete(state: &AppState, caller: Caller<'_>, id: &str, forget: bool) -> AppResult<()> {
     let owner = state.idc.tx(|tx| {
-        let instance = require_instance(tx, id)?;
+        let instance = caller.instance(tx, id)?;
+        if matches!(caller, Caller::Owner(..)) {
+            if instance.hourly_cents.is_none() {
+                return Err(AppError::conflict(
+                    "包月的云主机到期后自动停用，不能自己删除",
+                ));
+            }
+            if open_job(tx, id)?.is_some() {
+                return Err(AppError::conflict("上一个操作还没有完成"));
+            }
+        }
+        hourly::give_back(tx, &instance)?;
         if forget {
             jobs::remove(tx, id)?;
         } else {

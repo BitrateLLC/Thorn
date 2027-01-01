@@ -235,6 +235,21 @@ const IDC_MIGRATIONS: &[Migration] = &[
         name: "0004_gift_cards",
         sql: include_str!("../../../migrations/idc/0004_gift_cards.sql"),
     },
+    Migration {
+        version: 5,
+        name: "0005_data_disks",
+        sql: include_str!("../../../migrations/idc/0005_data_disks.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "0006_self_service",
+        sql: include_str!("../../../migrations/idc/0006_self_service.sql"),
+    },
+    Migration {
+        version: 7,
+        name: "0007_upkeep",
+        sql: include_str!("../../../migrations/idc/0007_upkeep.sql"),
+    },
 ];
 
 pub const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -345,6 +360,21 @@ const IDC_POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 4,
         name: "0004_gift_cards",
         sql: include_str!("../../../migrations/idc/postgres/0004_gift_cards.sql"),
+    },
+    Migration {
+        version: 5,
+        name: "0005_data_disks",
+        sql: include_str!("../../../migrations/idc/postgres/0005_data_disks.sql"),
+    },
+    Migration {
+        version: 6,
+        name: "0006_self_service",
+        sql: include_str!("../../../migrations/idc/postgres/0006_self_service.sql"),
+    },
+    Migration {
+        version: 7,
+        name: "0007_upkeep",
+        sql: include_str!("../../../migrations/idc/postgres/0007_upkeep.sql"),
     },
 ];
 
@@ -1118,8 +1148,10 @@ mod tests {
             conn.query_one(sql, &[]).unwrap().unwrap().get_string(0)
         };
         let before = orders().unwrap();
-        conn.transaction(|tx| tx.exec_batch(old.sql)).unwrap();
-        assert_eq!(orders().unwrap(), before);
+        for m in &IDC_MIGRATIONS[2..] {
+            conn.transaction(|tx| tx.exec_batch(m.sql)).unwrap();
+            assert_eq!(orders().unwrap(), before, "{}", m.name);
+        }
         assert!(conn.exec_batch("INSERT INTO idc.orders (order_no, user_id, username, kind, title, months, amount_cents, currency, provider, status, created_at, updated_at) VALUES ('N1', 1, 'a', 'new', 't', 1, 1, 'CNY', 'x', 'paid', 1, 1)").is_err());
     }
 

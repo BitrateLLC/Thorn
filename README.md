@@ -24,6 +24,27 @@ Thorn communicates with `rose` agents over persistent WebSocket connections (`ws
 - **IDC: Selling Proxmox VE Servers**:
     - Products, IP pools, system images, orders, renewals and upgrades. Once paid, [`Orris`](https://github.com/BitrateLLC/Orris) sets the server up; it is stopped when it expires and slowed down when its traffic is used up.
     - Customers start, stop and reinstall their servers, change passwords, take snapshots, see usage charts and open a console in the browser. The console is a WebSocket (`/api/v1/idc/console/`) that a reverse proxy has to let through.
+    - Data disks: set a price per step in the product, and customers add, enlarge and delete disks that stay when they reinstall. Virtual machines only, and the cluster needs an Orris that knows them. Snapshots include them; backups only do if the product says so.
+    - Progress: slow work such as backups and moves shows how far it is. Customers can cancel a backup, administrators also a move.
+    - Disk usage: shows how full each partition is if `qemu-guest-agent` runs in the system.
+    - Further addresses: set prices for adding and changing IPv4 addresses in the product, and customers order them on their own. An added address has to be set up inside the system by hand; a server can change one address a day.
+    - Paying by the hour: set an hourly price in the product. Customers prepay 24 hours at a time from their balance, also while the server is off. It stops when the balance runs out and starts again after a top-up. Deleting it refunds the whole hours left, and it can be turned into a monthly one. Servers that stay expired are deleted after the days set for that, like all others.
+    - Private networks: pick a bridge and a range of VLANs in the cluster, and the virtual machines of one customer in that cluster reach each other on a VLAN of their own. With several nodes the switch has to let these VLANs through.
+    - Boot discs: pick from the ISOs that are on PVE, and customers can start their servers from them.
+    - Node maintenance: stop setting up servers on a node, or move the ones on it away one by one. Those that cannot move are listed with the reason.
+    - Automatic recovery: if a node fails, its servers start on another one. Takes shared storage and an Orris installed with `--ha`; switch it on in the product or for a single server.
+    - Templates: makes templates of Debian, Ubuntu, AlmaLinux and Rocky Linux from the cluster's menu, and adds the image for them.
+    - Comparing: every 6 hours the servers are compared with PVE. What was changed by hand is listed and can be changed back with one click, but for things like a disk that grew.
+    - Taking over and clearing up: turns machines made by hand in PVE into servers of a user without stopping them, and deletes machines and backups of servers that are no longer in the panel.
+    - Busy servers: tells administrators when CPU or outgoing traffic stays above a limit, and can slow the server down until an administrator lifts it. Off by default.
+    - New owners: administrators can hand a server to another user. The old owner may still know the password, so the new one should change it.
+    - API for customers: they create keys on the account page and send `Authorization: Bearer thorn_…`. A key may make 120 requests a minute, and changing the login password ends all of them.
+
+        | Request | What it does |
+        | --- | --- |
+        | `GET /api/v1/open/servers` | Lists the servers |
+        | `GET /api/v1/open/servers/{id}` | Shows one |
+        | `POST /api/v1/open/servers/{id}/actions` | `{"kind": "start"}`, or `shutdown`, `reboot`, `stop` (force off), `reset` (force restart) |
 - **SQLite / PostgreSQL + Transactional Migration Engine**:
     - Versioned SQL migrations under `backend/migrations/` are embedded into `thorn-data`, executed transactionally on startup, and verified via SHA-256 checksums in `_schema_migrations`.
     - SQLite by default: dynamically loads the host SQLite 3 shared library (`libsqlite3.so.0` on Linux, `winsqlite3.dll` on Windows, `libsqlite3.dylib` on macOS) — zero C compiler required to build the Rust backend.

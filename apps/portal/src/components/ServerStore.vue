@@ -11,7 +11,7 @@ const emit = defineEmits<{ (e: 'choose', product: IdcStoreProduct): void }>()
 
 const { t } = useI18n()
 
-const specs = (p: IdcStoreProduct) => [
+const specs = (p: IdcStoreProduct): { label: string; value: string; title?: string }[] => [
     { label: t('portal.server.cpu'), value: t('server.cores', { n: p.cores }) },
     { label: t('portal.server.memory'), value: memoryText(p.memory_mb) },
     { label: t('portal.server.disk'), value: diskText(p.disk_gb) },
@@ -29,11 +29,10 @@ const specs = (p: IdcStoreProduct) => [
     ...(p.backup_limit
         ? [{ label: t('server.backup'), value: t('portal.server.snapshotCount', { n: p.backup_limit }) }]
         : []),
+    ...(p.ha ? [{ label: t('server.ha'), value: '✓', title: t('server.ha.hint') }] : []),
 ]
 const offers = (p: IdcStoreProduct) =>
-    p.billing.discounts
-        .map((d) => t('portal.term.upTo', { n: d.months, off: discountText(d.percent_off) }))
-        .join(' · ')
+    p.billing.discounts.map((d) => t('portal.term.upTo', { n: d.months, off: discountText(d.percent_off) })).join(' · ')
 </script>
 
 <template>
@@ -46,7 +45,8 @@ const offers = (p: IdcStoreProduct) =>
                     class="shrink-0 rounded-full bg-primary/10 px-2.5 py-0.5 text-[12.5px] text-primary">
                     {{ t('server.container') }}
                 </span>
-                <span class="shrink-0 rounded-full bg-base-content/[0.06] px-2.5 py-0.5 text-[12.5px] text-base-content/70">
+                <span
+                    class="shrink-0 rounded-full bg-base-content/[0.06] px-2.5 py-0.5 text-[12.5px] text-base-content/70">
                     {{ p.region }}
                 </span>
             </div>
@@ -64,8 +64,15 @@ const offers = (p: IdcStoreProduct) =>
                 <span class="text-[13px] text-base-content/50">/ {{ t('portal.term.month') }}</span>
                 <span v-if="offers(p)" class="ml-auto text-[12.5px] text-success">{{ offers(p) }}</span>
             </div>
+            <p
+                v-if="products.some((x) => x.hourly_cents !== null)"
+                class="num mt-1.5 h-5 text-[13px] text-base-content/60">
+                <template v-if="p.hourly_cents !== null">
+                    {{ t('portal.hourly.or', { price: formatPrice(p.hourly_cents, p.currency) }) }}
+                </template>
+            </p>
             <dl class="mt-4 mb-5 flex flex-col gap-2 border-t border-base-300/70 pt-4 text-[13.5px]">
-                <div v-for="s in specs(p)" :key="s.label" class="flex items-baseline justify-between gap-4">
+                <div v-for="s in specs(p)" :key="s.label" class="flex items-baseline justify-between gap-4" :title="s.title">
                     <dt class="text-base-content/55">{{ s.label }}</dt>
                     <dd class="num font-medium">{{ s.value }}</dd>
                 </div>

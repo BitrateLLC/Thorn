@@ -1,5 +1,7 @@
 //! The WebSocket the agents dial in to.
 
+use super::abuse::{self, Seen, Verdict};
+use super::catalog::load_settings;
 use super::entities::{Cluster, Instance, Status, require_cluster};
 use super::{alarms, jobs, now};
 use crate::AppState;
@@ -144,6 +146,7 @@ fn greet(state: &AppState, cluster_id: i64, hello: Hello) -> AppResult<()> {
         )));
     }
     state.idc.push_cluster(cluster_id)?;
+    state.idc.push_chores(cluster_id)?;
     state.idc.changed(None);
     Ok(())
 }
@@ -175,7 +178,10 @@ fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResu
         )?;
         Ok(known.as_deref() == Some("{}"))
     })?;
-    let touched = state.idc.tx(|tx| {
+    let (touched, verdicts) = state.idc.tx(|tx| {
+        let settings = load_settings(tx)?;
+        let mut meters = state.idc.meters();
+        let mut verdicts = Vec::new();
         let instances: Vec<Instance> = tx.list("WHERE i.cluster_id = ?1", &[cluster_id.into()])?;
         let busy =
             tx.0.query(
@@ -207,17 +213,20 @@ fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResu
             let (rx, tx_now) = (usage.rx_bytes as i64, usage.tx_bytes as i64);
             // Smaller than before: the agent lost its files and counts from zero.
             let since = |now: i64, before: i64| if now < before { now } else { now - before };
-            let used = old.traffic_used + since(rx, old.rx_seen) + since(tx_now, old.tx_seen);
+            let sent = since(tx_now, old.tx_seen);
+            let used = old.traffic_used + since(rx, old.rx_seen) + sent;
             // While a job runs, its outcome tells the state; this report may be older.
-            let (running, suspended, rescue) = if busy.contains(&old.id) {
-                (old.running, old.suspended, old.rescue)
+            let (running, suspended, rescue, node) = if busy.contains(&old.id) {
+                (old.running, old.suspended, old.rescue, old.node.clone())
             } else {
-                (usage.running, usage.suspended, usage.rescue)
+                let node = Some(usage.node);
+                (usage.running, usage.suspended, usage.rescue, node)
             };
             tx.run(
                 "UPDATE idc.instances SET running = ?2, suspended = ?3, uptime_secs = ?4,
                      cpu = ?5, memory_used = ?6, rx_seen = ?7, tx_seen = ?8, traffic_used = ?9,
-                     seen_at = ?10, rescue = ?11, missing_since = NULL WHERE id = ?1",
+                     seen_at = ?10, rescue = ?11, missing_since = NULL, node = ?12,
+                     filesystems_json = ?13 WHERE id = ?1",
                 &[
                     old.id.as_str().into(),
                     running.into(),
@@ -230,6 +239,8 @@ fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResu
                     used.into(),
                     now().into(),
                     rescue.into(),
+                    node.into(),
+                    json(&usage.filesystems.unwrap_or_default()),
                 ],
             )?;
             let after = Instance {
@@ -237,14 +248,31 @@ fn take_report(state: &AppState, cluster_id: i64, mut report: Report) -> AppResu
                 suspended,
                 ..old.clone()
             };
+            let seen = Seen {
+                running: usage.running,
+                cpu: usage.cpu,
+                sent,
+            };
+            if let Some(verdict) = abuse::look(tx, &settings, &mut meters, old, &seen)? {
+                verdicts.push((old.clone(), verdict));
+            }
             let act =
                 after.out_of_traffic() != old.out_of_traffic() || after.suspended != old.suspended;
             let slowed = after.out_of_traffic() && !old.out_of_traffic();
             touched.push((after, act, slowed));
         }
-        Ok(touched)
+        Ok((touched, verdicts))
     })?;
     state.idc.changed(None);
+    for (instance, verdict) in verdicts {
+        if let Verdict::Busy(text) = verdict {
+            tracing::warn!(event = "idc.abuse", instance = %instance.id, "{text}");
+            state
+                .notify
+                .idc_problem(&instance.name, &instance.username, &text);
+            jobs::reconcile(state, &instance.id)?;
+        }
+    }
     for (instance, act, slowed) in touched {
         state.idc.changed(Some(instance.user_id));
         if act {

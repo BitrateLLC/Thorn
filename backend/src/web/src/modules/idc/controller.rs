@@ -1,8 +1,12 @@
+use super::api_keys::KeyHolder;
 use super::console::Viewer;
 use super::contracts::*;
 use super::entities::FirewallChoice;
 use super::instances::{self, Caller};
-use super::{addresses, agent, console, orders, rdns};
+use super::{
+    abuse, addresses, adopt, agent, chores, console, disks, drift, maintenance, orders, private,
+    rdns,
+};
 use crate::AppState;
 use crate::modules::iam::extractor::AuthPrincipal;
 use crate::shared::errors::AppResult;
@@ -48,6 +52,28 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/idc/clusters/{id}/token", post(rotate_token))
         .route("/api/v1/idc/clusters/{id}/upgrade", post(upgrade_agent))
+        .route(
+            "/api/v1/idc/clusters/{id}/nodes/{node}/rest",
+            put(rest_node),
+        )
+        .route("/api/v1/idc/clusters/{id}/chores", get(chores))
+        .route("/api/v1/idc/clusters/{id}/templates", post(build_template))
+        .route(
+            "/api/v1/idc/clusters/{id}/templates/{vmid}",
+            delete(delete_template),
+        )
+        .route(
+            "/api/v1/idc/clusters/{id}/found",
+            get(found).post(adopt_machine),
+        )
+        .route(
+            "/api/v1/idc/clusters/{id}/found/{vmid}",
+            delete(destroy_left),
+        )
+        .route(
+            "/api/v1/idc/clusters/{id}/backups/clear",
+            post(clear_backups),
+        )
         .route("/api/v1/idc/pools", get(pools).post(create_pool))
         .route(
             "/api/v1/idc/pools/{id}",
@@ -81,8 +107,14 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/v1/idc/instances/{id}/jobs", get(instance_jobs))
         .route("/api/v1/idc/instances/{id}/actions", post(admin_act))
+        .route("/api/v1/idc/instances/{id}/cancel", post(cancel_job))
+        .route("/api/v1/idc/instances/{id}/check", post(compare))
+        .route("/api/v1/idc/instances/{id}/repair", post(repair))
         .route("/api/v1/idc/instances/{id}/retry", post(retry))
         .route("/api/v1/idc/instances/{id}/migrate", post(migrate))
+        .route("/api/v1/idc/instances/{id}/owner", put(transfer))
+        .route("/api/v1/idc/instances/{id}/slow", put(slow_down))
+        .route("/api/v1/idc/instances/{id}/private", put(set_private))
         .route("/api/v1/idc/instances/{id}/options", put(set_options))
         .route("/api/v1/idc/instances/{id}/firewall", put(set_firewall))
         .route("/api/v1/idc/instances/{id}/addresses", post(give_address))
@@ -102,6 +134,11 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/idc/instances/{id}/traffic/reset",
             post(reset_traffic),
         )
+        .route("/api/v1/idc/instances/{id}/disks", post(set_disk))
+        .route(
+            "/api/v1/idc/instances/{id}/disks/{disk}",
+            delete(delete_disk),
+        )
         .route("/api/v1/idc/instances/{id}/metrics", get(metrics))
         .route("/api/v1/idc/instances/{id}/console", post(open_console))
         .route("/api/v1/idc/orders", get(all_orders))
@@ -112,7 +149,12 @@ pub fn routes() -> Router<AppState> {
         .route("/api/v1/portal/idc/store", get(store))
         .route("/api/v1/portal/idc/events", get(events))
         .route("/api/v1/portal/idc/instances", get(my_instances))
+        .route("/api/v1/portal/idc/instances/{id}", delete(delete_mine))
         .route("/api/v1/portal/idc/instances/{id}/actions", post(my_act))
+        .route(
+            "/api/v1/portal/idc/instances/{id}/cancel",
+            post(cancel_my_job),
+        )
         .route("/api/v1/portal/idc/instances/{id}/metrics", get(my_metrics))
         .route(
             "/api/v1/portal/idc/instances/{id}/console",
@@ -127,6 +169,37 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/portal/idc/instances/{id}/traffic",
             post(buy_traffic),
         )
+        .route("/api/v1/portal/idc/instances/{id}/disks", post(buy_disk))
+        .route(
+            "/api/v1/portal/idc/instances/{id}/disks/quote",
+            post(quote_disk),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/disks/{disk}",
+            delete(delete_my_disk),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/addresses",
+            post(buy_address),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/addresses/quote",
+            post(quote_address),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/addresses/{ip_id}",
+            delete(drop_my_address),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/addresses/{ip_id}/replace",
+            post(replace_my_address),
+        )
+        .route(
+            "/api/v1/portal/idc/instances/{id}/private",
+            put(set_my_private),
+        )
+        .route("/api/v1/portal/idc/keys", get(my_keys).post(create_key))
+        .route("/api/v1/portal/idc/keys/{id}", delete(delete_key))
         .route(
             "/api/v1/portal/idc/instances/{id}/options",
             put(set_my_options),
@@ -145,6 +218,9 @@ pub fn routes() -> Router<AppState> {
             "/api/v1/portal/idc/orders/{order_no}/cancel",
             post(my_cancel),
         )
+        .route("/api/v1/open/servers", get(open_servers))
+        .route("/api/v1/open/servers/{id}", get(open_server))
+        .route("/api/v1/open/servers/{id}/actions", post(open_act))
 }
 
 fn may(principal: &AuthPrincipal, action: &str) -> AppResult<()> {
@@ -238,6 +314,89 @@ async fn upgrade_agent(
 ) -> AppResult<impl IntoResponse> {
     may(&principal, "idc:update")?;
     state.idc.upgrade_agent(id)?;
+    Ok(done())
+}
+
+async fn rest_node(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, node)): Path<(i64, String)>,
+    Json(req): Json<RestReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    maintenance::set(&state, id, &node, &req)?;
+    Ok(done())
+}
+
+async fn chores(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:read")?;
+    Ok(Json(state.idc.chores(id)?))
+}
+
+async fn build_template(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+    Json(req): Json<BuildTemplateReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    chores::build_template(&state, id, &req, &principal.user.username)?;
+    Ok(done())
+}
+
+async fn delete_template(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, vmid)): Path<(i64, u32)>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:delete")?;
+    chores::delete_template(&state, id, vmid, &principal.user.username)?;
+    Ok(done())
+}
+
+async fn found(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    Ok(Json(adopt::found(&state, id).await?))
+}
+
+async fn adopt_machine(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+    Json(req): Json<AdoptReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:create")?;
+    let id = adopt::adopt(&state, id, req, &principal.user.username).await?;
+    Ok(created(id))
+}
+
+async fn destroy_left(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, vmid)): Path<(i64, u32)>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:delete")?;
+    adopt::destroy(&state, id, vmid, &principal.user.username).await?;
+    Ok(done())
+}
+
+async fn clear_backups(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+    Json(req): Json<ClearBackupsReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:delete")?;
+    let actor = &principal.user.username;
+    adopt::clear_backups(&state, id, &req.instance, req.vmid, actor)?;
     Ok(done())
 }
 
@@ -363,7 +522,8 @@ async fn take_address(
     Path((id, ip_id)): Path<(String, i64)>,
 ) -> AppResult<impl IntoResponse> {
     may(&principal, "idc:update")?;
-    addresses::drop_one(&state, &id, ip_id)?;
+    let caller = Caller::Admin(&principal.user.username);
+    addresses::drop_one(&state, caller, &id, ip_id)?;
     Ok(done())
 }
 
@@ -531,7 +691,8 @@ async fn delete_instance(
     Query(query): Query<DeleteQuery>,
 ) -> AppResult<impl IntoResponse> {
     may(&principal, "idc:delete")?;
-    instances::delete(&state, &id, query.forget)?;
+    let caller = Caller::Admin(&principal.user.username);
+    instances::delete(&state, caller, &id, query.forget)?;
     Ok(done())
 }
 
@@ -553,6 +714,46 @@ async fn admin_act(
     may(&principal, "idc:update")?;
     let caller = Caller::Admin(&principal.user.username);
     instances::act(&state, caller, &id, action)?;
+    Ok(done())
+}
+
+async fn cancel_job(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    instances::cancel(&state, Caller::Admin(&principal.user.username), &id)?;
+    Ok(done())
+}
+
+async fn cancel_my_job(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let user = &principal.user;
+    instances::cancel(&state, Caller::Owner(user.id, &user.username), &id)?;
+    Ok(done())
+}
+
+async fn compare(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    Ok(Json(drift::check(&state, &id).await?))
+}
+
+async fn repair(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    drift::repair(&state, &id)?;
     Ok(done())
 }
 
@@ -579,6 +780,28 @@ async fn reset_traffic(
 ) -> AppResult<impl IntoResponse> {
     may(&principal, "idc:update")?;
     instances::reset_traffic(&state, &id)?;
+    Ok(done())
+}
+
+async fn set_disk(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<SetDiskReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    disks::set(&state, &id, req)?;
+    Ok(done())
+}
+
+async fn delete_disk(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, disk)): Path<(String, String)>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    let caller = Caller::Admin(&principal.user.username);
+    disks::delete(&state, caller, &id, &disk)?;
     Ok(done())
 }
 
@@ -643,6 +866,40 @@ async fn set_firewall(
     may(&principal, "idc:update")?;
     let caller = Caller::Admin(&principal.user.username);
     instances::set_firewall(&state, caller, &id, req)?;
+    Ok(done())
+}
+
+async fn transfer(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<TransferReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    instances::transfer(&state, &id, &req.username)?;
+    Ok(done())
+}
+
+async fn slow_down(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<SlowReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    abuse::set_slowed(&state, &id, req.slowed)?;
+    Ok(done())
+}
+
+async fn set_private(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<PrivateReq>,
+) -> AppResult<impl IntoResponse> {
+    may(&principal, "idc:update")?;
+    let caller = Caller::Admin(&principal.user.username);
+    private::set(&state, caller, &id, req.on)?;
     Ok(done())
 }
 
@@ -791,6 +1048,103 @@ async fn buy_traffic(
     Ok((StatusCode::CREATED, Json(order)))
 }
 
+async fn quote_disk(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<DiskChoice>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    Ok(Json(disks::quote(&state, &principal.user, &id, &req)?))
+}
+
+async fn buy_disk(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<BuyDiskReq>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let order = disks::buy(&state, &principal.user, &id, req).await?;
+    Ok((StatusCode::CREATED, Json(order)))
+}
+
+async fn delete_my_disk(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, disk)): Path<(String, String)>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let caller = Caller::Owner(principal.user.id, &principal.user.username);
+    disks::delete(&state, caller, &id, &disk)?;
+    Ok(done())
+}
+
+async fn delete_mine(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let caller = Caller::Owner(principal.user.id, &principal.user.username);
+    instances::delete(&state, caller, &id, false)?;
+    Ok(done())
+}
+
+async fn quote_address(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    Ok(Json(addresses::quote(&state, &principal.user, &id)?))
+}
+
+async fn buy_address(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<BuyAddressReq>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let order = addresses::buy(&state, &principal.user, &id, req).await?;
+    Ok((StatusCode::CREATED, Json(order)))
+}
+
+async fn replace_my_address(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, ip_id)): Path<(String, i64)>,
+    Json(req): Json<BuyAddressReq>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let order = addresses::buy_other(&state, &principal.user, &id, ip_id, req).await?;
+    Ok((StatusCode::CREATED, Json(order)))
+}
+
+async fn drop_my_address(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path((id, ip_id)): Path<(String, i64)>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let caller = Caller::Owner(principal.user.id, &principal.user.username);
+    addresses::drop_one(&state, caller, &id, ip_id)?;
+    Ok(done())
+}
+
+async fn set_my_private(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<String>,
+    Json(req): Json<PrivateReq>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let caller = Caller::Owner(principal.user.id, &principal.user.username);
+    private::set(&state, caller, &id, req.on)?;
+    Ok(done())
+}
+
 async fn set_my_options(
     State(state): State<AppState>,
     principal: AuthPrincipal,
@@ -892,4 +1246,59 @@ async fn events(
     let events = Sse::new(open.chain(changes)).keep_alive(KeepAlive::new());
     // Nginx would hold the messages back otherwise.
     Ok(([("x-accel-buffering", "no")], events))
+}
+
+// ---- Keys for programs, and what they open ----
+
+async fn my_keys(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    Ok(Json(state.idc.api_keys(&principal.user)?))
+}
+
+async fn create_key(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Json(req): Json<NewKeyReq>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    let key = state.idc.create_api_key(&principal.user, &req)?;
+    Ok((StatusCode::CREATED, Json(key)))
+}
+
+async fn delete_key(
+    State(state): State<AppState>,
+    principal: AuthPrincipal,
+    Path(id): Path<i64>,
+) -> AppResult<impl IntoResponse> {
+    may_buy(&principal)?;
+    state.idc.delete_api_key(principal.user.id, id)?;
+    Ok(done())
+}
+
+async fn open_servers(
+    State(state): State<AppState>,
+    holder: KeyHolder,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(holder.servers(&state)?))
+}
+
+async fn open_server(
+    State(state): State<AppState>,
+    holder: KeyHolder,
+    Path(id): Path<String>,
+) -> AppResult<impl IntoResponse> {
+    Ok(Json(holder.server(&state, &id)?))
+}
+
+async fn open_act(
+    State(state): State<AppState>,
+    holder: KeyHolder,
+    Path(id): Path<String>,
+    Json(action): Json<OpenAction>,
+) -> AppResult<impl IntoResponse> {
+    holder.act(&state, &id, action)?;
+    Ok((StatusCode::ACCEPTED, done()))
 }

@@ -3,12 +3,12 @@
 use super::capacity::{Room, Want};
 use super::catalog::load_settings;
 use super::entities::*;
-use super::{addresses, jobs, now};
+use super::{addresses, jobs, now, private};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::security::generate_random_password;
 use crate::shared::tx::Tx;
 use thorn_idc_protocol::{
-    self as protocol, Action, Address, Cidr, CreateSpec, Firewall, Login, Network, Secret,
+    self as protocol, Action, Address, Cidr, CreateSpec, Firewall, Limits, Login, Network, Secret,
 };
 
 const PASSWORD_LEN: usize = 16;
@@ -37,10 +37,21 @@ pub fn place(tx: &Tx<'_>, instance: &Instance, actor: &str) -> AppResult<Result<
     let room = Room::of(tx, &cluster, &instance.id)?;
     let here = instance.node.as_deref();
     let mut want = Want::of(tx, &product, Some(&image))?;
+    let private = cluster.private.as_ref();
+    let private = private.filter(|_| instance.private_ip.is_some());
+    want.bridges.extend(private.map(|p| p.bridge.clone()));
     // It may have grown since it was bought.
-    (want.memory_mb, want.disk_gb) = (instance.size.memory_mb, instance.size.disk_gb);
+    want.memory_mb = instance.size.memory_mb;
+    want.disk_gb = instance.size.disk_gb + instance.data_gb();
     want.growth_gb = want.disk_gb;
+    let has_data = instance.disks.iter().any(|d| d.applied_gb > 0);
     let picked = match here.filter(|_| instance.applied.is_some()) {
+        // Its data cannot go anywhere else, and the old system only goes once the new one is
+        // there.
+        Some(node) if has_data => {
+            want.growth_gb = instance.size.disk_gb;
+            room.fits_on(&want, node).map(|()| node.to_string())
+        }
         // Its old disk makes room for the new one.
         Some(node) => {
             want.growth_gb = 0;
@@ -79,7 +90,7 @@ pub fn place(tx: &Tx<'_>, instance: &Instance, actor: &str) -> AppResult<Result<
         missing.push(pool);
     }
     for pool in missing {
-        addresses::take(tx, &pool, &instance.id, false)?;
+        addresses::take(tx, &pool, &instance.id, None)?;
     }
     let vmid = match instance.vmid {
         Some(vmid) => vmid,
@@ -115,7 +126,7 @@ pub fn place(tx: &Tx<'_>, instance: &Instance, actor: &str) -> AppResult<Result<
             },
         },
         limits: if cluster.can(protocol::LIMITS) {
-            size.limits()
+            limits_of(tx, instance)?
         } else {
             Default::default()
         },
@@ -180,6 +191,7 @@ pub fn has_room(tx: &Tx<'_>, instance: &Instance, product: &Product) -> AppResul
     };
     let room = Room::of(tx, &cluster, &instance.id)?;
     let want = Want {
+        disk_gb: product.size.disk_gb + instance.data_gb(),
         growth_gb: product.size.disk_gb - instance.size.disk_gb,
         storage: instance.storage.as_deref(),
         bridges: Vec::new(),
@@ -197,7 +209,19 @@ pub fn firewall_of(tx: &Tx<'_>, instance: &Instance) -> AppResult<Firewall> {
     })
 }
 
-/// The network an instance should have now, slowed down if its traffic is used up.
+/// What its machine may take of the node, less if it was too busy.
+pub fn limits_of(tx: &Tx<'_>, instance: &Instance) -> AppResult<Limits> {
+    let mut limits = instance.size.limits();
+    let busy = instance.abuse.as_ref();
+    if busy.is_some_and(|a| a.slowed && a.cpu) {
+        let percent = load_settings(tx)?.abuse_slow_cpu_percent;
+        let slow = (instance.size.cores * percent) as f64 / 100.0;
+        limits.cpu = Some(limits.cpu.map_or(slow, |cpu| cpu.min(slow)));
+    }
+    Ok(limits)
+}
+
+/// The network an instance should have now, slowed down if its traffic is used up or too much.
 pub fn network_of(tx: &Tx<'_>, instance: &Instance) -> AppResult<Network> {
     let ips = addresses_of(tx, &instance.id)?;
     let mut net = Network {
@@ -208,6 +232,7 @@ pub fn network_of(tx: &Tx<'_>, instance: &Instance) -> AppResult<Network> {
         ipv6: None,
         extra_ips: Vec::new(),
         nameservers: Vec::new(),
+        private: private::card_of(tx, instance)?,
     };
     for ip in ips {
         let pool = require_pool(tx, ip.pool_id)?;
@@ -239,7 +264,8 @@ pub fn network_of(tx: &Tx<'_>, instance: &Instance) -> AppResult<Network> {
             gateway: pool.gateway.and_then(|g| g.parse().ok()),
         });
     }
-    if instance.out_of_traffic() {
+    let busy = instance.abuse.as_ref();
+    if instance.out_of_traffic() || busy.is_some_and(|a| a.slowed && a.traffic) {
         let slow = load_settings(tx)?.throttle_mbps as u32;
         net.rate_mbps = Some(net.rate_mbps.map_or(slow, |r| r.min(slow)));
     }

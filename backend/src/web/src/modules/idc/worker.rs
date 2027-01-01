@@ -2,7 +2,7 @@
 
 use super::catalog::load_settings;
 use super::entities::{Instance, MISSING_AFTER_SECS};
-use super::{jobs, now, orders, rdns};
+use super::{drift, hourly, jobs, maintenance, now, orders, rdns};
 use crate::AppState;
 use crate::modules::balance::topups;
 use crate::modules::mail::templates::SystemMail;
@@ -23,6 +23,18 @@ pub fn spawn(state: &AppState) {
     if !state.idc.claim_worker() {
         return;
     }
+    // On its own: agents may take their time to answer.
+    let other = state.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(ROUND);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            interval.tick().await;
+            if let Err(e) = drift::round(&other).await {
+                tracing::warn!(event = "idc.pass_failed", error = %e, "could not compare the machines");
+            }
+        }
+    });
     let state = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(ROUND);
@@ -93,7 +105,12 @@ pub fn pass(state: &AppState) -> AppResult<()> {
             .idc_problem(&instance.name, &instance.username, GONE);
         state.idc.changed(Some(instance.user_id));
     }
+    // Before they are compared: one that is paid just now must not stop.
+    hourly::charge_all(state)?;
     reconcile_all(state, ids);
+    for cluster_id in state.idc.emptying()? {
+        maintenance::go_on(state, cluster_id)?;
+    }
     Ok(())
 }
 
@@ -131,6 +148,10 @@ pub async fn slow_pass(state: &AppState) -> AppResult<()> {
         tx.run(
             "DELETE FROM idc.jobs WHERE state <> 'open' AND finished_at < ?1",
             &[(now - KEEP_JOBS_DAYS * DAY).into()],
+        )?;
+        tx.run(
+            "DELETE FROM idc.chores WHERE state <> 'open' AND finished_at < ?1",
+            &[(now - KEEP_JOBS_DAYS * DAY).into()],
         )
     })?;
     renew_by_itself(state, now).await?;
@@ -144,7 +165,7 @@ pub async fn slow_pass(state: &AppState) -> AppResult<()> {
 async fn renew_by_itself(state: &AppState, now: i64) -> AppResult<()> {
     let ending: Vec<Instance> = state.idc.tx(|tx| {
         tx.list(
-            "WHERE i.auto_renew = 1 AND i.held = 0 AND i.status = 'active'
+            "WHERE i.auto_renew = 1 AND i.hourly_cents IS NULL AND i.held = 0 AND i.status = 'active'
                AND i.expires_at > ?1 AND i.expires_at <= ?2",
             &[(now - 3 * DAY).into(), (now + DAY).into()],
         )
@@ -248,7 +269,7 @@ async fn remind(state: &AppState, now: i64) -> AppResult<()> {
     };
     let ending: Vec<Instance> = state.idc.tx(|tx| {
         tx.list(
-            "WHERE i.status = 'active' AND i.expires_at > ?1 AND i.expires_at <= ?2
+            "WHERE i.status = 'active' AND i.hourly_cents IS NULL AND i.expires_at > ?1 AND i.expires_at <= ?2
                AND (i.reminded_for IS NULL OR i.reminded_for <> i.expires_at)",
             &[now.into(), (now + days * DAY).into()],
         )

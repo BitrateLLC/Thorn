@@ -25,6 +25,9 @@ pub struct Vm {
     pub suspended: bool,
     pub rx: u64,
     pub tx: u64,
+    pub disks: Vec<DataDisk>,
+    pub ha: bool,
+    pub filesystems: Option<Vec<Filesystem>>,
     snapshots: Vec<Snapshot>,
 }
 
@@ -44,8 +47,20 @@ pub struct World {
     pub down: Vec<String>,
     /// GB in use on `local-lvm` of each node.
     pub disk_used: u64,
+    /// Every machine uses all of its cores.
+    pub busy: bool,
+    /// Machines that cannot be moved to another node.
+    pub fixed: HashSet<u32>,
     /// An agent of the first release.
     pub old: bool,
+    /// What is said of jobs that are not finished.
+    pub progress: Option<(Step, Option<u8>)>,
+    /// Backups of machines that are gone.
+    pub left: Vec<FoundBackup>,
+    /// Those the agent made, by id.
+    pub made: BTreeMap<u32, String>,
+    /// What there is to take on has this wrong with it.
+    pub obstacle: Option<Obstacle>,
     waiting: Vec<Job>,
     known: HashSet<String>,
     /// Outcomes the panel has not acknowledged.
@@ -124,7 +139,8 @@ async fn serve(dial: Dial, world: Arc<Mutex<World>>) {
     let (mut tx, mut rx) = dial.open(WS_PATH).await.split();
     let (say, mut said) = mpsc::unbounded_channel::<AgentMessage>();
     say.send(world.lock().unwrap().hello()).unwrap();
-    say.send(inventory()).unwrap();
+    let mut offered = world.lock().unwrap().inventory();
+    say.send(offered.clone()).unwrap();
     let mut told = HashSet::new();
     let mut tick = tokio::time::interval(Duration::from_millis(20));
     loop {
@@ -146,6 +162,7 @@ async fn serve(dial: Dial, world: Arc<Mutex<World>>) {
                             world.waiting.push(*job);
                         }
                     }
+                    PanelMessage::CancelJob { id } => world.lock().unwrap().call_off(&id),
                     PanelMessage::JobAck { id } => {
                         world.lock().unwrap().outcomes.remove(&id);
                     }
@@ -166,6 +183,18 @@ async fn serve(dial: Dial, world: Arc<Mutex<World>>) {
                         say.send(AgentMessage::JobUpdate { id, state }).unwrap();
                     }
                 }
+                if let Some((step, percent)) = world.progress {
+                    for job in &world.waiting {
+                        let state = JobState::Running { step, percent };
+                        let id = job.id.clone();
+                        say.send(AgentMessage::JobUpdate { id, state }).unwrap();
+                    }
+                }
+                let now = world.inventory();
+                if now != offered {
+                    say.send(now.clone()).unwrap();
+                    offered = now;
+                }
                 say.send(world.report()).unwrap();
             }
         }
@@ -174,7 +203,7 @@ async fn serve(dial: Dial, world: Arc<Mutex<World>>) {
 
 const NODES: [&str; 2] = ["pve1", "pve3"];
 
-fn inventory() -> AgentMessage {
+fn inventory(made: &BTreeMap<u32, String>) -> AgentMessage {
     let node = || "pve1".to_string();
     let storage = |name: &str, node: &str| Storage {
         name: name.into(),
@@ -187,14 +216,29 @@ fn inventory() -> AgentMessage {
         node: node(),
         shared: false,
     };
+    let ceph = |node: &str| Storage {
+        shared: true,
+        ..storage("ceph", node)
+    };
+    let own = made.iter().map(|(vmid, name)| Template {
+        name: name.clone(),
+        node: node(),
+        vmid: *vmid,
+        disk_gb: 3,
+        storage: Some("local-lvm".into()),
+        ours: true,
+    });
     AgentMessage::Inventory(Inventory {
-        templates: vec![
+        systems: vec!["debian-13".into(), "ubuntu-24.04".into()],
+        home: Some(node()),
+        templates: [
             Template {
                 name: "debian-12".into(),
                 node: node(),
                 vmid: 900,
                 disk_gb: 3,
                 storage: Some("local-lvm".into()),
+                ours: false,
             },
             Template {
                 name: "windows-2025".into(),
@@ -202,17 +246,27 @@ fn inventory() -> AgentMessage {
                 vmid: 901,
                 disk_gb: 15,
                 storage: Some("local-lvm".into()),
+                ours: false,
             },
-        ],
-        storages: NODES.map(|n| storage("local-lvm", n)).to_vec(),
-        bridges: NODES
-            .map(|n| Bridge {
-                name: "vmbr0".into(),
-                node: n.into(),
+        ]
+        .into_iter()
+        .chain(own)
+        .collect(),
+        storages: NODES
+            .iter()
+            .flat_map(|n| [storage("local-lvm", n), ceph(n)])
+            .collect(),
+        bridges: ["vmbr0", "vmbr9"]
+            .iter()
+            .flat_map(|name| {
+                NODES.map(|n| Bridge {
+                    name: name.to_string(),
+                    node: n.into(),
+                })
             })
-            .to_vec(),
+            .collect(),
         backup_storages: vec![storage("backup", "pve1")],
-        isos: vec![file("local:iso/rescue.iso")],
+        isos: vec![file("local:iso/rescue.iso"), file("local:iso/arch.iso")],
         container_templates: vec![file("local:vztmpl/debian-12.tar.zst")],
     })
 }
@@ -223,6 +277,23 @@ fn fail<T>(code: ErrorCode, message: &str) -> Result<T, JobError> {
 }
 
 impl World {
+    fn inventory(&self) -> AgentMessage {
+        inventory(&self.made)
+    }
+
+    fn call_off(&mut self, id: &str) {
+        let before = self.waiting.len();
+        self.waiting.retain(|job| job.id != id);
+        if self.waiting.len() < before {
+            let error = JobError {
+                code: ErrorCode::Cancelled,
+                message: "cancelled".into(),
+            };
+            self.outcomes
+                .insert(id.to_string(), JobState::Failed { error });
+        }
+    }
+
     /// A machine somebody made without the panel.
     #[allow(dead_code)]
     pub fn by_hand(&mut self, vmid: u32) {
@@ -242,6 +313,7 @@ impl World {
                 ipv6: None,
                 extra_ips: vec![],
                 nameservers: vec![],
+                private: None,
             },
             login: Login::default(),
             limits: Limits::default(),
@@ -262,7 +334,21 @@ impl World {
                 vec![]
             } else {
                 [
-                    LIMITS, FIREWALL, BACKUPS, RESCUE, MIGRATE, CONTAINERS, UPGRADE,
+                    LIMITS,
+                    FIREWALL,
+                    BACKUPS,
+                    RESCUE,
+                    MIGRATE,
+                    CONTAINERS,
+                    UPGRADE,
+                    DISKS,
+                    PRIVATE,
+                    TASKS,
+                    COMPARE,
+                    ADOPT,
+                    TEMPLATES,
+                    FULL_BACKUPS,
+                    HA,
                 ]
                 .map(String::from)
                 .to_vec()
@@ -279,11 +365,12 @@ impl World {
                 running: vm.running,
                 suspended: vm.suspended,
                 uptime_secs: 5,
-                cpu: 0.5,
+                cpu: if self.busy { 1.0 } else { 0.5 },
                 memory_used: 1000,
                 rx_bytes: vm.rx,
                 tx_bytes: vm.tx,
                 rescue: vm.rescue,
+                filesystems: vm.filesystems.clone(),
             })
         });
         AgentMessage::Report(Report {
@@ -324,7 +411,49 @@ impl World {
         }
     }
 
+    /// What has nothing to do with one machine of the panel.
+    fn chore(&mut self, job: &Job) -> Option<Result<JobResult, JobError>> {
+        match &job.action {
+            Action::BuildTemplate { system, .. } => {
+                if let Some(message) = self.fail.take() {
+                    return Some(fail(ErrorCode::Pve, message));
+                }
+                self.made.insert(job.vmid, system.clone());
+            }
+            Action::DeleteTemplate => {
+                self.made.remove(&job.vmid);
+            }
+            Action::ClearBackups => self.left.retain(|b| b.instance != job.instance),
+            _ => return None,
+        }
+        Some(Ok(JobResult::default()))
+    }
+
+    fn adopt(&mut self, job: &Job, from: &Option<String>) -> Result<JobResult, JobError> {
+        if let Some(message) = self.fail.take() {
+            return fail(ErrorCode::Pve, message);
+        }
+        let Some(vm) = self.vms.get_mut(&job.vmid) else {
+            return fail(ErrorCode::NotFound, "there is no such machine");
+        };
+        if vm.instance != *from {
+            return fail(ErrorCode::NotManaged, "it is somebody else's");
+        }
+        vm.instance = Some(job.instance.clone());
+        Ok(JobResult {
+            machine: Some(vm.machine()),
+            snapshots: vm.snapshots.clone(),
+            ..JobResult::default()
+        })
+    }
+
     fn run(&mut self, job: &Job) -> Result<JobResult, JobError> {
+        if let Some(outcome) = self.chore(job) {
+            return outcome;
+        }
+        if let Action::Adopt { from, .. } = &job.action {
+            return self.adopt(job, from);
+        }
         let taken = self
             .vms
             .get(&job.vmid)
@@ -335,6 +464,9 @@ impl World {
                     return fail(ErrorCode::IdTaken, "another machine has this id");
                 }
                 let mut vm = Vm::new(Some(job.instance.clone()), spec.clone());
+                if let Some(old) = self.vms.get(&job.vmid) {
+                    vm.disks = old.disks.clone();
+                }
                 let trouble = self.fail.take();
                 vm.running = trouble.is_none();
                 let machine = Some(vm.machine());
@@ -348,6 +480,9 @@ impl World {
                 });
             }
             _ if taken => return fail(ErrorCode::NotManaged, "not a machine of the panel"),
+            Action::Migrate { .. } if self.fixed.contains(&job.vmid) => {
+                return fail(ErrorCode::Pve, "a local snapshot is in the way");
+            }
             Action::Destroy => {
                 self.vms.remove(&job.vmid);
                 return Ok(JobResult::default());
@@ -385,6 +520,9 @@ impl Vm {
             rx: 0,
             tx: 0,
             snapshots: vec![],
+            disks: vec![],
+            ha: false,
+            filesystems: None,
             rescue: false,
             backups: vec![],
         }
@@ -400,6 +538,7 @@ impl Vm {
             disk_gb: self.spec.disk_gb,
             mac: Some("BC:24:11:00:00:01".into()),
             rescue: self.rescue,
+            disks: Some(self.disks.clone()),
         }
     }
 
@@ -407,7 +546,14 @@ impl Vm {
     fn change(&mut self, action: &Action) -> Result<bool, JobError> {
         let known = |name: &str| self.snapshots.iter().any(|s| s.name == name);
         match action {
-            Action::Create(_) | Action::Reinstall(_) | Action::Destroy => unreachable!(),
+            Action::Create(_)
+            | Action::Reinstall(_)
+            | Action::Destroy
+            | Action::Adopt { .. }
+            | Action::ClearBackups
+            | Action::BuildTemplate { .. }
+            | Action::DeleteTemplate => unreachable!(),
+            Action::SetHa { on } => self.ha = *on,
             Action::Start | Action::Reboot | Action::Reset if self.suspended => {
                 return fail(ErrorCode::Suspended, "the machine is suspended");
             }
@@ -424,18 +570,31 @@ impl Vm {
                 spec.memory_mb = size.memory_mb.unwrap_or(spec.memory_mb);
                 spec.disk_gb = size.disk_gb.unwrap_or(spec.disk_gb);
             }
+            Action::CreateDisk(disk) => self.disks.push(disk.clone()),
+            Action::GrowDisk(disk) => {
+                let Some(old) = self.disks.iter_mut().find(|d| d.id == disk.id) else {
+                    return fail(ErrorCode::NotFound, "this data disk does not exist");
+                };
+                old.gb = disk.gb;
+            }
+            Action::DeleteDisk { id } => self.disks.retain(|d| d.id != *id),
             Action::SetNetwork(network) => self.spec.network = network.clone(),
             Action::SetPassword { password } => {
                 self.spec.login.password = Some(password.clone());
             }
             Action::SetLimits(limits) => self.spec.limits = limits.clone(),
             Action::SetFirewall(firewall) => self.spec.firewall = firewall.clone(),
-            Action::CreateBackup { storage, keep } => {
+            Action::CreateBackup {
+                storage,
+                keep,
+                data,
+            } => {
                 let n = self.backups.iter().map(|b| b.created_at).max().unwrap_or(0) + 1;
                 self.backups.push(Backup {
                     id: format!("{storage}:backup/{n}"),
                     created_at: n,
                     bytes: 1 << 30,
+                    data: *data && !self.disks.is_empty(),
                 });
                 let most = keep.unwrap_or(u32::MAX) as usize;
                 let over = self.backups.len().saturating_sub(most);
@@ -478,6 +637,95 @@ impl Vm {
     }
 }
 
+fn differences(wanted: &Wanted, vm: &Vm) -> Vec<Difference> {
+    let is = &vm.spec;
+    let mut found = Vec::new();
+    let mut look = |part: Part, wanted: String, is: String| {
+        if wanted != is {
+            let found_now = is;
+            found.push(Difference {
+                part,
+                wanted,
+                found: found_now,
+            });
+        }
+    };
+    look(Part::Cores, wanted.cores.to_string(), is.cores.to_string());
+    look(
+        Part::Memory,
+        wanted.memory_mb.to_string(),
+        is.memory_mb.to_string(),
+    );
+    look(
+        Part::Disk,
+        wanted.disk_gb.to_string(),
+        is.disk_gb.to_string(),
+    );
+    look(
+        Part::Network,
+        format!("{:?}", wanted.network),
+        format!("{:?}", is.network),
+    );
+    look(
+        Part::Limits,
+        format!("{:?}", wanted.limits),
+        format!("{:?}", is.limits),
+    );
+    look(
+        Part::Firewall,
+        format!("{:?}", wanted.firewall),
+        format!("{:?}", is.firewall),
+    );
+    look(
+        Part::DataDisks,
+        format!("{:?}", wanted.disks),
+        format!("{:?}", vm.disks),
+    );
+    found
+}
+
+impl World {
+    fn machines(&self) -> Vec<FoundMachine> {
+        let found = |(vmid, vm): (&u32, &Vm)| FoundMachine {
+            vmid: *vmid,
+            node: vm.spec.node.clone(),
+            name: vm.spec.name.clone(),
+            container: vm.spec.container,
+            running: vm.running,
+            instance: vm.instance.clone(),
+            unfinished: false,
+            cores: vm.spec.cores,
+            memory_mb: vm.spec.memory_mb,
+            disk_gb: vm.spec.disk_gb,
+            storage: Some("local-lvm".into()),
+            more_disks_gb: vm.disks.iter().map(|d| d.gb).collect(),
+            bridge: Some(vm.spec.network.bridge.clone()),
+            vlan: vm.spec.network.vlan,
+            addresses: vec![
+                "192.0.2.2".parse().unwrap(),
+                "198.51.100.9".parse().unwrap(),
+            ],
+            obstacle: self.obstacle,
+        };
+        self.vms.iter().map(found).collect()
+    }
+
+    fn all_backups(&self) -> Vec<FoundBackup> {
+        let of = |(vmid, vm): (&u32, &Vm)| {
+            let (vmid, instance) = (*vmid, vm.instance.clone().unwrap_or_default());
+            let backups = vm.backups.clone().into_iter();
+            backups.map(move |backup| FoundBackup {
+                instance: instance.clone(),
+                vmid,
+                backup,
+            })
+        };
+        let mut all: Vec<FoundBackup> = self.vms.iter().flat_map(of).collect();
+        all.extend(self.left.iter().cloned());
+        all
+    }
+}
+
 async fn answer(
     dial: Dial,
     world: Arc<Mutex<World>>,
@@ -488,6 +736,16 @@ async fn answer(
     let known = vm.filter(|vm| vm.instance.as_ref() == Some(&ask.instance));
     let id = ask.id.clone();
     let outcome = match (&ask.question, known) {
+        (Question::Machines, _) => Ok(Reply::Machines {
+            machines: world.lock().unwrap().machines(),
+        }),
+        (Question::Backups, _) => Ok(Reply::Backups {
+            backups: world.lock().unwrap().all_backups(),
+            unseen: vec![],
+        }),
+        (Question::Compare(wanted), Some(vm)) => Ok(Reply::Differences {
+            differences: differences(wanted, &vm),
+        }),
         (_, None) => fail(ErrorCode::NotFound, "there is no such machine"),
         (Question::Metrics { .. }, Some(_)) => Ok(Reply::Metrics {
             // It was off at first.

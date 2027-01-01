@@ -3,9 +3,12 @@ import { computed, ref } from 'vue'
 import { useToast } from '@thorn/ui/useToast'
 import { useI18n } from '@thorn/i18n'
 import type { IdcInstanceView } from '@thorn/api/models'
-import { formatBytes, formatDay, formatUptime } from '@thorn/shared/utils/format'
+import { myIdcApi } from '@thorn/api/idc'
+import { formatBytes, formatClock, formatDay, formatUptime } from '@thorn/shared/utils/format'
 import { accessText, canAct, diskText, jobText, memoryText, trafficLimit } from '@thorn/shared/utils/server'
+import { formatPrice } from '@thorn/shared/utils/price'
 import UsageBar from '@thorn/ui/UsageBar.vue'
+import JobProgress from '@thorn/shared/servers/JobProgress.vue'
 import StateTag from '@thorn/shared/servers/StateTag.vue'
 import Switch from '@thorn/ui/Switch.vue'
 import RowActions, { type RowAction } from '@thorn/ui/RowActions.vue'
@@ -28,6 +31,9 @@ export type ServerCommand =
     | 'firewall'
     | 'rdns'
     | 'traffic'
+    | 'disks'
+    | 'network'
+    | 'delete'
     | 'rescue'
     | 'autoRenew'
     | 'support'
@@ -48,9 +54,12 @@ const expired = computed(() => props.server.expires_at !== null && props.server.
 /** 用不了时说清楚为什么 */
 const notice = computed(() => {
     const s = props.server
-    if (s.status === 'waiting' || s.status === 'creating') return { tone: 'text-base-content/60', key: 'waitingHint' }
-    if (s.status === 'failed') return { tone: 'text-error', key: 'failedHint' }
-    if (s.suspended) return { tone: 'text-error', key: expired.value ? 'expiredHint' : 'heldHint' }
+    if (s.status === 'waiting' || s.status === 'creating')
+        return { tone: 'text-base-content/60', key: 'portal.server.waitingHint' }
+    if (s.status === 'failed') return { tone: 'text-error', key: 'portal.server.failedHint' }
+    if (s.suspended && expired.value && s.hourly_cents !== null)
+        return { tone: 'text-error', key: 'portal.hourly.ended' }
+    if (s.suspended) return { tone: 'text-error', key: `portal.server.${expired.value ? 'expiredHint' : 'heldHint'}` }
     return null
 })
 
@@ -73,37 +82,68 @@ const more = computed<RowAction[]>(() => {
         disabled: !idle.value,
         onSelect: () => emit('command', command),
     })
-    if (!usable.value) return []
-    const { running, snapshot_limit, snapshots, can, container, rescue } = props.server
+    const { running, snapshot_limit, snapshots, can, container, rescue, disks, disk_offer } = props.server
+    const { isos, address_offer, addresses, private_ip, hourly_cents, status, job } = props.server
+    const leave: RowAction = {
+        ...item('delete', t('portal.hourly.delete'), hourly_cents === null || status === 'deleting', true),
+        // 停用了也能删
+        disabled: props.sending || job?.state === 'open',
+    }
+    if (!usable.value) return leave.hidden ? [] : [leave]
+    const network = address_offer || private_ip || can.includes('private') || addresses.some((a) => a.extra)
     return [
         { ...item('metrics', t('server.metrics')), disabled: false },
         item('upgrade', t('portal.upgrade'), props.server.expires_at === null),
         { ...item('traffic', t('portal.traffic'), props.server.packs.length === 0), disabled: false },
+        {
+            ...item('disks', t('server.disk'), !disks.length && !(disk_offer && props.server.expires_at)),
+            disabled: false,
+        },
+        { ...item('network', t('portal.net'), !network), disabled: false },
         item('snapshots', t('portal.server.snapshots'), snapshot_limit === 0 && snapshots.length === 0),
         { ...item('backups', t('server.backup'), !can.includes('backups')), disabled: false },
         { ...item('firewall', t('server.firewall'), !can.includes('firewall')), disabled: false },
-        { ...item('rdns', t('server.rdns'), !can.includes('rdns') || props.server.addresses.every((a) => a.nat)), disabled: false },
+        {
+            ...item('rdns', t('server.rdns'), !can.includes('rdns') || props.server.addresses.every((a) => a.nat)),
+            disabled: false,
+        },
         item('password', jobText('set_password'), container || rescue),
         { ...item('rename', t('portal.server.rename')), disabled: false },
-        item('rescue', jobText('start_rescue'), rescue || !can.includes('rescue')),
+        item('rescue', jobText('start_rescue'), rescue || !(can.includes('rescue') || isos.length)),
         item('stop', jobText('stop'), !running),
         item('reset', jobText('reset'), !running),
         item('reinstall', jobText('reinstall'), rescue, true),
+        leave,
     ]
 })
 
 const access = computed(() => {
-    const { addresses, login } = props.server
+    const { addresses, login, private_ip } = props.server
     const shared = addresses.find((a) => a.nat)?.nat
     return [
         ...accessText(props.server).map((value, i) => ({ label: i === 0 ? t('portal.server.ip') : '', value })),
         ...(shared ? [{ label: t('portal.server.ports'), value: `${shared.first + 2}-${shared.last}` }] : []),
+        ...(private_ip ? [{ label: t('server.private'), value: private_ip }] : []),
         { label: t('portal.server.login'), value: login },
     ]
 })
 const trafficText = computed(() => {
     const limit = trafficLimit(props.server)
     return `${formatBytes(props.server.traffic_used)} / ${limit === null ? t('common.unlimited') : diskText(limit)}`
+})
+/** 最大的几个分区；引导分区之类的小分区不用看 */
+const partitions = computed(() =>
+    props.server.running
+        ? props.server.filesystems
+              .filter((f) => f.total >= 1024 ** 3)
+              .sort((a, b) => b.total - a.total)
+              .slice(0, 4)
+        : [],
+)
+/** 能取消或者知道进度的操作才单独占一行，其他的看状态就够了 */
+const progress = computed(() => {
+    const { job } = props.server
+    return job?.state === 'open' && (job.can_cancel || job.percent !== null)
 })
 const share = (used: number | null, total: number | null) =>
     used === null || !total ? null : Math.min(100, (used / total) * 100)
@@ -145,7 +185,7 @@ async function copy(text: string) {
                     type="button"
                     class="portal-btn-outline"
                     @click="emit('command', 'renew')">
-                    {{ t('portal.server.renew') }}
+                    {{ t(server.hourly_cents === null ? 'portal.server.renew' : 'portal.hourly.convert') }}
                 </button>
                 <button
                     v-if="server.held || server.status === 'failed'"
@@ -158,8 +198,13 @@ async function copy(text: string) {
             </div>
         </header>
 
+        <JobProgress
+            v-if="progress"
+            class="border-t border-base-300/60 px-6 py-3"
+            :server="server"
+            :cancel="myIdcApi.cancel" />
         <p v-if="notice" class="border-t border-base-300/60 px-6 py-4 text-[14px]" :class="notice.tone">
-            {{ t(`portal.server.${notice.key}`) }}
+            {{ t(notice.key) }}
         </p>
         <div
             v-else-if="server.rescue"
@@ -174,14 +219,16 @@ async function copy(text: string) {
             </button>
         </div>
         <p
-            v-else-if="server.throttled || server.reboot_required"
+            v-else-if="server.slowed || server.throttled || server.reboot_required"
             class="border-t border-base-300/60 px-6 py-3 text-[13.5px] text-warning">
             {{
-                server.throttled
-                    ? t('portal.server.throttled', {
-                          date: server.traffic_reset_at ? formatDay(server.traffic_reset_at) : '',
-                      })
-                    : t('portal.server.rebootRequired')
+                server.slowed
+                    ? t('portal.server.slowed')
+                    : server.throttled
+                      ? t('portal.server.throttled', {
+                            date: server.traffic_reset_at ? formatDay(server.traffic_reset_at) : '',
+                        })
+                      : t('portal.server.rebootRequired')
             }}
         </p>
 
@@ -192,30 +239,46 @@ async function copy(text: string) {
                 <div v-for="a in access" :key="a.value" class="flex items-center gap-3">
                     <dt class="w-20 shrink-0 text-base-content/55">{{ a.label }}</dt>
                     <dd class="num min-w-0 truncate font-medium">{{ a.value }}</dd>
-                    <button type="button" class="act ml-auto shrink-0 !text-[13px] !text-primary" @click="copy(a.value)">
+                    <button
+                        type="button"
+                        class="act ml-auto shrink-0 !text-[13px] !text-primary"
+                        @click="copy(a.value)">
                         {{ t('portal.server.copy') }}
                     </button>
                 </div>
                 <div v-if="server.password" class="flex items-center gap-3">
                     <dt class="w-20 shrink-0 text-base-content/55">{{ t('server.password') }}</dt>
-                    <dd class="num min-w-0 truncate font-medium">{{ showPassword ? server.password : '••••••••••••' }}</dd>
+                    <dd class="num min-w-0 truncate font-medium">
+                        {{ showPassword ? server.password : '••••••••••••' }}
+                    </dd>
                     <button
                         type="button"
                         class="act ml-auto shrink-0 !text-[13px] !text-primary"
                         @click="showPassword = !showPassword">
                         {{ t(showPassword ? 'portal.server.hide' : 'portal.server.show') }}
                     </button>
-                    <button type="button" class="act shrink-0 !text-[13px] !text-primary" @click="copy(server.password)">
+                    <button
+                        type="button"
+                        class="act shrink-0 !text-[13px] !text-primary"
+                        @click="copy(server.password)">
                         {{ t('portal.server.copy') }}
                     </button>
                 </div>
                 <div class="flex items-center gap-3">
-                    <dt class="w-20 shrink-0 text-base-content/55">{{ t('portal.server.expires') }}</dt>
+                    <dt class="w-20 shrink-0 text-base-content/55">
+                        {{ t(server.hourly_cents === null ? 'portal.server.expires' : 'portal.hourly.until') }}
+                    </dt>
                     <dd class="font-medium whitespace-nowrap" :class="expired && 'text-error'">
                         {{ server.expires_at === null ? t('portal.sub.forever') : formatDay(server.expires_at) }}
+                        <span v-if="server.hourly_cents !== null && server.expires_at !== null" class="num">
+                            {{ formatClock(server.expires_at) }}
+                        </span>
                     </dd>
+                    <span v-if="server.hourly_cents !== null" class="num ml-auto text-[13px] text-base-content/70">
+                        {{ formatPrice(server.hourly_cents, server.currency) }} / {{ t('portal.hourly.per') }}
+                    </span>
                     <label
-                        v-if="server.expires_at !== null && server.status !== 'deleting'"
+                        v-else-if="server.expires_at !== null && server.status !== 'deleting'"
                         class="ml-auto flex cursor-pointer items-center gap-2 text-right text-[13px] text-base-content/70">
                         {{ t('portal.server.autoRenew') }}
                         <Switch
@@ -244,9 +307,17 @@ async function copy(text: string) {
                     :label="t('portal.server.trafficUsed')"
                     :detail="trafficText"
                     :pct="share(server.traffic_used, (trafficLimit(server) ?? 0) * 1024 ** 3)" />
+                <UsageBar
+                    v-for="f in partitions"
+                    :key="f.mount"
+                    :label="t('server.diskUsed', { mount: f.mount })"
+                    :detail="`${formatBytes(f.used)} / ${formatBytes(f.total)}`"
+                    :pct="share(f.used, f.total)" />
                 <div class="flex items-baseline gap-2 text-[13px]">
                     <span class="font-medium text-base-content/85">{{ t('portal.server.disk') }}</span>
-                    <span class="num text-base-content/60">{{ diskText(server.disk_gb) }}</span>
+                    <span class="num text-base-content/60">
+                        {{ [server.disk_gb, ...server.disks.map((d) => d.gb)].map(diskText).join(' + ') }}
+                    </span>
                     <span class="ml-auto font-medium text-base-content/85">{{ t('portal.server.rate') }}</span>
                     <span class="num text-base-content/60">
                         {{ server.rate_mbps ? `${server.rate_mbps} Mbps` : t('common.unlimited') }}

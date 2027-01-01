@@ -6,6 +6,7 @@ import { useToast } from '@thorn/ui/useToast'
 import type { IdcClusterView } from '@thorn/api/models'
 import ModalShell from '@thorn/ui/ModalShell.vue'
 import FormField from '@thorn/ui/FormField.vue'
+import Switch from '@thorn/ui/Switch.vue'
 
 /** 把集群接到面板：在 PVE 节点上安装 Orris 的命令 */
 const props = defineProps<{ cluster: IdcClusterView | null; busy: boolean }>()
@@ -15,6 +16,8 @@ const { hasPermission: can } = useAuth()
 const { confirm } = useConfirm()
 const { pushToast } = useToast()
 const panel = ref(window.location.origin)
+/** 多给一项权限，才能设置故障自动恢复 */
+const ha = ref(false)
 
 /** 没有修改权限时面板不下发密钥 */
 const tokenHidden = computed(() => props.cluster !== null && !props.cluster.token)
@@ -22,7 +25,7 @@ const command = computed(
     () => `curl -fsSL https://raw.githubusercontent.com/BitrateLLC/Orris/main/install.sh | bash -s -- \\
   --panel-url "${panel.value.trim().replace(/\/+$/, '')}" \\
   --agent-id "${props.cluster?.agent_id ?? ''}" \\
-  --token "${props.cluster?.token ?? '<密钥>'}"`,
+  --token "${props.cluster?.token ?? '<密钥>'}"${ha.value ? ' \\\n  --ha' : ''}`,
 )
 
 async function copy(text: string) {
@@ -64,6 +67,10 @@ async function rotate() {
         <FormField label="面板地址" for="connect-panel">
             <input id="connect-panel" v-model="panel" class="input input-sm num w-full" />
         </FormField>
+        <label class="flex cursor-pointer items-center gap-2 text-[12.5px]">
+            <Switch v-model="ha" size="xs" label="允许设置故障自动恢复" />
+            允许设置故障自动恢复（要有多个节点和共享存储，会多给 Orris 一项 PVE 权限）
+        </label>
         <FormField label="安装命令">
             <template #aside>
                 <button type="button" class="act !text-primary" @click="copy(command)">复制</button>

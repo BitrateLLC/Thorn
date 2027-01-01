@@ -68,14 +68,17 @@ impl<'a> Room<'a> {
     pub fn of(tx: &Tx<'_>, cluster: &'a Cluster, except: &str) -> AppResult<Self> {
         let rows =
             tx.0.query(
-                "SELECT node, storage, memory_mb, disk_gb FROM idc.instances
+                "SELECT node, storage, memory_mb, disk_gb, disks_json FROM idc.instances
                  WHERE cluster_id = ?1 AND id <> ?2 AND node IS NOT NULL",
                 &[cluster.id.into(), except.into()],
             )
             .map_err(AppError::from_db)?;
         let read = |r: &SqlRow| -> Result<_, String> {
             let (node, storage) = (r.get_string(0)?, r.get_opt_string(1)?);
-            Ok((node, storage, r.get_i64(2)?, r.get_i64(3)?))
+            let data: Vec<InstanceDisk> =
+                serde_json::from_str(&r.get_string(4)?).map_err(|e| e.to_string())?;
+            let disk = r.get_i64(3)? + data.iter().map(|d| d.gb).sum::<i64>();
+            Ok((node, storage, r.get_i64(2)?, disk))
         };
         let nodes = cluster.usage.nodes.iter().filter(|n| n.online);
         let mut room = Self {
@@ -161,13 +164,13 @@ impl<'a> Room<'a> {
         allowed && stored && copied && wired
     }
 
-    /// The node with the most free memory among those that can take it, or `here` if that is
+    /// The node with the most free memory among those that can take it and do not rest, or `here` if that is
     /// one of them.
     pub fn pick(&self, want: &Want<'_>, here: Option<&str>) -> Result<String, &'static str> {
         let (mut suitable, mut roomy) = (false, false);
         let mut best: Option<(bool, i64, &str)> = None;
         for (node, &free) in &self.memory {
-            if !self.can_run(want, node) {
+            if self.cluster.resting.contains_key(node) || !self.can_run(want, node) {
                 continue;
             }
             suitable = true;

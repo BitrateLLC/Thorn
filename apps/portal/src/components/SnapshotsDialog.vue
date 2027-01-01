@@ -36,7 +36,7 @@ async function change(snapshot: string, kind: 'rollback_snapshot' | 'delete_snap
     const restore = kind === 'rollback_snapshot'
     const ok = await confirm({
         title: t(restore ? 'portal.server.restoreConfirm' : 'portal.server.deleteConfirm', { name: snapshot }),
-        body: restore ? t('portal.server.restoreBody') : undefined,
+        body: restore ? t(server.disks.length ? 'portal.server.restoreBodyDisks' : 'portal.server.restoreBody') : undefined,
         action: t(restore ? 'portal.server.restore' : 'portal.server.delete'),
         cancel: t('common.cancel'),
         danger: true,

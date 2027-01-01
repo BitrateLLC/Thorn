@@ -4,7 +4,10 @@ use crate::modules::subscriptions::terms::PlanBilling;
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::tx::{Cols, Entity, Tx};
 use serde::{Deserialize, Serialize};
-use thorn_idc_protocol::{Backup, Firewall, Inventory, Limits, Network, Report, Rule, Snapshot};
+use std::collections::BTreeMap;
+use thorn_idc_protocol::{
+    Backup, Difference, Filesystem, Firewall, Inventory, Limits, Network, Report, Rule, Snapshot,
+};
 
 /// Not listed for so long, a machine counts as gone.
 pub const MISSING_AFTER_SECS: i64 = 300;
@@ -31,6 +34,36 @@ pub struct Cluster {
     pub backup_storage: Option<String>,
     /// Disc image that machines in trouble start from.
     pub rescue_iso: Option<String>,
+    /// Nodes that take no new machines, by name.
+    pub resting: BTreeMap<String, Rest>,
+    /// Discs customers may start from.
+    pub isos: Vec<IsoChoice>,
+    pub private: Option<PrivateRange>,
+}
+
+/// A node under maintenance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rest {
+    /// Its machines move to other nodes, one after the other.
+    pub emptying: bool,
+    /// Instances that could not move, and why.
+    pub stuck: BTreeMap<String, String>,
+}
+
+/// A disc image, and what customers read instead of its file name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IsoChoice {
+    pub id: String,
+    pub name: String,
+}
+
+/// Each customer's private network has a VLAN of its own out of these.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrivateRange {
+    pub bridge: String,
+    pub first_vlan: i64,
+    pub last_vlan: i64,
 }
 
 impl Cluster {
@@ -48,7 +81,8 @@ impl Cluster {
 impl Entity for Cluster {
     const SELECT: &'static str = "id, agent_id, token, name, region, next_vmid, memory_percent,
         disk_percent, agent_version, pve_version, firewall_enabled, inventory_json, usage_json,
-        last_seen_at, features_json, backup_storage, rescue_iso
+        last_seen_at, features_json, backup_storage, rescue_iso, resting_json, isos_json,
+        private_json
         FROM idc.clusters";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
@@ -70,6 +104,9 @@ impl Entity for Cluster {
             features: loose(c)?,
             backup_storage: c.opt_text()?,
             rescue_iso: c.opt_text()?,
+            resting: c.json()?,
+            isos: c.json()?,
+            private: c.json()?,
         })
     }
 }
@@ -141,11 +178,13 @@ pub struct Ip {
     pub rdns: Option<String>,
     /// First of its ports on the public address of the pool.
     pub nat_port: Option<i64>,
+    /// A month, if it was bought on top.
+    pub price_cents: i64,
 }
 
 impl Entity for Ip {
-    const SELECT: &'static str = "id, pool_id, address, instance_id, extra, rdns, nat_port
-        FROM idc.ips";
+    const SELECT: &'static str = "id, pool_id, address, instance_id, extra, rdns, nat_port,
+        price_cents FROM idc.ips";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
         Ok(Self {
@@ -156,6 +195,7 @@ impl Entity for Ip {
             extra: c.flag()?,
             rdns: c.opt_text()?,
             nat_port: c.opt_int()?,
+            price_cents: c.int()?,
         })
     }
 }
@@ -209,6 +249,13 @@ pub struct Product {
     pub enabled: bool,
     pub container: bool,
     pub packs: Vec<Pack>,
+    /// Data disks that go with it, if they are on sale.
+    pub disks: Option<DiskOffer>,
+    pub addresses: Option<AddressOffer>,
+    /// Price of an hour, if it can be had without a term.
+    pub hourly_cents: Option<i64>,
+    /// Its machines are started on another node if their own one fails.
+    pub ha: bool,
 }
 
 /// More traffic for the rest of a month.
@@ -218,11 +265,68 @@ pub struct Pack {
     pub price_cents: i64,
 }
 
+/// Data disks are sold in steps.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskOffer {
+    pub step_gb: i64,
+    /// A month, for each step.
+    pub price_cents: i64,
+    /// For one disk.
+    pub max_gb: i64,
+    pub max_disks: i64,
+    /// Backups hold them as well.
+    #[serde(default)]
+    pub in_backups: bool,
+}
+
+/// What customers can do about their IPv4 addresses. Not for those that share one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressOffer {
+    /// A month for each further one; none are on sale if absent.
+    pub price_cents: Option<i64>,
+    /// Further ones for one machine.
+    pub max: i64,
+    /// For another address instead of one they have; not possible if absent.
+    pub replace_cents: Option<i64>,
+}
+
+/// A data disk of an instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceDisk {
+    /// The machine shows it as part of the serial number.
+    pub id: String,
+    pub gb: i64,
+    /// A month.
+    pub price_cents: i64,
+    /// How big it is in the machine; 0 as long as it is not there.
+    #[serde(default)]
+    pub applied_gb: i64,
+    #[serde(default)]
+    pub deleting: bool,
+    /// It was there, but the machine has it no more.
+    #[serde(default)]
+    pub lost: bool,
+}
+
+impl InstanceDisk {
+    pub fn new(id: &str, gb: i64, price_cents: i64) -> Self {
+        Self {
+            id: id.to_string(),
+            gb,
+            price_cents,
+            applied_gb: 0,
+            deleting: false,
+            lost: false,
+        }
+    }
+}
+
 impl Entity for Product {
     const SELECT: &'static str = "id, cluster_id, name, description, nodes_json, storage,
         ipv4_pool_id, ipv6_pool_id, cores, memory_mb, disk_gb, rate_mbps, traffic_gb,
         snapshot_limit, cpu_percent, disk_iops, disk_mbps, backup_limit, price_cents, currency,
-        billing_json, stock, enabled, container, packs_json FROM idc.products";
+        billing_json, stock, enabled, container, packs_json, disks_json,
+        addresses_json, hourly_cents, ha FROM idc.products";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
         Ok(Self {
@@ -242,6 +346,10 @@ impl Entity for Product {
             enabled: c.flag()?,
             container: c.flag()?,
             packs: c.json()?,
+            disks: c.json()?,
+            addresses: c.json()?,
+            hourly_cents: c.opt_int()?,
+            ha: c.flag()?,
         })
     }
 }
@@ -344,6 +452,8 @@ pub struct Applied {
     pub limits: Limits,
     #[serde(default)]
     pub firewall: Firewall,
+    #[serde(default)]
+    pub ha: bool,
 }
 
 /// What an owner lets in.
@@ -437,6 +547,34 @@ pub struct Instance {
     pub missing_since: Option<i64>,
     /// When its owner was told that it is about to be deleted.
     pub warned_at: Option<i64>,
+    pub disks: Vec<InstanceDisk>,
+    /// A month for its further addresses together.
+    pub addresses_cents: i64,
+    /// Without a term: an hour costs this, and `expires_at` is how far it is paid.
+    pub hourly_cents: Option<i64>,
+    pub address_changed_at: Option<i64>,
+    /// Its address in the private network of its owner.
+    pub private_ip: Option<String>,
+    pub abuse: Option<Abuse>,
+    /// May be as busy as it likes.
+    pub abuse_exempt: bool,
+    /// To be started on another node if its own one fails.
+    pub ha: bool,
+    /// What was different in Proxmox VE the last time it was compared.
+    pub drift: Vec<Difference>,
+    pub checked_at: Option<i64>,
+    pub filesystems: Vec<Filesystem>,
+}
+
+/// What a machine is too busy with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Abuse {
+    pub cpu: bool,
+    /// What it sends.
+    pub traffic: bool,
+    pub since: i64,
+    /// Held back until an administrator ends it.
+    pub slowed: bool,
 }
 
 impl Entity for Instance {
@@ -449,7 +587,12 @@ impl Entity for Instance {
         i.cpu, i.memory_used, i.uptime_secs, i.seen_at, i.snapshots_json, i.traffic_used,
         i.traffic_reset_at, i.rx_seen, i.tx_seen, i.created_at, i.container, i.windows,
         i.backups_json, i.backup_days, i.backup_at, i.storage, i.firewall_json, i.allow_smtp,
-        i.rescue, i.bonus_gb, i.auto_renew, i.renew_failed_for, i.missing_since, i.warned_at
+        i.rescue, i.bonus_gb, i.auto_renew, i.renew_failed_for, i.missing_since, i.warned_at,
+        i.disks_json,
+        (SELECT CAST(COALESCE(SUM(a.price_cents), 0) AS BIGINT) FROM idc.ips a
+         WHERE a.instance_id = i.id),
+        i.hourly_cents, i.address_changed_at, i.private_ip, i.abuse_json, i.abuse_exempt,
+        i.ha, i.drift_json, i.checked_at, i.filesystems_json
         FROM idc.instances i LEFT JOIN users u ON u.id = i.user_id";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
@@ -511,11 +654,49 @@ impl Entity for Instance {
             renew_failed_for: c.opt_int()?,
             missing_since: c.opt_int()?,
             warned_at: c.opt_int()?,
+            disks: c.json()?,
+            addresses_cents: c.int()?,
+            hourly_cents: c.opt_int()?,
+            address_changed_at: c.opt_int()?,
+            private_ip: c.opt_text()?,
+            abuse: c.json()?,
+            abuse_exempt: c.flag()?,
+            ha: c.flag()?,
+            drift: loose(c)?,
+            checked_at: c.opt_int()?,
+            filesystems: loose(c)?,
         })
     }
 }
 
 impl Instance {
+    /// What it costs a month with its data disks and addresses, before discounts.
+    pub fn monthly(&self) -> i64 {
+        self.price_cents + self.extras()
+    }
+
+    /// What was bought on top, a month.
+    fn extras(&self) -> i64 {
+        let disks = self.disks.iter().filter(|d| !d.deleting);
+        self.addresses_cents + disks.map(|d| d.price_cents).sum::<i64>()
+    }
+
+    /// What an hour costs with all of that, if it is paid by the hour.
+    pub fn hour(&self) -> Option<i64> {
+        const HOURS: i64 = 30 * 24;
+        let extras = (self.extras() + HOURS - 1) / HOURS;
+        self.hourly_cents.map(|cents| cents + extras)
+    }
+
+    pub fn is_slowed(&self) -> bool {
+        self.abuse.as_ref().is_some_and(|a| a.slowed)
+    }
+
+    /// The space its data disks take.
+    pub fn data_gb(&self) -> i64 {
+        self.disks.iter().map(|d| d.gb).sum()
+    }
+
     pub fn expired(&self, now: i64) -> bool {
         self.expires_at.is_some_and(|at| at <= now)
     }
@@ -543,6 +724,7 @@ pub struct JobRow {
     pub action: Option<String>,
     pub state: String,
     pub step: String,
+    pub percent: Option<i64>,
     pub error: String,
     pub actor: String,
     pub created_at: i64,
@@ -550,7 +732,8 @@ pub struct JobRow {
 }
 
 impl Entity for JobRow {
-    const SELECT: &'static str = "id, uid, instance_id, kind, action_json, state, step, error,
+    const SELECT: &'static str =
+        "id, uid, instance_id, kind, action_json, state, step, percent, error,
         actor, created_at, finished_at FROM idc.jobs";
 
     fn read(c: &mut Cols<'_>) -> Result<Self, String> {
@@ -562,6 +745,7 @@ impl Entity for JobRow {
             action: c.opt_text()?,
             state: c.text()?,
             step: c.text()?,
+            percent: c.opt_int()?,
             error: c.text()?,
             actor: c.text()?,
             created_at: c.int()?,
@@ -610,12 +794,37 @@ pub struct OrderConfig {
     pub gb: i64,
     /// What the amount of a renewal or an upgrade was worked out from.
     pub basis: Option<Basis>,
+    pub disk: Option<DiskOrder>,
+    /// An address that was bought.
+    pub address: Option<AddressOrder>,
+    /// Row of the address that is to be another one.
+    pub replace: Option<i64>,
+    /// Price of an hour for a new instance without a term.
+    pub hourly_cents: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressOrder {
+    pub pool_id: i64,
+    /// A month.
+    pub price_cents: i64,
+}
+
+/// A data disk that was bought, or what one becomes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiskOrder {
+    pub id: String,
+    /// 0 for a new one.
+    pub had_gb: i64,
+    pub gb: i64,
+    /// A month from now on.
+    pub price_cents: i64,
 }
 
 /// An instance when it was ordered for. It may have changed by the time the money arrives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Basis {
-    /// A month, in cents.
+    /// A month with its data disks, in cents.
     pub price_cents: i64,
     pub expires_at: i64,
 }

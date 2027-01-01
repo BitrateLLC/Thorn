@@ -61,7 +61,10 @@ export function useServerActions(options: {
         for (const old of before) {
             if (old.job?.state !== 'open') continue
             const server = now.find((s) => s.id === old.id)
-            if (server?.job?.id === old.job.id && server.job.state === 'failed') {
+            if (server?.job?.id !== old.job.id || server.job.state !== 'failed') continue
+            if (server.job.cancelled) {
+                pushToast('success', t('server.cancelled', { name: server.name, job: jobText(server.job.kind) }))
+            } else {
                 pushToast('error', t('server.jobFailed', { name: server.name, job: jobText(server.job.kind) }))
             }
         }

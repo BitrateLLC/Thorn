@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue'
+import ClusterOptions from '../../components/idc/ClusterOptions.vue'
 import ConnectDialog from '../../components/idc/ConnectDialog.vue'
+import FoundDialog from '../../components/idc/FoundDialog.vue'
 import IdcDialog from '../../components/idc/IdcDialog.vue'
+import TemplatesDialog from '../../components/idc/TemplatesDialog.vue'
 import ModuleHeader from '../../layout/ModuleHeader.vue'
 import SubPageTabs from '../../layout/SubPageTabs.vue'
 import UsageBar from '@thorn/ui/UsageBar.vue'
 import FormField from '@thorn/ui/FormField.vue'
 import NumberInput from '@thorn/ui/NumberInput.vue'
-import RowActions from '@thorn/ui/RowActions.vue'
+import RowActions, { type RowAction } from '@thorn/ui/RowActions.vue'
 import Select from '@thorn/ui/Select.vue'
 import { useAuth } from '@thorn/shared/useAuth'
 import { useConfirm } from '@thorn/ui/useConfirm'
@@ -36,12 +39,19 @@ const blank = (): SaveIdcClusterReq => ({
     disk_percent: 100,
     backup_storage: null,
     rescue_iso: null,
+    isos: [],
+    private: null,
 })
 const form = reactive(blank())
 /** undefined：没打开；null：新增 */
 const editing = ref<IdcClusterView | null>()
 const connectingId = ref<number | null>(null)
 const connecting = computed(() => clusters.value.find((c) => c.id === connectingId.value) ?? null)
+
+/** 模板，和 PVE 里面板没有的机器 */
+const opened = ref<{ kind: 'templates' | 'found'; id: number } | null>(null)
+const target = (kind: 'templates' | 'found') =>
+    opened.value?.kind === kind ? (clusters.value.find((c) => c.id === opened.value?.id) ?? null) : null
 
 function open(cluster: IdcClusterView | null) {
     Object.assign(form, blank())
@@ -55,6 +65,8 @@ function open(cluster: IdcClusterView | null) {
             disk_percent,
             backup_storage: backup_storage ?? NONE,
             rescue_iso: rescue_iso ?? NONE,
+            isos: cluster.isos.map((i) => ({ ...i })),
+            private: cluster.private && { ...cluster.private },
         })
     }
     editing.value = cluster
@@ -98,6 +110,31 @@ async function save() {
 async function remove(cluster: IdcClusterView) {
     const ok = await confirm({ title: `删除集群「${cluster.name}」？`, action: '删除', danger: true })
     if (ok) await run(() => idcApi.clusters.remove(cluster.id), '已删除')
+}
+
+const restOf = (c: IdcClusterView, node: string) => c.resting.find((r) => r.node === node)
+async function empty(c: IdcClusterView, node: string) {
+    const ok = await confirm({
+        title: `把「${node}」上的云主机都迁走？`,
+        body: '一台一台迁到其他节点，期间不再往这里开通。虚拟机不用关机，容器会重启；用本地存储时要复制整块硬盘，比较慢。',
+        action: '开始迁移',
+    })
+    if (ok) await run(() => idcApi.restNode(c.id, node, true, true), '已开始迁移')
+}
+function nodeActions(c: IdcClusterView, node: string): RowAction[] {
+    const rest = restOf(c, node)
+    const locked = !can('idc:update')
+    const set = (resting: boolean, done: string) => () => void run(() => idcApi.restNode(c.id, node, resting), done)
+    return [
+        { label: '停止开通新机', hidden: locked || Boolean(rest), onSelect: set(true, '不再往这个节点开通') },
+        {
+            label: rest?.stuck.length ? '重试没迁走的' : '迁走全部云主机',
+            hidden: locked || c.nodes.length < 2 || rest?.left === 0 || Boolean(rest?.emptying && !rest.stuck.length),
+            onSelect: () => void empty(c, node),
+        },
+        { label: '停止迁移', hidden: locked || !rest?.emptying, onSelect: set(true, '剩下的不再迁移') },
+        { label: '结束维护', hidden: locked || !rest, onSelect: set(false, '节点已恢复使用') },
+    ]
 }
 
 const share = (used: number, total: number) => (total > 0 ? (used / total) * 100 : null)
@@ -180,6 +217,13 @@ function storages(cluster: IdcClusterView) {
                         <RowActions
                             :items="[
                                 { label: '编辑', hidden: !can('idc:update'), onSelect: () => open(c) },
+                                { label: '模板', onSelect: () => (opened = { kind: 'templates', id: c.id }) },
+                                {
+                                    label: '接管和清理',
+                                    hidden: !can('idc:update') || !c.features.includes('adopt'),
+                                    disabled: !c.online,
+                                    onSelect: () => (opened = { kind: 'found', id: c.id }),
+                                },
                                 { label: '删除', danger: true, hidden: !can('idc:delete'), onSelect: () => remove(c) },
                             ]" />
                     </div>
@@ -203,7 +247,7 @@ function storages(cluster: IdcClusterView) {
                     <li
                         v-for="n in c.nodes"
                         :key="n.name"
-                        class="grid grid-cols-1 items-center gap-x-8 gap-y-3 border-b border-base-300/40 px-5 py-3.5 last:border-b-0 md:grid-cols-[10rem_1fr_1fr]">
+                        class="grid grid-cols-1 items-center gap-x-8 gap-y-3 border-b border-base-300/40 px-5 py-3.5 last:border-b-0 md:grid-cols-[10rem_1fr_1fr_2rem]">
                         <div class="min-w-0">
                             <div class="flex items-center gap-2 text-[13.5px] font-medium">
                                 <span class="dot" :class="n.online ? 'dot-live' : 'dot-error'" />
@@ -218,6 +262,21 @@ function storages(cluster: IdcClusterView) {
                             label="内存"
                             :detail="`${formatBytes(n.memory_used)} / ${formatBytes(n.memory_total)}`"
                             :pct="share(n.memory_used, n.memory_total)" />
+                        <RowActions :items="nodeActions(c, n.name)" :label="`${n.name} 的操作`" />
+                        <div v-if="restOf(c, n.name)" class="text-[12.5px] md:col-span-4">
+                            <p class="text-warning">
+                                维护中，不开通新的云主机。{{
+                                    restOf(c, n.name)!.left === 0
+                                        ? '上面已经没有云主机。'
+                                        : restOf(c, n.name)!.left > restOf(c, n.name)!.stuck.length && restOf(c, n.name)!.emptying
+                                          ? `正在迁走，还剩 ${restOf(c, n.name)!.left} 台。`
+                                          : `上面还有 ${restOf(c, n.name)!.left} 台。`
+                                }}
+                            </p>
+                            <p v-for="s in restOf(c, n.name)!.stuck" :key="s.id" class="mt-1 break-words text-error">
+                                {{ s.name }} 没有迁走：{{ s.why }}
+                            </p>
+                        </div>
                     </li>
                 </ul>
                 <div
@@ -239,6 +298,8 @@ function storages(cluster: IdcClusterView) {
             @close="connectingId = null"
             @rotate="connecting && run(() => idcApi.rotateToken(connecting!.id), '已换新密钥')" />
 
+        <TemplatesDialog :cluster="target('templates')" :busy="busy" :run="run" @close="opened = null" />
+        <FoundDialog :cluster="target('found')" :busy="busy" :run="run" @close="opened = null" />
         <IdcDialog
             :open="editing !== undefined"
             :title="editing ? `编辑集群「${editing.name}」` : '新增集群'"
@@ -281,6 +342,7 @@ function storages(cluster: IdcClusterView) {
                     <FormField label="救援光盘" class="sm:col-span-2">
                         <Select :model-value="form.rescue_iso ?? NONE" class="w-full" :options="isoOptions" @update:model-value="form.rescue_iso = String($event)" />
                     </FormField>
+                    <ClusterOptions v-model:isos="form.isos" v-model:private="form.private" :cluster="editing" />
                 </template>
             </div>
         </IdcDialog>

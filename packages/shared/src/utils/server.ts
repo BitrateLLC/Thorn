@@ -1,5 +1,5 @@
 import { t } from '@thorn/i18n'
-import type { IdcInstanceView, IdcOptions, IdcSize } from '@thorn/api/models'
+import type { IdcInstanceDisk, IdcInstanceView, IdcOptions, IdcSize } from '@thorn/api/models'
 
 export type Tone = 'success' | 'warning' | 'error' | 'muted'
 
@@ -17,9 +17,11 @@ export const diskText = (gb: number) => (gb >= 1024 && gb % 1024 === 0 ? `${gb /
 export const sizeText = (s: IdcSize) =>
     [t('server.cores', { n: s.cores }), memoryText(s.memory_mb), diskText(s.disk_gb)].join(' · ')
 
-/** 正在执行的操作，例如「正在重启」；没有时为空 */
+/** 正在执行的操作，例如「正在重启」「正在备份 40%」；没有时为空 */
 export function busyText(i: Pick<IdcInstanceView, 'job'>): string {
-    return i.job?.state === 'open' ? t(`server.busy.${i.job.kind}`) : ''
+    if (i.job?.state !== 'open') return ''
+    const text = t(`server.busy.${i.job.kind}`)
+    return i.job.percent === null ? text : `${text} ${i.job.percent}%`
 }
 
 /** 云主机现在怎么样；正在执行操作时显示操作 */
@@ -51,6 +53,14 @@ export const canAct = (i: IdcInstanceView) => i.status === 'active' && !i.suspen
 export const jobText = (kind: string) => t(`server.job.${kind}`)
 
 export const optionsOf = (i: IdcInstanceView): IdcOptions => ({ auto_renew: i.auto_renew, backup_days: i.backup_days })
+
+/** 数据盘正在变成什么样；已经就绪时为空 */
+export function diskState(d: IdcInstanceDisk): string {
+    if (d.deleting) return t('server.disk.deleting')
+    if (d.lost) return t('server.disk.lost')
+    if (d.applied_gb === 0) return t('server.disk.adding')
+    return d.applied_gb < d.gb ? t('server.disk.growing') : ''
+}
 
 /** 本月能用多少流量，算上另买的；null 为不限 */
 export const trafficLimit = (i: IdcInstanceView) => (i.traffic_gb === null ? null : i.traffic_gb + i.bonus_gb)

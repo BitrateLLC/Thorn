@@ -58,10 +58,18 @@ const canSubmit = computed(
     () => !submitting.value && Boolean(chosen.value) && (total.value <= 0 || Boolean(selected.value)),
 )
 
+/** 按小时计费的看每小时的价格 */
+const priceOf = (o: IdcUpgradeView) =>
+    o.hourly_cents === null
+        ? `${formatPrice(o.price_cents, props.server!.currency)} / ${t('portal.term.month')}`
+        : `${formatPrice(o.hourly_cents, props.server!.currency)} / ${t('portal.hourly.per')}`
+
 /** 现在的 → 升级后的；没变的只写一个 */
 const facts = computed(() => {
     const now = props.server
     if (!now) return []
+    /** 数据盘和附加 IP 的月价不变 */
+    const data = now.monthly_cents - now.price_cents
     const rate = (s: IdcSize) => (s.rate_mbps ? `${s.rate_mbps} Mbps` : t('common.unlimited'))
     const traffic = (s: IdcSize) => (s.traffic_gb ? diskText(s.traffic_gb) : t('common.unlimited'))
     const change = (label: string, text: (s: IdcSize & { price_cents: number }) => string) => {
@@ -74,7 +82,9 @@ const facts = computed(() => {
         change(t('portal.server.disk'), (s) => diskText(s.disk_gb)),
         change(t('portal.server.rate'), rate),
         change(t('portal.server.traffic'), traffic),
-        change(t('portal.upgrade.monthly'), (s) => formatPrice(s.price_cents, now.currency)),
+        now.hourly_cents === null
+            ? change(t('portal.upgrade.monthly'), (s) => formatPrice(s.price_cents + data, now.currency))
+            : { label: t('portal.server.price'), value: chosen.value ? priceOf(chosen.value) : '' },
         { label: t('portal.checkout.until'), value: now.expires_at ? formatDay(now.expires_at) : '' },
     ]
 })
@@ -136,10 +146,7 @@ async function submit() {
                             <span class="block truncate text-[14.5px] font-medium">{{ o.name }}</span>
                             <span class="num mt-0.5 block text-[13px] text-base-content/60">{{ sizeText(o) }}</span>
                         </span>
-                        <span class="num shrink-0 text-[14px] font-medium">
-                            {{ formatPrice(o.price_cents, server!.currency) }}
-                            <span class="text-[12.5px] font-normal text-base-content/50">/ {{ t('portal.term.month') }}</span>
-                        </span>
+                        <span class="num shrink-0 text-[14px] font-medium">{{ priceOf(o) }}</span>
                     </button>
                 </div>
             </div>

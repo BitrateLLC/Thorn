@@ -66,7 +66,7 @@ const facts = (o: IdcOrderView) => [
 ]
 
 async function markPaid(o: IdcOrderView) {
-    const what = { new: '确认收款并开通', renew: '确认收款并续费', upgrade: '确认收款并升级', traffic: '确认收款并加流量' }[o.kind]
+    const what = { new: '确认收款并开通', renew: '确认收款并续费', upgrade: '确认收款并升级', traffic: '确认收款并加流量', disk: '确认收款并调整数据盘', address: '确认收款并加 IP', replace_address: '确认收款并更换 IP' }[o.kind]
     const ok = await confirm({ title: `${what}？`, details: facts(o), action: what })
     if (ok) await run(() => idcApi.confirmOrder(o.order_no), `订单 ${o.order_no} 已确认收款`)
 }

@@ -3,7 +3,7 @@
 
 use super::catalog::load_settings;
 use super::entities::*;
-use super::{Idc, addresses, now, provision};
+use super::{Idc, addresses, chores, disks, drift, maintenance, now, private, provision};
 use crate::AppState;
 use crate::modules::mail::templates::SystemMail;
 use crate::modules::notify::notifier::format_time;
@@ -13,7 +13,7 @@ use crate::shared::security::generate_uuid_v4;
 use crate::shared::tx::{Tx, json};
 use thorn_idc_protocol::{
     self as protocol, Action, ErrorCode, Job, JobError, JobResult, JobState, PanelMessage,
-    ResizeSpec,
+    ResizeSpec, Step,
 };
 
 const DAY: i64 = 86_400;
@@ -21,6 +21,8 @@ const DAY: i64 = 86_400;
 pub(super) const WARN_DAYS: i64 = 3;
 /// After work the panel started by itself failed, it waits this long before the next try.
 const RETRY_AFTER_SECS: i64 = 600;
+/// In place of a step, for a job that was called off.
+pub(super) const CANCELLED: &str = "cancelled";
 
 /// What to tell whom once the transaction is through.
 enum Note {
@@ -29,7 +31,12 @@ enum Note {
     Owner(SystemMail, Vec<(&'static str, String)>),
 }
 
-fn kind_of(action: &Action) -> String {
+pub(super) fn name_of(step: &Step) -> String {
+    let value = serde_json::to_value(step).expect("steps become JSON");
+    value.as_str().unwrap_or_default().to_string()
+}
+
+pub(super) fn kind_of(action: &Action) -> String {
     let value = serde_json::to_value(action).expect("actions become JSON");
     value["kind"].as_str().unwrap_or_default().to_string()
 }
@@ -160,10 +167,11 @@ fn set_note(tx: &Tx<'_>, instance_id: &str, note: &str) -> AppResult<()> {
 /// Forgets an instance and frees its addresses. Its orders stay.
 pub(super) fn remove(tx: &Tx<'_>, instance_id: &str) -> AppResult<()> {
     let id = [instance_id.into()];
+    let instance = require_instance(tx, instance_id)?;
     addresses::release_all(tx, instance_id)?;
     tx.run("DELETE FROM idc.jobs WHERE instance_id = ?1", &id)?;
     tx.run("DELETE FROM idc.instances WHERE id = ?1", &id)?;
-    Ok(())
+    private::tidy(tx, instance.cluster_id, instance.user_id)
 }
 
 /// The first difference between how an existing machine is and how it should be.
@@ -216,13 +224,22 @@ fn next_step(tx: &Tx<'_>, instance: &Instance) -> AppResult<Option<Action>> {
         return Ok(Some(Action::SetNetwork(network)));
     }
     let cluster = require_cluster(tx, instance.cluster_id)?;
-    let limits = size.limits();
+    let limits = provision::limits_of(tx, instance)?;
     if cluster.can(protocol::LIMITS) && limits != applied.limits {
         return Ok(Some(Action::SetLimits(limits)));
     }
     let firewall = provision::firewall_of(tx, instance)?;
     if cluster.can(protocol::FIREWALL) && firewall != applied.firewall {
         return Ok(Some(Action::SetFirewall(firewall)));
+    }
+    let ha = instance.ha && can_ha(&cluster, instance);
+    if cluster.can(protocol::HA) && ha != applied.ha {
+        return Ok(Some(Action::SetHa { on: ha }));
+    }
+    if cluster.can(protocol::DISKS)
+        && let Some(action) = disks::next_step(instance)
+    {
+        return Ok(Some(action));
     }
     let due = instance.backup_days > 0 && instance.backup_at.is_none_or(|at| at <= now);
     if due && instance.size.backup_limit > 0 && !off && !instance.rescue {
@@ -233,20 +250,32 @@ fn next_step(tx: &Tx<'_>, instance: &Instance) -> AppResult<Option<Action>> {
                 (now + instance.backup_days * DAY).into(),
             ],
         )?;
-        return Ok(backup(&cluster, instance));
+        return backup(tx, &cluster, instance);
     }
     Ok(None)
 }
 
 /// A new backup; the oldest goes if there are more than were paid for.
-pub(super) fn backup(cluster: &Cluster, instance: &Instance) -> Option<Action> {
-    let storage = cluster.backup_storage.clone()?;
-    cluster
-        .can(protocol::BACKUPS)
-        .then_some(Action::CreateBackup {
-            storage,
-            keep: Some(instance.size.backup_limit as u32),
-        })
+pub(super) fn backup(
+    tx: &Tx<'_>,
+    cluster: &Cluster,
+    instance: &Instance,
+) -> AppResult<Option<Action>> {
+    let offer = require_product(tx, instance.product_id)?.disks;
+    let data = cluster.can(protocol::FULL_BACKUPS) && offer.is_some_and(|o| o.in_backups);
+    let storage = cluster.backup_storage.clone();
+    let storage = storage.filter(|_| cluster.can(protocol::BACKUPS));
+    Ok(storage.map(|storage| Action::CreateBackup {
+        storage,
+        keep: Some(instance.size.backup_limit as u32),
+        data,
+    }))
+}
+
+/// Whether another node could start this machine: all of them have to see its disk.
+pub(super) fn can_ha(cluster: &Cluster, instance: &Instance) -> bool {
+    let storage = instance.storage.as_deref();
+    cluster.can(protocol::HA) && storage.is_some_and(|s| cluster.is_shared(s))
 }
 
 /// Writes down what an agent says about a job. True if it need not say it again.
@@ -263,15 +292,18 @@ pub fn job_update(
             "WHERE uid = ?1 AND cluster_id = ?2 AND state = 'open'",
             &[uid.into(), cluster_id.into()],
         )?;
-        // Finished before, or its instance is gone.
+        // Finished before, its instance is gone, or it never had one.
         let Some(job) = job else { return Ok(None) };
         let instance = require_instance(tx, &job.instance_id)?;
         let notes = match &update {
-            JobState::Running { step } => {
-                let step = serde_json::to_value(step).expect("steps become JSON");
+            JobState::Running { step, percent } => {
                 tx.run(
-                    "UPDATE idc.jobs SET step = ?2 WHERE id = ?1",
-                    &[job.id.into(), step.as_str().unwrap_or_default().into()],
+                    "UPDATE idc.jobs SET step = ?2, percent = ?3 WHERE id = ?1",
+                    &[
+                        job.id.into(),
+                        name_of(step).into(),
+                        percent.map(i64::from).into(),
+                    ],
                 )?;
                 Vec::new()
             }
@@ -281,6 +313,7 @@ pub fn job_update(
         Ok(Some((instance, notes)))
     })?;
     let Some((instance, notes)) = done else {
+        chores::update(state, cluster_id, uid, &update)?;
         return Ok(over);
     };
     for note in notes {
@@ -298,14 +331,17 @@ pub fn job_update(
     if over && let Err(e) = reconcile(state, &instance.id) {
         tracing::warn!(instance = %instance.id, error = %e, "could not go on with an instance");
     }
+    if over && let Err(e) = maintenance::go_on(state, cluster_id) {
+        tracing::warn!(cluster = cluster_id, error = %e, "could not go on emptying a node");
+    }
     idc.changed(Some(instance.user_id));
     Ok(over)
 }
 
 fn finish(tx: &Tx<'_>, job: &JobRow, state: &str, error: &str) -> AppResult<()> {
     tx.run(
-        "UPDATE idc.jobs SET state = ?2, step = '', error = ?3, action_json = NULL,
-             finished_at = ?4 WHERE id = ?1",
+        "UPDATE idc.jobs SET state = ?2, step = '', percent = NULL, error = ?3,
+             action_json = NULL, finished_at = ?4 WHERE id = ?1",
         &[job.id.into(), state.into(), error.into(), now().into()],
     )?;
     Ok(())
@@ -348,6 +384,11 @@ fn succeeded(
                 machine.rescue.into(),
             ],
         )?;
+        for gb in disks::settle(tx, instance, &action, machine.disks.as_deref())? {
+            notes.push(Note::Problem(format!(
+                "机器上少了一块 {gb} GB 的数据盘，请到 PVE 里检查"
+            )));
+        }
     }
     let mut applied = instance.applied.clone();
     let mut snapshots = None;
@@ -360,6 +401,7 @@ fn succeeded(
                 network: spec.network,
                 limits: spec.limits,
                 firewall: spec.firewall,
+                ha: false,
             });
             snapshots = Some(Vec::new());
             // One that is to be deleted stays so.
@@ -371,6 +413,42 @@ fn succeeded(
             if instance.traffic_reset_at.is_none() {
                 begin_term(tx, instance, now)?;
                 notes.push(Note::Ready);
+            }
+        }
+        Action::Adopt { .. } => {
+            let Some(machine) = &result.machine else {
+                return Err(AppError::bad_request(
+                    "the agent did not say what it took on",
+                ));
+            };
+            let mut network = provision::network_of(tx, instance)?;
+            network.bridge.clear();
+            // What it has beyond its size is set anew, so each has to be different.
+            let mut firewall = provision::firewall_of(tx, instance)?;
+            firewall.closed = !firewall.closed;
+            applied = Some(Applied {
+                cores: machine.cores.into(),
+                memory_mb: machine.memory_mb.into(),
+                disk_gb: machine.disk_gb.into(),
+                network,
+                limits: drift::unlike_any(),
+                firewall,
+                ha: false,
+            });
+            snapshots = Some(result.snapshots.clone());
+            tx.run(
+                "UPDATE idc.instances SET note = '', traffic_reset_at = ?2,
+                     status = CASE status WHEN 'creating' THEN 'active' ELSE status END
+                 WHERE id = ?1",
+                &[
+                    id.into(),
+                    terms::next_month(instance.created_at, now).into(),
+                ],
+            )?;
+        }
+        Action::SetHa { on } => {
+            if let Some(a) = &mut applied {
+                a.ha = on;
             }
         }
         Action::Resize(change) => {
@@ -417,10 +495,18 @@ fn succeeded(
             )?;
         }
         // A restored machine has lost the snapshots it had.
-        Action::ListSnapshots
-        | Action::CreateSnapshot { .. }
-        | Action::DeleteSnapshot { .. }
-        | Action::RestoreBackup { .. } => snapshots = Some(result.snapshots.clone()),
+        Action::ListSnapshots | Action::CreateSnapshot { .. } | Action::DeleteSnapshot { .. } => {
+            snapshots = Some(result.snapshots.clone())
+        }
+        Action::RestoreBackup { .. } => {
+            snapshots = Some(result.snapshots.clone());
+            // As big as it was then.
+            if let (Some(a), Some(machine)) = (&mut applied, &result.machine) {
+                a.cores = machine.cores.into();
+                a.memory_mb = machine.memory_mb.into();
+                a.disk_gb = machine.disk_gb.into();
+            }
+        }
         _ => {}
     }
     if let Some(snapshots) = snapshots {
@@ -438,6 +524,12 @@ fn succeeded(
     if job.actor.is_empty() {
         set_note(tx, id, "")?;
     }
+    // The next comparison says what is different now.
+    tx.run(
+        "UPDATE idc.instances SET drift_json = '[]', check_at = NULL
+         WHERE id = ?1 AND drift_json <> '[]'",
+        &[id.into()],
+    )?;
     tx.run(
         "UPDATE idc.instances SET applied_json = ?2, reboot_required = ?3, retry_at = NULL,
              updated_at = ?4 WHERE id = ?1",
@@ -493,6 +585,38 @@ fn failed(
         )?;
         return Ok(Vec::new());
     }
+    if error.code == ErrorCode::Cancelled {
+        tx.run(
+            "UPDATE idc.jobs SET step = ?2 WHERE id = ?1",
+            &[job.id.into(), CANCELLED.into()],
+        )?;
+        if job.kind == "migrate" && job.actor.is_empty() {
+            maintenance::could_not_move(tx, instance, "已取消")?;
+        }
+        return Ok(Vec::new());
+    }
+    if job.kind == "adopt" {
+        // The machine is still whose it was. An instance that only half has it could be
+        // deleted, and the machine with it.
+        chores::note_failure(tx, job, instance, &error.message)?;
+        remove(tx, id)?;
+        return Ok(vec![Note::Problem(format!("接管失败：{}", error.message))]);
+    }
+    if job.kind == "set_network" {
+        // Part of it may be done, so the next comparison has to find a difference.
+        let mut applied = instance.applied.clone();
+        if let Some(a) = &mut applied {
+            a.network.bridge.clear();
+        }
+        tx.run(
+            "UPDATE idc.instances SET applied_json = ?2 WHERE id = ?1",
+            &[id.into(), json(&applied)],
+        )?;
+    }
+    if job.kind == "migrate" && job.actor.is_empty() {
+        maintenance::could_not_move(tx, instance, &error.message)?;
+        return Ok(vec![Note::Problem(format!("迁移失败：{}", error.message))]);
+    }
     // What a user asked for and did not get, the user sees.
     if !building && !job.actor.is_empty() {
         return Ok(Vec::new());
@@ -515,6 +639,10 @@ fn failed(
         "suspend" => "停用失败",
         "unsuspend" => "恢复失败",
         "create_backup" => "自动备份失败",
+        "create_disk" => "添加数据盘失败",
+        "grow_disk" => "扩容数据盘失败",
+        "delete_disk" => "删除数据盘失败",
+        "set_ha" => "设置故障自动恢复失败",
         _ => "调整配置失败",
     };
     Ok(vec![Note::Problem(format!("{what}：{}", error.message))])
