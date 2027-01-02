@@ -83,6 +83,8 @@ pub struct DispatchResult {
     pub revision: u64,
     pub pushed: bool,
     pub node_count: usize,
+    /// The agent is too old for part of what was saved, which waits for its upgrade.
+    pub needs_upgrade: bool,
 }
 
 #[derive(Debug, Deserialize)]

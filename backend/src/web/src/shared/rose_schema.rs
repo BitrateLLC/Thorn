@@ -205,6 +205,13 @@ pub fn validate_users(protocol: &str, config: &Value, users: &[Value]) -> Check 
     Ok(())
 }
 
+/// Whether a routing rule opens an address instead of closing one.
+pub fn is_allow_rule(rule: &Value) -> bool {
+    rule["action"]
+        .as_str()
+        .is_some_and(|action| action.eq_ignore_ascii_case("allow"))
+}
+
 /// Checks a machine's routing object the way `build_router` does.
 pub fn validate_routing(routing: &Value) -> Check {
     let obj = routing
@@ -240,9 +247,10 @@ pub fn validate_routing(routing: &Value) -> Check {
             .as_object()
             .ok_or_else(|| format!("{rpath} must be a JSON object"))?;
         let action = opt_str(r, "action", &rpath)?.unwrap_or("reject");
-        if !action.eq_ignore_ascii_case("reject") {
+        let allow = action.eq_ignore_ascii_case("allow");
+        if !allow && !action.eq_ignore_ascii_case("reject") {
             return Err(format!(
-                "{rpath}.action: unsupported action '{action}' (only 'reject')"
+                "{rpath}.action: unsupported action '{action}' (only 'reject' and 'allow')"
             ));
         }
         let mut matched = false;
@@ -268,6 +276,22 @@ pub fn validate_routing(routing: &Value) -> Check {
             return Err(format!(
                 "{rpath}: specify at least one matcher (cidr, domain_suffix, host, port, port_range, user)"
             ));
+        }
+        // An exception to `block_private`, which the agent takes for addresses only.
+        if allow {
+            let host_is_ip = opt_str(r, "host", &rpath)?.map(|h| {
+                let h = h.trim();
+                let bare = h.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+                bare.unwrap_or(h).parse::<std::net::IpAddr>().is_ok()
+            });
+            let has_address = host_is_ip == Some(true) || opt_str(r, "cidr", &rpath)?.is_some();
+            let has_domain =
+                host_is_ip == Some(false) || opt_str(r, "domain_suffix", &rpath)?.is_some();
+            if !has_address || has_domain {
+                return Err(format!(
+                    "{rpath}: 'allow' needs an IP address in 'cidr' or 'host', not a domain"
+                ));
+            }
         }
     }
     Ok(())
@@ -1113,7 +1137,10 @@ mod tests {
                     { "cidr": "10.0.0.0/8", "port": 22 },
                     { "domain_suffix": "ads.example" },
                     { "port_range": [6881, 6889], "action": "Reject" },
-                    { "user": "sub:1" }
+                    { "user": "sub:1" },
+                    { "host": "203.0.113.5", "port": 443, "action": "allow" },
+                    { "host": "[2001:db8::5]", "action": "allow" },
+                    { "cidr": "10.0.0.5/32", "user": "sub:1", "action": "Allow" }
                 ]
             })),
             Ok(())
@@ -1127,7 +1154,19 @@ mod tests {
             ),
             (
                 json!({ "rules": [{ "cidr": "10.0.0.0/8", "action": "direct" }] }),
-                "only 'reject'",
+                "only 'reject' and 'allow'",
+            ),
+            (
+                json!({ "rules": [{ "port": 443, "action": "allow" }] }),
+                "needs an IP address",
+            ),
+            (
+                json!({ "rules": [{ "host": "panel.example", "action": "allow" }] }),
+                "needs an IP address",
+            ),
+            (
+                json!({ "rules": [{ "cidr": "10.0.0.0/8", "domain_suffix": "a.example", "action": "allow" }] }),
+                "needs an IP address",
             ),
             (
                 json!({ "rules": [{ "action": "reject" }] }),

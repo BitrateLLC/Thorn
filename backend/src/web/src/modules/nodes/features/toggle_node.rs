@@ -33,6 +33,7 @@ pub async fn toggle_node(
                 revision: machine.desired_revision,
                 pushed: false,
                 node_count: enabled_count,
+                needs_upgrade: false,
             },
         });
     }

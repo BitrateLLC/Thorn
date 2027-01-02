@@ -45,6 +45,8 @@ struct OutboxState {
     full: Option<PanelMessage>,
     users: BTreeMap<u64, Vec<Value>>,
     sent: Option<Arc<SentState>>,
+    /// The agent takes `allow` routing rules, as its hello said.
+    allow_rules: bool,
 }
 
 #[derive(Default)]
@@ -120,6 +122,7 @@ pub struct ConnectedSession {
     pub machine_id: String,
     pub session_id: u64,
     pub sent: Option<Arc<SentState>>,
+    pub allow_rules: bool,
 }
 
 #[derive(Clone, Default)]
@@ -198,12 +201,30 @@ impl AgentHub {
         let map = self.sessions.read().await;
         map.iter()
             .filter(|(_, s)| s.is_open())
-            .map(|(machine_id, s)| ConnectedSession {
-                machine_id: machine_id.clone(),
-                session_id: s.session_id,
-                sent: s.outbox.lock().sent.clone(),
+            .map(|(machine_id, s)| {
+                let outbox = s.outbox.lock();
+                ConnectedSession {
+                    machine_id: machine_id.clone(),
+                    session_id: s.session_id,
+                    sent: outbox.sent.clone(),
+                    allow_rules: outbox.allow_rules,
+                }
             })
             .collect()
+    }
+
+    /// Records that the agent of this session takes `allow` routing rules.
+    pub async fn set_allow_rules(&self, machine_id: &str, session_id: u64) {
+        if let Some(outbox) = self.outbox(machine_id, session_id).await {
+            outbox.lock().allow_rules = true;
+        }
+    }
+
+    /// Whether the connected agent takes `allow` routing rules; `None` while offline.
+    pub async fn takes_allow_rules(&self, machine_id: &str) -> Option<bool> {
+        let map = self.sessions.read().await;
+        let session = map.get(machine_id).filter(|s| s.is_open())?;
+        Some(session.outbox.lock().allow_rules)
     }
 
     /// The outbox of exactly this session, never of a newer one that replaced it.

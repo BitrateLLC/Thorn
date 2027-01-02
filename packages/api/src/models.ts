@@ -194,6 +194,8 @@ export interface DispatchResult {
     revision: number
     pushed: boolean
     node_count: number
+    /** Agent 版本太旧，有一部分要等它升级后才下发 */
+    needs_upgrade: boolean
 }
 
 export interface NodeMutationResponse {

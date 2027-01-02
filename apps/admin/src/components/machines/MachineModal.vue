@@ -1,9 +1,11 @@
 ﻿<script setup lang="ts">
 import { useToast } from '@thorn/ui/useToast'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { MachineView } from '@thorn/api/models'
 import { randomSecret } from '@thorn/shared/utils/format'
 import ModalShell from '@thorn/ui/ModalShell.vue'
+import { normalizeIp, readAllowed, withAllowed, type AllowedAddress } from '../../utils/allowedAddresses'
+import AllowedAddresses from './AllowedAddresses.vue'
 
 const { pushToast } = useToast()
 
@@ -28,6 +30,8 @@ const emit = defineEmits<{
             public_host?: string | null
             traffic_limit_bytes?: number | null
             expires_at?: number | null
+            /** 没改放行地址时不带 */
+            routing?: MachineView['routing']
         },
     ): void
 }>()
@@ -39,6 +43,8 @@ const publicHost = ref('')
 const trafficLimitGb = ref<string | number>('')
 const expiresDate = ref('')
 const remark = ref('')
+const allowed = ref<AllowedAddress[]>([])
+const ownAddresses = computed(() => [props.editing?.ipv4, props.editing?.ipv6].filter((ip) => !!ip) as string[])
 
 // Track whether user actually modified quota or expiry so remark-only edits preserve exact bytes & timestamps.
 const limitDirty = ref(false)
@@ -79,6 +85,7 @@ watch(
         if (!isOpen) return
         limitDirty.value = false
         expiresDirty.value = false
+        allowed.value = readAllowed(item?.routing ?? null)
         if (item) {
             name.value = item.name
             token.value = ''
@@ -147,6 +154,18 @@ function submit() {
         }
     }
 
+    const addresses: AllowedAddress[] = []
+    for (const { host, port } of allowed.value) {
+        const ip = normalizeIp(host)
+        if (!ip) {
+            pushToast('error', `「${host}」不是 IP 地址，放行地址不能填域名`)
+            return
+        }
+        addresses.push({ host: ip, port })
+    }
+    const routing = props.editing?.routing ?? null
+    const allowedChanged = JSON.stringify(addresses) !== JSON.stringify(readAllowed(routing))
+
     emit('save', {
         name: name.value.trim(),
         // Never submit token on profile edit — token rotation is isolated to the dedicated rotate-token action.
@@ -156,6 +175,7 @@ function submit() {
         public_host: publicHost.value.trim() || null,
         traffic_limit_bytes: limitBytes,
         expires_at: expiresUnix,
+        routing: allowedChanged ? withAllowed(routing, addresses) : undefined,
     })
 }
 </script>
@@ -247,6 +267,8 @@ function submit() {
                     class="input input-sm num w-full"
                     placeholder="如 hk1.example.com（留空则自动使用探针上报的公网 IPv4 / IPv6）" />
             </div>
+
+            <AllowedAddresses v-if="editing" v-model="allowed" :suggestions="ownAddresses" />
 
             <div>
                 <label class="field-label" for="machine-remark">备注</label>

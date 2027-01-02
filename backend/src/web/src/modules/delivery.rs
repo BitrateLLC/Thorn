@@ -58,5 +58,6 @@ async fn dispatch_result(
         revision: machine.desired_revision,
         pushed,
         node_count,
+        needs_upgrade: false,
     })
 }

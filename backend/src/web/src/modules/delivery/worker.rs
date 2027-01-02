@@ -6,6 +6,7 @@ use crate::modules::subscriptions::forward;
 use crate::shared::agent_hub::{ConnectedSession, Delivery, SentState};
 use crate::shared::errors::{AppError, AppResult};
 use crate::shared::rose_protocol::PanelMessage;
+use crate::shared::rose_schema::is_allow_rule;
 use crate::shared::sync_queue::PendingSync;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -136,6 +137,13 @@ fn plan(
         let Some(mut desired) = fleet.desired(&session.machine_id) else {
             continue;
         };
+        // An older agent would refuse the whole state because of such a rule.
+        if !session.allow_rules
+            && let Some(rules) = desired.routing.get_mut("rules")
+            && let Some(rules) = rules.as_array_mut()
+        {
+            rules.retain(|rule| !is_allow_rule(rule));
+        }
         let (structure, users) = fingerprints(&desired);
         if let Some(sent) = &session.sent
             && sent.structure != structure

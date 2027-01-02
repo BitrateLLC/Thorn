@@ -33,8 +33,12 @@ pub async fn handle_agent_message(
             protocols,
             transports,
             self_upgrade,
+            allow_rules,
         } => {
             state.upgrades.set_supported(machine_id, self_upgrade);
+            if allow_rules {
+                state.hub.set_allow_rules(machine_id, session_id).await;
+            }
             if let Some(b) = boot_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 *session_boot_id = Some(b.to_owned());
             }

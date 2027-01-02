@@ -120,6 +120,7 @@ async function handleSaveMachine(payload: {
     region?: string | null
     traffic_limit_bytes?: number | null
     expires_at?: number | null
+    routing?: MachineView['routing']
 }) {
     const wasCreating = editingMachine.value === null
     const result = await store.saveMachine(editingMachine.value, payload)

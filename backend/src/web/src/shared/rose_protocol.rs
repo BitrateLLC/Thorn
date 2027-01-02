@@ -99,6 +99,9 @@ pub enum AgentMessage {
         /// Whether the agent acts on `upgrade`; absent from agents that predate it.
         #[serde(default)]
         self_upgrade: bool,
+        /// Whether the agent takes `allow` routing rules; absent from agents that predate them.
+        #[serde(default)]
+        allow_rules: bool,
     },
     ReportMetrics {
         batch_id: u64,

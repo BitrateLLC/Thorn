@@ -281,6 +281,7 @@ async function saveMachine(
         public_host?: string | null
         traffic_limit_bytes?: number | null
         expires_at?: number | null
+        routing?: MachineView['routing']
     },
 ): Promise<MachineView | null> {
     savingMachine.value = true
@@ -295,7 +296,9 @@ async function saveMachine(
                 traffic_limit_bytes: payload.traffic_limit_bytes ?? null,
                 expires_at: payload.expires_at ?? null,
             })
+            const dispatched = payload.routing && (await machineApi.updateRouting(editing.machine_id, payload.routing))
             pushToast('success', `已更新机器 ${payload.name}`)
+            if (dispatched?.needs_upgrade) pushToast('info', '这台机器的 Rose 版本太旧，升级后放行地址才会生效')
             await refreshAll()
             return updated
         }

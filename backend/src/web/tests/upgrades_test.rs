@@ -101,6 +101,15 @@ struct Agent {
 
 impl Agent {
     async fn connect(panel: &Panel, id: &str, version: &str, self_upgrade: Option<bool>) -> Self {
+        let mut hello = json!({ "type": "hello", "machine_id": id, "version": version });
+        if let Some(yes) = self_upgrade {
+            hello["self_upgrade"] = json!(yes);
+        }
+        Self::greet(panel, id, hello).await.0
+    }
+
+    /// Connects and returns the first state as well.
+    async fn greet(panel: &Panel, id: &str, hello: Value) -> (Self, Value) {
         let url = format!("ws://{}/api/v1/agent/ws", panel.addr);
         let mut req = url.into_client_request().unwrap();
         let headers = req.headers_mut();
@@ -108,14 +117,10 @@ impl Agent {
         headers.insert("X-Rose-Machine-Id", id.parse().unwrap());
         let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
         let mut agent = Self { ws };
-        let mut hello = json!({ "type": "hello", "machine_id": id, "version": version });
-        if let Some(yes) = self_upgrade {
-            hello["self_upgrade"] = json!(yes);
-        }
         agent.send(hello).await;
         // Its first state says that the hello has been handled.
-        agent.next("sync_nodes").await.expect("first state");
-        agent
+        let first = agent.next("sync_nodes").await.expect("first state");
+        (agent, first)
     }
 
     async fn send(&mut self, msg: Value) {
@@ -285,4 +290,50 @@ async fn upgrading_needs_the_permission_to_change_the_machine() {
     }
     let (status, _) = start(&panel, &["nope"]).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn allow_rules_wait_until_the_agent_knows_them() {
+    let panel = panel(&["m1"]).await;
+    let allow = json!({ "host": "203.0.113.5", "port": 443, "action": "allow" });
+    let reject = json!({ "cidr": "198.51.100.0/24" });
+    let save = async |rules: Value| {
+        let body = json!({ "routing": { "rules": rules } });
+        let uri = "/api/v1/machines/m1/routing";
+        let (status, result) = call(&panel, "PUT", uri, &panel.admin, body).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        result["needs_upgrade"].as_bool().unwrap()
+    };
+    assert!(!save(json!([allow, reject])).await, "nobody is connected");
+
+    let old = json!({ "type": "hello", "machine_id": "m1", "version": "0.1.9" });
+    let (mut agent, first) = Agent::greet(&panel, "m1", old.clone()).await;
+    assert_eq!(first["routing"]["rules"], json!([reject]));
+    assert!(save(json!([reject, allow])).await);
+    let state = agent.next("sync_nodes").await.expect("the new revision");
+    assert_eq!(state["routing"]["rules"], json!([reject]));
+    assert!(!save(json!([reject])).await);
+
+    // Routing without rules stays as it is: `"rules": null` is an error to every agent.
+    let routing = json!({ "block_private": false });
+    let uri = "/api/v1/machines/m1/routing";
+    let body = json!({ "routing": routing });
+    call(&panel, "PUT", uri, &panel.admin, body).await;
+    let state = agent.next("sync_nodes").await.expect("the new revision");
+    let state = match &state["routing"]["rules"] {
+        // The state for the rules saved just before.
+        Value::Array(_) => agent.next("sync_nodes").await.expect("the new revision"),
+        _ => state,
+    };
+    assert_eq!(state["routing"], routing);
+
+    // After its upgrade the same machine gets what had to wait.
+    save(json!([allow, reject])).await;
+    let mut new = old;
+    new["allow_rules"] = json!(true);
+    let (mut agent, first) = Agent::greet(&panel, "m1", new).await;
+    assert_eq!(first["routing"]["rules"], json!([allow, reject]));
+    assert!(!save(json!([allow])).await);
+    let state = agent.next("sync_nodes").await.expect("the new revision");
+    assert_eq!(state["routing"]["rules"], json!([allow]));
 }

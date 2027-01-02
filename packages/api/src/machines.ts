@@ -13,6 +13,11 @@ export const machineApi = {
             method: 'PUT',
             body: JSON.stringify(body),
         }),
+    updateRouting: (machineId: string, routing: MachineView['routing']) =>
+        httpRequest<DispatchResult>(`/api/v1/machines/${encodeURIComponent(machineId)}/routing`, {
+            method: 'PUT',
+            body: JSON.stringify({ routing }),
+        }),
     remove: (machineId: string) =>
         httpRequest<{ deleted: boolean }>(`/api/v1/machines/${encodeURIComponent(machineId)}`, {
             method: 'DELETE',
